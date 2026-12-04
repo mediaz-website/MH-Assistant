@@ -1,0 +1,443 @@
+"""Mediazz Hub monochrome 3D-style Desktop UI + Live Host Bridge (PySide6)."""
+
+import asyncio
+import contextlib
+import sys
+from pathlib import Path
+
+import uvicorn
+from PySide6.QtCore import QByteArray, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap
+from PySide6.QtSvgWidgets import QSvgWidget
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QGraphicsDropShadowEffect,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QMenu,
+    QPushButton,
+    QSystemTrayIcon,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .live_host import build_live_host_app, get_lan_ip, stream_loop
+
+
+def _resolve_logo_path() -> Path | None:
+    """Locate mh_logo.svg both in source tree and PyInstaller bundle."""
+    candidates: list[Path] = []
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        candidates.append(Path(sys._MEIPASS) / "assets" / "brand" / "mh_logo.svg")
+    here = Path(__file__).resolve()
+    candidates.append(here.parents[3] / "assets" / "brand" / "mh_logo.svg")
+    for p in candidates:
+        if p.exists():
+            return p
+    return None
+
+
+def _create_tray_icon() -> QIcon:
+    pixmap = QPixmap(64, 64)
+    pixmap.fill(QColor("#0E0E10"))
+    painter = QPainter(pixmap)
+    painter.setPen(QColor("#FFFFFF"))
+    font = painter.font()
+    font.setBold(True)
+    font.setPointSize(20)
+    painter.setFont(font)
+    painter.drawText(pixmap.rect(), int(Qt.AlignmentFlag.AlignCenter), "MH")
+    painter.end()
+    return QIcon(pixmap)
+
+
+def _apply_3d_card_shadow(widget: QWidget) -> None:
+    """Apply restrained monochrome 3D depth shadow to a card."""
+    shadow = QGraphicsDropShadowEffect(widget)
+    shadow.setBlurRadius(26)
+    shadow.setOffset(0, 8)
+    shadow.setColor(QColor(0, 0, 0, 170))
+    widget.setGraphicsEffect(shadow)
+
+
+class LiveBridgeThread(QThread):
+    """Runs the FastAPI mh_relay + screen stream loop in a background thread."""
+
+    bridge_ready = Signal(str, str, str, str, bytes)
+    bridge_stopped = Signal()
+    bridge_error = Signal(str)
+
+    def __init__(self, port: int = 8765) -> None:
+        super().__init__()
+        self.port = port
+        self._server: uvicorn.Server | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self.service = None
+        self.pairing = None
+
+    def run(self) -> None:
+        try:
+            asyncio.run(self._serve())
+        except Exception as exc:  # noqa: BLE001
+            self.bridge_error.emit(str(exc))
+        finally:
+            self.bridge_stopped.emit()
+
+    async def _serve(self) -> None:
+        self._loop = asyncio.get_running_loop()
+        app, pairing, service, qr_json = build_live_host_app(port=self.port)
+        self.service = service
+        self.pairing = pairing
+        lan_ip = get_lan_ip()
+        relay_url = f"ws://{lan_ip}:{self.port}"
+        code = pairing._active_code.pairing_code if pairing._active_code else ""
+        qr_png = pairing.render_qr_png(pairing._active_code) if pairing._active_code else b""
+        self.bridge_ready.emit(pairing.host_id, relay_url, code, qr_json, qr_png)
+
+        streamer = asyncio.create_task(stream_loop(app))
+        config = uvicorn.Config(app, host="0.0.0.0", port=self.port, log_level="warning")
+        self._server = uvicorn.Server(config)
+        try:
+            await self._server.serve()
+        finally:
+            streamer.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await streamer
+            service.stop()
+
+    def stop_bridge(self) -> None:
+        if self._server is not None:
+            self._server.should_exit = True
+
+
+class MhCard(QFrame):
+    """Layered 3D-style monochrome panel."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("MhCard")
+        _apply_3d_card_shadow(self)
+
+
+class MHDesktopWindow(QMainWindow):
+    """Mediazz Hub Monochrome 3D-Style Desktop Dashboard."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWindowTitle("MH Computer Assistant — Mediazz Hub")
+        self.setMinimumSize(860, 620)
+        self.setWindowIcon(_create_tray_icon())
+
+        self._qr_json = ""
+        self._bridge_thread: LiveBridgeThread | None = None
+
+        self._setup_styles()
+        self._build_ui()
+        self._setup_tray()
+
+        self._status_timer = QTimer(self)
+        self._status_timer.timeout.connect(self._refresh_status)
+        self._status_timer.start(1500)
+
+        self.start_bridge()
+
+    def _setup_styles(self) -> None:
+        self.setStyleSheet(
+            """
+            QMainWindow, QWidget#RootCanvas {
+                background-color: #0A0A0B;
+                color: #FFFFFF;
+                font-family: "Segoe UI", Arial, sans-serif;
+            }
+            QFrame#MhCard {
+                background-color: qlineargradient(
+                    x1:0, y1:0, x2:0, y2:1,
+                    stop:0 #1D1D21, stop:1 #131316
+                );
+                border: 1px solid rgba(255, 255, 255, 0.11);
+                border-top: 1px solid rgba(255, 255, 255, 0.20);
+                border-radius: 16px;
+            }
+            QLabel#TitleLabel {
+                font-size: 20px;
+                font-weight: 700;
+                color: #FFFFFF;
+            }
+            QLabel#MutedLabel {
+                font-size: 12px;
+                color: #8E8E93;
+            }
+            QLabel#SectionHeader {
+                font-size: 11px;
+                font-weight: 700;
+                letter-spacing: 1.5px;
+                color: #8E8E93;
+            }
+            QLabel#ValueLabel {
+                font-size: 14px;
+                font-weight: 600;
+                color: #FFFFFF;
+            }
+            QPushButton#PrimaryBtn {
+                background-color: #FFFFFF;
+                color: #0A0A0B;
+                border: none;
+                border-radius: 10px;
+                padding: 10px 18px;
+                font-weight: 700;
+                font-size: 13px;
+            }
+            QPushButton#PrimaryBtn:hover {
+                background-color: #E5E5EA;
+            }
+            QPushButton#SecondaryBtn {
+                background-color: #242429;
+                color: #FFFFFF;
+                border: 1px solid rgba(255, 255, 255, 0.14);
+                border-radius: 10px;
+                padding: 10px 16px;
+                font-weight: 600;
+                font-size: 13px;
+            }
+            QPushButton#SecondaryBtn:hover {
+                background-color: #2E2E34;
+            }
+            QTextEdit#LogBox {
+                background-color: #0E0E10;
+                color: #D1D1D6;
+                border: 1px solid rgba(255, 255, 255, 0.08);
+                border-radius: 10px;
+                font-family: Consolas, monospace;
+                font-size: 12px;
+                padding: 8px;
+            }
+            """
+        )
+
+    def _build_ui(self) -> None:
+        root = QWidget()
+        root.setObjectName("RootCanvas")
+        layout = QVBoxLayout(root)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setSpacing(16)
+
+        # Header Card
+        header = MhCard()
+        h_layout = QHBoxLayout(header)
+        h_layout.setContentsMargins(18, 14, 18, 14)
+        h_layout.setSpacing(14)
+
+        logo_path = _resolve_logo_path()
+        if logo_path is not None:
+            svg = QSvgWidget(str(logo_path))
+            svg.setFixedSize(52, 52)
+            h_layout.addWidget(svg)
+        else:
+            badge = QLabel("MH")
+            badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            badge.setFixedSize(52, 52)
+            badge.setStyleSheet(
+                "background:#111; border:2px solid #fff; border-radius:26px; font-weight:700; font-size:18px;"
+            )
+            h_layout.addWidget(badge)
+
+        title_col = QVBoxLayout()
+        title_lbl = QLabel("MH Computer Assistant")
+        title_lbl.setObjectName("TitleLabel")
+        sub_lbl = QLabel("Mediazz Hub • Secure Remote Desktop & Voice Host")
+        sub_lbl.setObjectName("MutedLabel")
+        title_col.addWidget(title_lbl)
+        title_col.addWidget(sub_lbl)
+        h_layout.addLayout(title_col, 1)
+
+        self.toggle_btn = QPushButton("Stop Bridge")
+        self.toggle_btn.setObjectName("PrimaryBtn")
+        self.toggle_btn.clicked.connect(self._toggle_bridge)
+        h_layout.addWidget(self.toggle_btn)
+
+        layout.addWidget(header)
+
+        # Middle Two-Column Row
+        mid_row = QHBoxLayout()
+        mid_row.setSpacing(16)
+
+        # Left: Connection & Pairing Card
+        pair_card = MhCard()
+        p_layout = QVBoxLayout(pair_card)
+        p_layout.setContentsMargins(18, 16, 18, 16)
+        p_layout.setSpacing(10)
+
+        sec1 = QLabel("PAIR ANDROID PHONE")
+        sec1.setObjectName("SectionHeader")
+        p_layout.addWidget(sec1)
+
+        self.host_id_lbl = QLabel("Host ID: Starting...")
+        self.host_id_lbl.setObjectName("ValueLabel")
+        self.relay_url_lbl = QLabel("Relay URL: —")
+        self.relay_url_lbl.setObjectName("ValueLabel")
+        self.code_lbl = QLabel("Pairing Code: —")
+        self.code_lbl.setObjectName("ValueLabel")
+        self.code_lbl.setFont(QFont("Consolas", 16, QFont.Weight.Bold))
+
+        for lbl in (self.host_id_lbl, self.relay_url_lbl, self.code_lbl):
+            lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            p_layout.addWidget(lbl)
+
+        self.qr_label = QLabel()
+        self.qr_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.qr_label.setFixedSize(168, 168)
+        self.qr_label.setStyleSheet(
+            "background-color: #FFFFFF; border-radius: 12px; padding: 6px;"
+        )
+        p_layout.addWidget(self.qr_label, alignment=Qt.AlignmentFlag.AlignLeft)
+
+        btn_row = QHBoxLayout()
+        self.copy_qr_btn = QPushButton("Copy QR JSON")
+        self.copy_qr_btn.setObjectName("SecondaryBtn")
+        self.copy_qr_btn.clicked.connect(self._copy_qr)
+        btn_row.addWidget(self.copy_qr_btn)
+
+        self.disconnect_btn = QPushButton("Disconnect Remote")
+        self.disconnect_btn.setObjectName("SecondaryBtn")
+        self.disconnect_btn.clicked.connect(self._disconnect_remote)
+        btn_row.addWidget(self.disconnect_btn)
+        p_layout.addLayout(btn_row)
+
+        mid_row.addWidget(pair_card, 1)
+
+        # Right: Session Status & Audit Logs Card
+        log_card = MhCard()
+        l_layout = QVBoxLayout(log_card)
+        l_layout.setContentsMargins(18, 16, 18, 16)
+        l_layout.setSpacing(10)
+
+        sec2 = QLabel("LIVE SESSION & AUDIT LOG")
+        sec2.setObjectName("SectionHeader")
+        l_layout.addWidget(sec2)
+
+        self.status_lbl = QLabel("Bridge: Starting on port 8765...")
+        self.status_lbl.setObjectName("ValueLabel")
+        self.remote_lbl = QLabel("Active Remote Device: None")
+        self.remote_lbl.setObjectName("MutedLabel")
+        l_layout.addWidget(self.status_lbl)
+        l_layout.addWidget(self.remote_lbl)
+
+        self.log_box = QTextEdit()
+        self.log_box.setObjectName("LogBox")
+        self.log_box.setReadOnly(True)
+        l_layout.addWidget(self.log_box, 1)
+
+        mid_row.addWidget(log_card, 1)
+        layout.addLayout(mid_row, 1)
+
+        self.setCentralWidget(root)
+
+    def _setup_tray(self) -> None:
+        self.tray = QSystemTrayIcon(_create_tray_icon(), self)
+        menu = QMenu()
+        open_act = QAction("Open Dashboard", menu)
+        open_act.triggered.connect(self.showNormal)
+        quit_act = QAction("Quit", menu)
+        quit_act.triggered.connect(self._quit_app)
+        menu.addAction(open_act)
+        menu.addSeparator()
+        menu.addAction(quit_act)
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(
+            lambda reason: self.showNormal()
+            if reason == QSystemTrayIcon.ActivationReason.DoubleClick
+            else None
+        )
+        self.tray.show()
+
+    def start_bridge(self) -> None:
+        if self._bridge_thread is not None and self._bridge_thread.isRunning():
+            return
+        self._bridge_thread = LiveBridgeThread(port=8765)
+        self._bridge_thread.bridge_ready.connect(self._on_bridge_ready)
+        self._bridge_thread.bridge_stopped.connect(self._on_bridge_stopped)
+        self._bridge_thread.bridge_error.connect(
+            lambda err: self.status_lbl.setText(f"Bridge Error: {err}")
+        )
+        self._bridge_thread.start()
+        self.toggle_btn.setText("Stop Bridge")
+
+    def stop_bridge(self) -> None:
+        if self._bridge_thread is not None and self._bridge_thread.isRunning():
+            self._bridge_thread.stop_bridge()
+            self._bridge_thread.wait(3000)
+        self.toggle_btn.setText("Start Bridge")
+
+    def _toggle_bridge(self) -> None:
+        if self._bridge_thread is not None and self._bridge_thread.isRunning():
+            self.stop_bridge()
+        else:
+            self.start_bridge()
+
+    def _on_bridge_ready(
+        self, host_id: str, relay_url: str, code: str, qr_json: str, qr_png: bytes
+    ) -> None:
+        self._qr_json = qr_json
+        self.host_id_lbl.setText(f"Host ID: {host_id}")
+        self.relay_url_lbl.setText(f"Relay URL: {relay_url}")
+        self.code_lbl.setText(f"Pairing Code: {code}")
+        self.status_lbl.setText("Bridge: Running (0.0.0.0:8765)")
+        if qr_png:
+            pix = QPixmap()
+            pix.loadFromData(QByteArray(qr_png), "PNG")
+            self.qr_label.setPixmap(
+                pix.scaled(156, 156, Qt.AspectRatioMode.KeepAspectRatio)
+            )
+
+    def _on_bridge_stopped(self) -> None:
+        self.status_lbl.setText("Bridge: Stopped")
+        self.toggle_btn.setText("Start Bridge")
+
+    def _copy_qr(self) -> None:
+        if self._qr_json:
+            QApplication.clipboard().setText(self._qr_json)
+            self.copy_qr_btn.setText("Copied!")
+            QTimer.singleShot(1500, lambda: self.copy_qr_btn.setText("Copy QR JSON"))
+
+    def _disconnect_remote(self) -> None:
+        if self._bridge_thread and self._bridge_thread.service:
+            self._bridge_thread.service.set_remote_session(None)
+            self._refresh_status()
+
+    def _refresh_status(self) -> None:
+        if not self._bridge_thread or not self._bridge_thread.service:
+            return
+        st = self._bridge_thread.service.status()
+        remote = st.get("active_remote_device") or "None"
+        self.remote_lbl.setText(f"Active Remote Device: {remote}")
+        entries = self._bridge_thread.service.audit.tail(12)
+        self.log_box.setPlainText(
+            "\n".join(f"{e['ts']} | {e['event']}" for e in entries)
+        )
+
+    def _quit_app(self) -> None:
+        self.stop_bridge()
+        self.tray.hide()
+        QApplication.quit()
+
+    def closeEvent(self, event) -> None:  # type: ignore[override]
+        event.ignore()
+        self.hide()
+        self.tray.showMessage(
+            "MH Computer Assistant",
+            "Running in background tray. Double-click tray icon to reopen.",
+        )
+
+
+def main() -> int:
+    app = QApplication.instance() or QApplication(sys.argv)
+    win = MHDesktopWindow()
+    win.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
