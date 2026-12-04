@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import '../models/device.dart';
 import '../theme/mh_theme.dart';
+import 'qr_scanner_screen.dart';
 
 class PairingScreen extends StatefulWidget {
   final ValueChanged<PairedDevice> onPaired;
@@ -32,7 +33,7 @@ class _PairingScreenState extends State<PairingScreen> {
     super.dispose();
   }
 
-  void _parseQrJson(String raw) {
+  void _parseQrJson(String raw, {bool autoSave = false}) {
     final parsed = PairingPayload.tryParseQrJson(raw.trim());
     if (parsed == null) return;
     setState(() {
@@ -41,9 +42,23 @@ class _PairingScreenState extends State<PairingScreen> {
       _relayUrlController.text = parsed.relayUrl;
       _codeController.text = parsed.pairingCode;
     });
+    if (autoSave) {
+      _completePairing();
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text('Loaded pairing payload for ${parsed.hostName}')),
     );
+  }
+
+  Future<void> _openQrScanner() async {
+    final scanned = await Navigator.of(context).push<String>(
+      MaterialPageRoute(builder: (_) => const QrScannerScreen()),
+    );
+    if (scanned != null && mounted) {
+      _qrController.text = scanned;
+      _parseQrJson(scanned, autoSave: true);
+    }
   }
 
   void _completePairing() {
@@ -80,8 +95,17 @@ class _PairingScreenState extends State<PairingScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  FilledButton.icon(
+                    onPressed: _openQrScanner,
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(double.infinity, 52),
+                    ),
+                    icon: const Icon(Icons.qr_code_scanner),
+                    label: const Text('Scan QR from Laptop'),
+                  ),
+                  const SizedBox(height: 14),
                   Text(
-                    '1. Paste QR Payload (Optional)',
+                    'Or Paste Pair Link / QR JSON',
                     style: Theme.of(context).textTheme.titleSmall?.copyWith(
                           fontWeight: FontWeight.w700,
                         ),
@@ -91,7 +115,7 @@ class _PairingScreenState extends State<PairingScreen> {
                     controller: _qrController,
                     maxLines: 2,
                     decoration: const InputDecoration(
-                      hintText: '{"host_id": "...", "pairing_code": "..."}',
+                      hintText: 'mhpair://pair?... or {"host_id": ...}',
                     ),
                     onChanged: _parseQrJson,
                   ),

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:app_links/app_links.dart';
 import 'package:material_ui/material_ui.dart';
 import 'models/device.dart';
 import 'screens/connect_screen.dart';
@@ -39,12 +40,14 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
   StreamSubscription? _stateSub;
   StreamSubscription? _frameSub;
   StreamSubscription? _errSub;
+  StreamSubscription<Uri>? _linkSub;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _loadDevices();
+    _initDeepLinks();
     _stateSub = _relay.stateStream.listen((s) {
       if (mounted) setState(() => _connState = s);
     });
@@ -56,6 +59,34 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
       ScaffoldMessenger.maybeOf(context)
           ?.showSnackBar(SnackBar(content: Text(msg)));
     });
+  }
+
+  Future<void> _initDeepLinks() async {
+    try {
+      final appLinks = AppLinks();
+      final initial = await appLinks.getInitialLink();
+      if (initial != null) await _handlePairUri(initial);
+      _linkSub = appLinks.uriLinkStream.listen(_handlePairUri);
+    } catch (_) {
+      // Ignored in widget tests without platform channels
+    }
+  }
+
+  Future<void> _handlePairUri(Uri uri) async {
+    final payload = PairingPayload.tryParsePairLink(uri.toString());
+    if (payload == null) return;
+    final dev = PairedDevice(
+      hostId: payload.hostId,
+      hostName: payload.hostName,
+      relayUrl: payload.relayUrl,
+      deviceId:
+          'android-${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}',
+      token: 'paired-${payload.pairingCode.toUpperCase()}',
+      pairedAt: DateTime.now().toUtc(),
+    );
+    await _addPairedDevice(dev);
+    await _relay.connect(dev);
+    if (mounted) setState(() => _tabIndex = 1);
   }
 
   @override
@@ -108,6 +139,7 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
     _stateSub?.cancel();
     _frameSub?.cancel();
     _errSub?.cancel();
+    _linkSub?.cancel();
     _relay.dispose();
     super.dispose();
   }

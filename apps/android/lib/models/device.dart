@@ -87,8 +87,12 @@ class PairingPayload {
   });
 
   static PairingPayload? tryParseQrJson(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.startsWith('mhpair://')) {
+      return tryParsePairLink(trimmed);
+    }
     try {
-      final map = jsonDecode(raw) as Map<String, dynamic>;
+      final map = jsonDecode(trimmed) as Map<String, dynamic>;
       if (!map.containsKey('host_id') || !map.containsKey('pairing_code')) {
         return null;
       }
@@ -100,6 +104,28 @@ class PairingPayload {
         expiresAt: map['expires_at'] != null
             ? DateTime.parse(map['expires_at'] as String)
             : DateTime.now().add(const Duration(minutes: 5)),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static PairingPayload? tryParsePairLink(String raw) {
+    try {
+      final uri = Uri.parse(raw.trim());
+      if (uri.scheme != 'mhpair') return null;
+      final q = uri.queryParameters;
+      final hostId = q['host_id'];
+      final code = q['code'] ?? q['pairing_code'];
+      if (hostId == null || hostId.isEmpty || code == null || code.isEmpty) {
+        return null;
+      }
+      return PairingPayload(
+        hostId: hostId,
+        hostName: q['host_name']?.isNotEmpty == true ? q['host_name']! : 'Windows PC',
+        pairingCode: code,
+        relayUrl: q['relay_url']?.isNotEmpty == true ? q['relay_url']! : 'ws://10.0.2.2:8765',
+        expiresAt: DateTime.now().add(const Duration(hours: 1)),
       );
     } catch (_) {
       return null;

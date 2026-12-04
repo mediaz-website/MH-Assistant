@@ -5,7 +5,7 @@ import 'package:mh_computer_assistant/models/device.dart';
 import 'package:mh_computer_assistant/services/secure_store.dart';
 
 void main() {
-  test('PairingPayload parses valid Windows agent QR JSON', () {
+  test('PairingPayload parses valid Windows agent QR JSON and mhpair link', () {
     const raw =
         '{"host_id":"win-01","host_name":"HP EliteBook","pairing_code":"ABCD1234","relay_url":"ws://192.168.1.10:8765"}';
     final parsed = PairingPayload.tryParseQrJson(raw);
@@ -13,6 +13,15 @@ void main() {
     expect(parsed!.hostId, 'win-01');
     expect(parsed.hostName, 'HP EliteBook');
     expect(parsed.pairingCode, 'ABCD1234');
+
+    const link =
+        'mhpair://pair?host_id=win-02&host_name=Office&relay_url=ws%3A%2F%2F192.168.1.5%3A8765&code=EFGH5678';
+    final parsedLink = PairingPayload.tryParsePairLink(link);
+    expect(parsedLink, isNotNull);
+    expect(parsedLink!.hostId, 'win-02');
+    expect(parsedLink.hostName, 'Office');
+    expect(parsedLink.relayUrl, 'ws://192.168.1.5:8765');
+    expect(parsedLink.pairingCode, 'EFGH5678');
   });
 
   testWidgets('Phase 4 app navigation, pairing, keyboard overlay & settings',

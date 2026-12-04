@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import sys
 from pathlib import Path
+from urllib.parse import urlencode
 
 import uvicorn
 from PySide6.QtCore import QByteArray, Qt, QThread, QTimer, Signal
@@ -295,6 +296,11 @@ class MHDesktopWindow(QMainWindow):
         p_layout.addWidget(self.qr_label, alignment=Qt.AlignmentFlag.AlignLeft)
 
         btn_row = QHBoxLayout()
+        self.copy_link_btn = QPushButton("Copy Pair Link")
+        self.copy_link_btn.setObjectName("PrimaryBtn")
+        self.copy_link_btn.clicked.connect(self._copy_pair_link)
+        btn_row.addWidget(self.copy_link_btn)
+
         self.copy_qr_btn = QPushButton("Copy QR JSON")
         self.copy_qr_btn.setObjectName("SecondaryBtn")
         self.copy_qr_btn.clicked.connect(self._copy_qr)
@@ -381,6 +387,16 @@ class MHDesktopWindow(QMainWindow):
         self, host_id: str, relay_url: str, code: str, qr_json: str, qr_png: bytes
     ) -> None:
         self._qr_json = qr_json
+        host_name = self._bridge_thread.service.config.host_name if self._bridge_thread and self._bridge_thread.service else "Windows PC"
+        query = urlencode(
+            {
+                "host_id": host_id,
+                "host_name": host_name,
+                "relay_url": relay_url,
+                "code": code,
+            }
+        )
+        self._pair_link = f"mhpair://pair?{query}"
         self.host_id_lbl.setText(f"Host ID: {host_id}")
         self.relay_url_lbl.setText(f"Relay URL: {relay_url}")
         self.code_lbl.setText(f"Pairing Code: {code}")
@@ -395,6 +411,13 @@ class MHDesktopWindow(QMainWindow):
     def _on_bridge_stopped(self) -> None:
         self.status_lbl.setText("Bridge: Stopped")
         self.toggle_btn.setText("Start Bridge")
+
+    def _copy_pair_link(self) -> None:
+        link = getattr(self, "_pair_link", "")
+        if link:
+            QApplication.clipboard().setText(link)
+            self.copy_link_btn.setText("Link Copied!")
+            QTimer.singleShot(1500, lambda: self.copy_link_btn.setText("Copy Pair Link"))
 
     def _copy_qr(self) -> None:
         if self._qr_json:
