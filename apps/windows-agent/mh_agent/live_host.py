@@ -4,8 +4,11 @@ import argparse
 import asyncio
 import contextlib
 import socket
+import sys
+from pathlib import Path
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
 
 from mh_protocol import (
     ActionRequest,
@@ -120,6 +123,40 @@ def build_live_host_app(
     app.state.session = session
     app.state.service = service
     app.state.pairing = pairing
+
+    def _find_apk_path() -> Path | None:
+        candidates = [
+            Path(r"C:\Antigravity projects\mh-computer-assistant\release\MH-Computer-Assistant-v1.0.0\Android\MH-Computer-Assistant-debug.apk"),
+            Path(r"C:\Antigravity projects\mh-computer-assistant\apps\android\build\app\outputs\flutter-apk\app-debug.apk"),
+        ]
+        if getattr(sys, "frozen", False):
+            candidates.insert(0, Path(sys.executable).parent / "MH-Computer-Assistant-debug.apk")
+        for p in candidates:
+            if p.exists():
+                return p
+        return None
+
+    @app.get("/api/app-version")
+    async def app_version() -> dict[str, object]:
+        apk = _find_apk_path()
+        return {
+            "version": "1.0.0+2",
+            "available": apk is not None,
+            "size_bytes": apk.stat().st_size if apk else 0,
+            "apk_path": "/api/app-update.apk",
+        }
+
+    @app.get("/api/app-update.apk")
+    async def app_update_apk() -> FileResponse:
+        apk = _find_apk_path()
+        if apk is None:
+            raise HTTPException(status_code=404, detail="APK update file not found on host.")
+        return FileResponse(
+            path=str(apk),
+            media_type="application/vnd.android.package-archive",
+            filename="MH-Computer-Assistant-debug.apk",
+        )
+
     return app, pairing, service, active_payload.model_dump_json()
 
 

@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../models/device.dart';
 import '../services/permission_service.dart';
+import '../services/update_service.dart';
 import '../theme/mh_theme.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -34,11 +35,45 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   PermissionStatus _micStatus = PermissionStatus.denied;
+  bool _updating = false;
+  late final TextEditingController _updateUrlController;
 
   @override
   void initState() {
     super.initState();
+    final defaultUrl = widget.devices.isNotEmpty
+        ? widget.devices.first.relayUrl
+        : 'ws://192.168.1.5:8765';
+    _updateUrlController = TextEditingController(text: defaultUrl);
     _refreshMic();
+  }
+
+  @override
+  void dispose() {
+    _updateUrlController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _runSelfUpdate() async {
+    final url = _updateUrlController.text.trim();
+    if (url.isEmpty) return;
+    setState(() => _updating = true);
+    try {
+      final msg = await AppUpdateService.downloadAndInstallUpdate(url);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Installer launched ($msg)')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Update failed: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _updating = false);
+    }
   }
 
   Future<void> _refreshMic() async {
@@ -168,6 +203,45 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   onPressed: widget.devices.isEmpty ? null : widget.onSignOutAll,
                   icon: const Icon(Icons.logout),
                   label: const Text('Sign Out & Clear All Tokens'),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        MhSurfaceCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'App Updates (Over Wi-Fi)',
+                style: Theme.of(context)
+                    .textTheme
+                    .titleSmall
+                    ?.copyWith(fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Download and install the latest APK directly from your Windows PC without USB.',
+                style: TextStyle(color: MhTheme.mutedGrey, fontSize: 12),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _updateUrlController,
+                decoration: const InputDecoration(
+                  labelText: 'Host Relay URL',
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: _updating ? null : _runSelfUpdate,
+                  icon: Icon(_updating
+                      ? Icons.downloading
+                      : Icons.system_update_alt),
+                  label: Text(_updating ? 'Downloading APK...' : 'Update Now'),
                 ),
               ),
             ],
