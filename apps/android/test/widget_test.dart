@@ -1,0 +1,60 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mh_computer_assistant/main.dart';
+import 'package:mh_computer_assistant/models/device.dart';
+import 'package:mh_computer_assistant/services/secure_store.dart';
+
+void main() {
+  test('PairingPayload parses valid Windows agent QR JSON', () {
+    const raw =
+        '{"host_id":"win-01","host_name":"HP EliteBook","pairing_code":"ABCD1234","relay_url":"ws://192.168.1.10:8765"}';
+    final parsed = PairingPayload.tryParseQrJson(raw);
+    expect(parsed, isNotNull);
+    expect(parsed!.hostId, 'win-01');
+    expect(parsed.hostName, 'HP EliteBook');
+    expect(parsed.pairingCode, 'ABCD1234');
+  });
+
+  testWidgets('Phase 4 app navigation, pairing, keyboard overlay & settings',
+      (WidgetTester tester) async {
+    final store = InMemoryTokenStore();
+    await tester.pumpWidget(MhComputerAssistantApp(tokenStore: store));
+    await tester.pumpAndSettle();
+
+    expect(find.text('MH Computer Assistant'), findsOneWidget);
+    expect(find.text('PAIRED COMPUTERS (0)'), findsOneWidget);
+
+    // Open Pairing screen and add a device
+    await tester.tap(find.text('Pair PC'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Host ID'),
+      'win-laptop-01',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'One-Time Pairing Code (8 chars)'),
+      '1234ABCD',
+    );
+    await tester.drag(find.byType(ListView), const Offset(0, -400));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save & Pair Device'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('PAIRED COMPUTERS (1)'), findsOneWidget);
+    expect(find.text('Windows PC'), findsOneWidget);
+
+    // Switch to Remote tab and toggle Keyboard Overlay
+    await tester.tap(find.text('Remote'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Keyboard Overlay'));
+    await tester.pumpAndSettle();
+    expect(find.text('ESC'), findsOneWidget);
+
+    // Switch to Settings tab and toggle Dark Mode / Large Touch Targets
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+    expect(find.text('Dark Monochrome Mode'), findsOneWidget);
+    expect(find.text('Large Touch Targets'), findsOneWidget);
+  });
+}

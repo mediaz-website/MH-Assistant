@@ -1,0 +1,203 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+import 'package:web_socket_channel/web_socket_channel.dart';
+import '../models/device.dart';
+
+enum RelayConnectionState {
+  disconnected,
+  connecting,
+  connected,
+  error,
+}
+
+class FramePacket {
+  final Uint8List jpegBytes;
+  final int width;
+  final int height;
+  final int frameId;
+
+  const FramePacket({
+    required this.jpegBytes,
+    required this.width,
+    required this.height,
+    required this.frameId,
+  });
+}
+
+/// Authenticated WebSocket client for Phase 2/3 signaling & relay.
+class RelayClient {
+  WebSocketChannel? _channel;
+  StreamSubscription? _sub;
+  PairedDevice? _activeDevice;
+
+  final _stateController = StreamController<RelayConnectionState>.broadcast();
+  final _frameController = StreamController<FramePacket>.broadcast();
+  final _errorController = StreamController<String>.broadcast();
+
+  RelayConnectionState _state = RelayConnectionState.disconnected;
+
+  RelayConnectionState get state => _state;
+  PairedDevice? get activeDevice => _activeDevice;
+  Stream<RelayConnectionState> get stateStream => _stateController.stream;
+  Stream<FramePacket> get frameStream => _frameController.stream;
+  Stream<String> get errorStream => _errorController.stream;
+
+  void _setState(RelayConnectionState next) {
+    _state = next;
+    if (!_stateController.isClosed) {
+      _stateController.add(next);
+    }
+  }
+
+  Future<void> connect(PairedDevice device) async {
+    await disconnect();
+    _activeDevice = device;
+    _setState(RelayConnectionState.connecting);
+
+    try {
+      final base = device.relayUrl.replaceAll(RegExp(r'/$'), '');
+      final uri = Uri.parse('$base/ws/${device.deviceId}');
+      _channel = WebSocketChannel.connect(uri);
+
+      // Send mandatory first-frame auth envelope
+      _sendEnvelope(
+        msgType: 'auth',
+        senderId: device.deviceId,
+        targetId: 'relay',
+        payload: {'token': device.token},
+      );
+
+      _sub = _channel!.stream.listen(
+        _handleMessage,
+        onError: (err) {
+          _errorController.add('Connection error: $err');
+          _setState(RelayConnectionState.error);
+        },
+        onDone: () {
+          if (_state != RelayConnectionState.error) {
+            _setState(RelayConnectionState.disconnected);
+          }
+        },
+      );
+    } catch (e) {
+      _errorController.add('Unable to reach relay: $e');
+      _setState(RelayConnectionState.error);
+    }
+  }
+
+  void _handleMessage(dynamic raw) {
+    try {
+      final map = jsonDecode(raw as String) as Map<String, dynamic>;
+      final msgType = map['msg_type'] as String?;
+      final payload = (map['payload'] as Map<String, dynamic>?) ?? {};
+
+      if (msgType == 'auth_ok') {
+        _setState(RelayConnectionState.connected);
+      } else if (msgType == 'auth_error') {
+        final reason = (payload['reason'] as String?) ?? 'Authentication failed.';
+        _errorController.add(reason);
+        _setState(RelayConnectionState.error);
+        disconnect();
+      } else if (msgType == 'frame') {
+        final b64 = payload['data_b64'] as String?;
+        final meta = (payload['meta'] as Map<String, dynamic>?) ?? {};
+        if (b64 != null) {
+          _frameController.add(
+            FramePacket(
+              jpegBytes: base64Decode(b64),
+              width: (meta['width'] as num?)?.toInt() ?? 1280,
+              height: (meta['height'] as num?)?.toInt() ?? 720,
+              frameId: (meta['frame_id'] as num?)?.toInt() ?? 0,
+            ),
+          );
+        }
+      }
+    } catch (_) {
+      // Ignore malformed frame
+    }
+  }
+
+  void sendInput(RemoteInputEvent event) {
+    final dev = _activeDevice;
+    if (dev == null || _state != RelayConnectionState.connected) return;
+    _sendEnvelope(
+      msgType: 'input',
+      senderId: dev.deviceId,
+      targetId: dev.hostId,
+      payload: event.toJson(),
+    );
+  }
+
+  void sendLifecyclePaused(bool paused) {
+    final dev = _activeDevice;
+    if (dev == null || _state != RelayConnectionState.connected) return;
+    _sendEnvelope(
+      msgType: 'stream_control',
+      senderId: dev.deviceId,
+      targetId: dev.hostId,
+      payload: {'paused': paused},
+    );
+  }
+
+  void sendQualityPreset(QualityPreset preset) {
+    final dev = _activeDevice;
+    if (dev == null || _state != RelayConnectionState.connected) return;
+    _sendEnvelope(
+      msgType: 'stream_quality',
+      senderId: dev.deviceId,
+      targetId: dev.hostId,
+      payload: {
+        'preset': preset.label,
+        'width': preset.width,
+        'height': preset.height,
+        'fps': preset.fps,
+      },
+    );
+  }
+
+  void _sendEnvelope({
+    required String msgType,
+    required String senderId,
+    required String targetId,
+    required Map<String, dynamic> payload,
+  }) {
+    final ch = _channel;
+    if (ch == null) return;
+    ch.sink.add(
+      jsonEncode({
+        'msg_type': msgType,
+        'sender_id': senderId,
+        'target_id': targetId,
+        'payload': payload,
+      }),
+    );
+  }
+
+  Future<void> disconnect() async {
+    final dev = _activeDevice;
+    if (dev != null && _channel != null) {
+      try {
+        _sendEnvelope(
+          msgType: 'disconnect',
+          senderId: dev.deviceId,
+          targetId: dev.hostId,
+          payload: {},
+        );
+      } catch (_) {}
+    }
+    await _sub?.cancel();
+    _sub = null;
+    await _channel?.sink.close();
+    _channel = null;
+    _activeDevice = null;
+    _setState(RelayConnectionState.disconnected);
+  }
+
+  void dispose() {
+    disconnect();
+    _stateController.close();
+    _frameController.close();
+    _errorController.close();
+  }
+}

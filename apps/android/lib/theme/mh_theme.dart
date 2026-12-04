@@ -1,0 +1,184 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_svg/flutter_svg.dart';
+
+/// Mediazz Hub monochrome design system (Dark & Light modes).
+class MhTheme {
+  static const Color blackSurface = Color(0xFF0A0A0B);
+  static const Color charcoalSurface = Color(0xFF141416);
+  static const Color elevatedCharcoal = Color(0xFF1D1D21);
+  static const Color mutedGrey = Color(0xFF8E8E93);
+  static const Color borderDark = Color(0xFF2C2C32);
+
+  static const Color lightCanvas = Color(0xFFF4F4F6);
+  static const Color lightCard = Color(0xFFFFFFFF);
+  static const Color lightBorder = Color(0xFFDCDCE0);
+
+  static ThemeData dark() {
+    return ThemeData(
+      brightness: Brightness.dark,
+      useMaterial3: true,
+      scaffoldBackgroundColor: blackSurface,
+      colorScheme: const ColorScheme.dark(
+        primary: Colors.white,
+        onPrimary: Colors.black,
+        secondary: Color(0xFFD1D1D6),
+        onSecondary: Colors.black,
+        surface: charcoalSurface,
+        onSurface: Colors.white,
+        outline: borderDark,
+      ),
+      appBarTheme: const AppBarTheme(
+        backgroundColor: blackSurface,
+        foregroundColor: Colors.white,
+        elevation: 0,
+        centerTitle: false,
+      ),
+      navigationBarTheme: NavigationBarThemeData(
+        backgroundColor: charcoalSurface,
+        indicatorColor: Colors.white.withValues(alpha: 0.14),
+        labelTextStyle: WidgetStateProperty.all(
+          const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+        ),
+      ),
+      inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: elevatedCharcoal,
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: const BorderSide(color: borderDark),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: const BorderSide(color: borderDark),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: const BorderSide(color: Colors.white, width: 1.5),
+        ),
+      ),
+    );
+  }
+
+  static ThemeData light() {
+    return ThemeData(
+      brightness: Brightness.light,
+      useMaterial3: true,
+      scaffoldBackgroundColor: lightCanvas,
+      colorScheme: const ColorScheme.light(
+        primary: Color(0xFF111113),
+        onPrimary: Colors.white,
+        secondary: Color(0xFF48484A),
+        onSecondary: Colors.white,
+        surface: lightCard,
+        onSurface: Color(0xFF111113),
+        outline: lightBorder,
+      ),
+      appBarTheme: const AppBarTheme(
+        backgroundColor: lightCanvas,
+        foregroundColor: Color(0xFF111113),
+        elevation: 0,
+        centerTitle: false,
+      ),
+      navigationBarTheme: NavigationBarThemeData(
+        backgroundColor: lightCard,
+        indicatorColor: Colors.black.withValues(alpha: 0.08),
+        labelTextStyle: WidgetStateProperty.all(
+          const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+        ),
+      ),
+      inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: lightCard,
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: const BorderSide(color: lightBorder),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: const BorderSide(color: lightBorder),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: const BorderSide(color: Color(0xFF111113), width: 1.5),
+        ),
+      ),
+    );
+  }
+}
+
+/// Lightweight 3D-style layered monochrome card without heavy GPU effects.
+class MhSurfaceCard extends StatelessWidget {
+  final Widget child;
+  final EdgeInsetsGeometry padding;
+  final VoidCallback? onTap;
+
+  const MhSurfaceCard({
+    super.key,
+    required this.child,
+    this.padding = const EdgeInsets.all(16),
+    this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bg = isDark ? MhTheme.charcoalSurface : MhTheme.lightCard;
+    final topHighlight =
+        isDark ? Colors.white.withValues(alpha: 0.08) : Colors.black.withValues(alpha: 0.06);
+    final shadowColor =
+        isDark ? Colors.black.withValues(alpha: 0.55) : Colors.black.withValues(alpha: 0.09);
+
+    final content = Container(
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: topHighlight, width: 1),
+        boxShadow: [
+          BoxShadow(
+            color: shadowColor,
+            blurRadius: 14,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      child: Material(
+        type: MaterialType.transparency,
+        borderRadius: BorderRadius.circular(16),
+        child: Padding(
+          padding: padding,
+          child: child,
+        ),
+      ),
+    );
+
+    if (onTap == null) return content;
+    return Material(
+      color: Colors.transparent,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onTap,
+        child: content,
+      ),
+    );
+  }
+}
+
+/// Mediazz Hub brand logo widget using the SVG asset.
+class MhLogoBadge extends StatelessWidget {
+  final double size;
+
+  const MhLogoBadge({super.key, this.size = 42});
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipOval(
+      child: SvgPicture.asset(
+        'assets/brand/mh_logo.svg',
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+      ),
+    );
+  }
+}

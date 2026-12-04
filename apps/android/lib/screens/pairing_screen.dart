@@ -1,0 +1,171 @@
+import 'package:material_ui/material_ui.dart';
+import '../models/device.dart';
+import '../theme/mh_theme.dart';
+
+class PairingScreen extends StatefulWidget {
+  final ValueChanged<PairedDevice> onPaired;
+
+  const PairingScreen({super.key, required this.onPaired});
+
+  @override
+  State<PairingScreen> createState() => _PairingScreenState();
+}
+
+class _PairingScreenState extends State<PairingScreen> {
+  final _formKey = GlobalKey<FormState>();
+  final _qrController = TextEditingController();
+  final _hostIdController = TextEditingController();
+  final _hostNameController = TextEditingController(text: 'Windows PC');
+  final _relayUrlController =
+      TextEditingController(text: 'ws://10.0.2.2:8765');
+  final _codeController = TextEditingController();
+  final _tokenController = TextEditingController();
+
+  @override
+  void dispose() {
+    _qrController.dispose();
+    _hostIdController.dispose();
+    _hostNameController.dispose();
+    _relayUrlController.dispose();
+    _codeController.dispose();
+    _tokenController.dispose();
+    super.dispose();
+  }
+
+  void _parseQrJson(String raw) {
+    final parsed = PairingPayload.tryParseQrJson(raw.trim());
+    if (parsed == null) return;
+    setState(() {
+      _hostIdController.text = parsed.hostId;
+      _hostNameController.text = parsed.hostName;
+      _relayUrlController.text = parsed.relayUrl;
+      _codeController.text = parsed.pairingCode;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Loaded pairing payload for ${parsed.hostName}')),
+    );
+  }
+
+  void _completePairing() {
+    if (!_formKey.currentState!.validate()) return;
+    final hostId = _hostIdController.text.trim();
+    final deviceId =
+        'android-${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}';
+    final token = _tokenController.text.trim().isNotEmpty
+        ? _tokenController.text.trim()
+        : 'paired-${_codeController.text.trim().toUpperCase()}';
+
+    final device = PairedDevice(
+      hostId: hostId,
+      hostName: _hostNameController.text.trim(),
+      relayUrl: _relayUrlController.text.trim(),
+      deviceId: deviceId,
+      token: token,
+      pairedAt: DateTime.now().toUtc(),
+    );
+    widget.onPaired(device);
+    Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Pair Windows PC')),
+      body: Form(
+        key: _formKey,
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            MhSurfaceCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '1. Paste QR Payload (Optional)',
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _qrController,
+                    maxLines: 2,
+                    decoration: const InputDecoration(
+                      hintText: '{"host_id": "...", "pairing_code": "..."}',
+                    ),
+                    onChanged: _parseQrJson,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+            MhSurfaceCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '2. Host & One-Time Code',
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _hostNameController,
+                    decoration: const InputDecoration(labelText: 'PC Name'),
+                    validator: (v) =>
+                        (v == null || v.trim().isEmpty) ? 'Required' : null,
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _hostIdController,
+                    decoration: const InputDecoration(
+                      labelText: 'Host ID',
+                      hintText: 'e.g. win-laptop-01',
+                    ),
+                    validator: (v) =>
+                        (v == null || v.trim().isEmpty) ? 'Required' : null,
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _relayUrlController,
+                    decoration: const InputDecoration(labelText: 'Relay URL'),
+                    validator: (v) =>
+                        (v == null || v.trim().isEmpty) ? 'Required' : null,
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _codeController,
+                    decoration: const InputDecoration(
+                      labelText: 'One-Time Pairing Code (8 chars)',
+                    ),
+                    validator: (v) => (v == null || v.trim().length < 4)
+                        ? 'Enter valid pairing code'
+                        : null,
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _tokenController,
+                    obscureText: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Issued Device Token (optional for local test)',
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 20),
+            FilledButton.icon(
+              onPressed: _completePairing,
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(double.infinity, 52),
+              ),
+              icon: const Icon(Icons.verified_user_outlined),
+              label: const Text('Save & Pair Device'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

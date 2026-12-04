@@ -22,4 +22,11 @@
 - [x] Desktop screen capture with adaptive FPS/resolution/quality & multi-monitor support
 - [x] Touch-to-pointer, click, drag, scroll, keyboard, and zoom input injection
 - [x] Background pause/throttle, privacy indicator, session lock, and instant disconnect
-- [x] Adaptive scaling & session privacy verified in automated tests *(live LAN/external network test with Android client pending Phase 4)*
+- [x] Adaptive scaling & session privacy verified in automated tests *(live LAN/external network test with Android client pending real-device check)*
+
+## Phase 4 — Android App Foundation
+- [x] Flutter app built with Pairing, Connect/Device List, Remote Desktop, and Security & Settings screens
+- [x] Monochrome Mediazz Hub design system (`assets/brand/mh_logo.svg`, dark/light modes, lightweight 3D-style cards)
+- [x] Secure token storage (`flutter_secure_storage`), mic permission rationale (`permission_handler`), and app lifecycle background pause/resume
+- [x] Touch-to-pointer, long-press right-click, drag, pinch-to-zoom, toggleable keyboard overlay, landscape mode, and accessibility scaling
+- [x] `flutter analyze` (0 issues), `flutter test` (2 passed), and installable debug APK built (`app-debug.apk`) *(real-device rotation & low-battery test pending physical Android phone)*

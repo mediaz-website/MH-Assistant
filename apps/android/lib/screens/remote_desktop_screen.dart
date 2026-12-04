@@ -1,0 +1,302 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
+import '../models/device.dart';
+import '../services/relay_client.dart';
+import '../theme/mh_theme.dart';
+
+class RemoteDesktopScreen extends StatefulWidget {
+  final PairedDevice? activeDevice;
+  final RelayConnectionState connectionState;
+  final FramePacket? latestFrame;
+  final ValueChanged<RemoteInputEvent> onSendInput;
+  final ValueChanged<QualityPreset> onChangeQuality;
+  final VoidCallback onDisconnect;
+
+  const RemoteDesktopScreen({
+    super.key,
+    required this.activeDevice,
+    required this.connectionState,
+    required this.latestFrame,
+    required this.onSendInput,
+    required this.onChangeQuality,
+    required this.onDisconnect,
+  });
+
+  @override
+  State<RemoteDesktopScreen> createState() => _RemoteDesktopScreenState();
+}
+
+class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
+  bool _showKeyboard = false;
+  bool _landscape = false;
+  bool _privacyBlackScreen = false;
+  QualityPreset _quality = QualityPreset.auto;
+  final _textController = TextEditingController();
+
+  @override
+  void dispose() {
+    if (_landscape) {
+      SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+    }
+    _textController.dispose();
+    super.dispose();
+  }
+
+  void _toggleLandscape() {
+    setState(() => _landscape = !_landscape);
+    if (_landscape) {
+      SystemChrome.setPreferredOrientations([
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]);
+    } else {
+      SystemChrome.setPreferredOrientations([
+        DeviceOrientation.portraitUp,
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]);
+    }
+  }
+
+  void _togglePrivacyScreen() {
+    setState(() => _privacyBlackScreen = !_privacyBlackScreen);
+    widget.onSendInput(
+      RemoteInputEvent(
+        eventType: 'privacy_black_screen',
+        enabled: _privacyBlackScreen,
+      ),
+    );
+  }
+
+  void _sendNormalizedPointer(
+    String eventType,
+    Offset localPos,
+    Size boxSize, {
+    String button = 'left',
+  }) {
+    if (boxSize.width <= 0 || boxSize.height <= 0) return;
+    final nx = (localPos.dx / boxSize.width).clamp(0.0, 1.0);
+    final ny = (localPos.dy / boxSize.height).clamp(0.0, 1.0);
+    widget.onSendInput(
+      RemoteInputEvent(
+        eventType: eventType,
+        x: nx,
+        y: ny,
+        button: button,
+      ),
+    );
+  }
+
+  void _sendSpecialKey(String keyName) {
+    widget.onSendInput(RemoteInputEvent(eventType: 'key_down', key: keyName));
+    widget.onSendInput(RemoteInputEvent(eventType: 'key_up', key: keyName));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isConnected =
+        widget.connectionState == RelayConnectionState.connected;
+
+    return Column(
+      children: [
+        // Top control bar
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          color: Theme.of(context).colorScheme.surface,
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                DropdownButton<QualityPreset>(
+                  value: _quality,
+                  underline: const SizedBox.shrink(),
+                  items: QualityPreset.values
+                      .map((p) => DropdownMenuItem(
+                            value: p,
+                            child: Text(p.label),
+                          ))
+                      .toList(),
+                  onChanged: (p) {
+                    if (p == null) return;
+                    setState(() => _quality = p);
+                    widget.onChangeQuality(p);
+                  },
+                ),
+                const SizedBox(width: 8),
+                IconButton(
+                  tooltip: 'Keyboard Overlay',
+                  isSelected: _showKeyboard,
+                  onPressed: () =>
+                      setState(() => _showKeyboard = !_showKeyboard),
+                  icon: Icon(_showKeyboard
+                      ? Icons.keyboard_hide
+                      : Icons.keyboard_alt_outlined),
+                ),
+                IconButton(
+                  tooltip: 'Rotate / Landscape',
+                  onPressed: _toggleLandscape,
+                  icon: Icon(_landscape
+                      ? Icons.screen_lock_portrait
+                      : Icons.screen_rotation_outlined),
+                ),
+                IconButton(
+                  tooltip: 'Privacy Black Screen',
+                  onPressed: isConnected ? _togglePrivacyScreen : null,
+                  icon: Icon(_privacyBlackScreen
+                      ? Icons.visibility_off
+                      : Icons.visibility_outlined),
+                ),
+                IconButton(
+                  tooltip: 'Lock Host PC',
+                  onPressed: isConnected
+                      ? () => widget.onSendInput(
+                            const RemoteInputEvent(eventType: 'lock_session'),
+                          )
+                      : null,
+                  icon: const Icon(Icons.lock_outline),
+                ),
+                const SizedBox(width: 4),
+                FilledButton.tonalIcon(
+                  onPressed: isConnected ? widget.onDisconnect : null,
+                  icon: const Icon(Icons.call_end, size: 16),
+                  label: const Text('Disconnect'),
+                ),
+              ],
+            ),
+          ),
+        ),
+        // Remote Screen Canvas
+        Expanded(
+          child: Container(
+            color: Colors.black,
+            width: double.infinity,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final size =
+                    Size(constraints.maxWidth, constraints.maxHeight);
+                return InteractiveViewer(
+                  minScale: 1.0,
+                  maxScale: 4.0,
+                  onInteractionEnd: (details) {
+                    widget.onSendInput(
+                      const RemoteInputEvent(eventType: 'zoom', zoomScale: 1.0),
+                    );
+                  },
+                  child: GestureDetector(
+                    onTapUp: (d) => _sendNormalizedPointer(
+                        'mouse_click', d.localPosition, size),
+                    onLongPressStart: (d) => _sendNormalizedPointer(
+                      'mouse_click',
+                      d.localPosition,
+                      size,
+                      button: 'right',
+                    ),
+                    onPanUpdate: (d) => _sendNormalizedPointer(
+                        'pointer_move', d.localPosition, size),
+                    child: widget.latestFrame != null
+                        ? Image.memory(
+                            widget.latestFrame!.jpegBytes,
+                            gaplessPlayback: true,
+                            fit: BoxFit.contain,
+                          )
+                        : Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.monitor,
+                                    size: 48, color: MhTheme.mutedGrey),
+                                const SizedBox(height: 12),
+                                Text(
+                                  isConnected
+                                      ? 'Waiting for screen frames from ${widget.activeDevice?.hostName ?? "PC"}...'
+                                      : 'Connect to a paired PC from the Connect tab',
+                                  style: const TextStyle(
+                                      color: MhTheme.mutedGrey),
+                                  textAlign: TextAlign.center,
+                                ),
+                              ],
+                            ),
+                          ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+        // Toggleable Keyboard Overlay
+        if (_showKeyboard)
+          Container(
+            padding: const EdgeInsets.all(10),
+            color: Theme.of(context).colorScheme.surface,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (final key in [
+                        'esc',
+                        'tab',
+                        'ctrl',
+                        'alt',
+                        'win',
+                        'enter',
+                        'backspace',
+                        'left',
+                        'up',
+                        'down',
+                        'right',
+                      ])
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: OutlinedButton(
+                            onPressed: () => _sendSpecialKey(key),
+                            child: Text(key.toUpperCase()),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _textController,
+                        decoration: const InputDecoration(
+                          hintText: 'Type text to send to Windows...',
+                          isDense: true,
+                        ),
+                        onSubmitted: (value) {
+                          if (value.isEmpty) return;
+                          widget.onSendInput(
+                            RemoteInputEvent(
+                                eventType: 'type_text', text: value),
+                          );
+                          _textController.clear();
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      onPressed: () {
+                        final value = _textController.text;
+                        if (value.isEmpty) return;
+                        widget.onSendInput(
+                          RemoteInputEvent(
+                              eventType: 'type_text', text: value),
+                        );
+                        _textController.clear();
+                      },
+                      child: const Text('Send'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+}

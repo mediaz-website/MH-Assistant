@@ -1,0 +1,145 @@
+import 'dart:convert';
+
+enum QualityPreset {
+  auto('Auto', 1280, 720, 20),
+  hd720('720p', 1280, 720, 25),
+  fhd1080('1080p', 1920, 1080, 30),
+  low480('480p Saver', 854, 480, 10);
+
+  final String label;
+  final int width;
+  final int height;
+  final int fps;
+
+  const QualityPreset(this.label, this.width, this.height, this.fps);
+}
+
+class PairedDevice {
+  final String hostId;
+  final String hostName;
+  final String relayUrl;
+  final String deviceId;
+  final String token;
+  final DateTime pairedAt;
+  final bool online;
+
+  const PairedDevice({
+    required this.hostId,
+    required this.hostName,
+    required this.relayUrl,
+    required this.deviceId,
+    required this.token,
+    required this.pairedAt,
+    this.online = false,
+  });
+
+  PairedDevice copyWith({
+    String? hostName,
+    String? relayUrl,
+    bool? online,
+  }) {
+    return PairedDevice(
+      hostId: hostId,
+      hostName: hostName ?? this.hostName,
+      relayUrl: relayUrl ?? this.relayUrl,
+      deviceId: deviceId,
+      token: token,
+      pairedAt: pairedAt,
+      online: online ?? this.online,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'host_id': hostId,
+        'host_name': hostName,
+        'relay_url': relayUrl,
+        'device_id': deviceId,
+        'token': token,
+        'paired_at': pairedAt.toIso8601String(),
+      };
+
+  factory PairedDevice.fromJson(Map<String, dynamic> json) {
+    return PairedDevice(
+      hostId: json['host_id'] as String,
+      hostName: json['host_name'] as String,
+      relayUrl: json['relay_url'] as String,
+      deviceId: json['device_id'] as String,
+      token: json['token'] as String,
+      pairedAt: DateTime.parse(json['paired_at'] as String),
+    );
+  }
+}
+
+/// Mirrors `mh_protocol.pairing.PairingCodePayload` from the Windows agent.
+class PairingPayload {
+  final String hostId;
+  final String hostName;
+  final String pairingCode;
+  final String relayUrl;
+  final DateTime expiresAt;
+
+  const PairingPayload({
+    required this.hostId,
+    required this.hostName,
+    required this.pairingCode,
+    required this.relayUrl,
+    required this.expiresAt,
+  });
+
+  static PairingPayload? tryParseQrJson(String raw) {
+    try {
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      if (!map.containsKey('host_id') || !map.containsKey('pairing_code')) {
+        return null;
+      }
+      return PairingPayload(
+        hostId: map['host_id'] as String,
+        hostName: (map['host_name'] as String?) ?? 'Windows PC',
+        pairingCode: map['pairing_code'] as String,
+        relayUrl: (map['relay_url'] as String?) ?? 'ws://10.0.2.2:8765',
+        expiresAt: map['expires_at'] != null
+            ? DateTime.parse(map['expires_at'] as String)
+            : DateTime.now().add(const Duration(minutes: 5)),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+/// Mirrors `mh_protocol.remote.InputEvent` on the Windows agent.
+class RemoteInputEvent {
+  final String eventType;
+  final double? x;
+  final double? y;
+  final String button;
+  final int deltaY;
+  final String? key;
+  final String? text;
+  final double? zoomScale;
+  final bool? enabled;
+
+  const RemoteInputEvent({
+    required this.eventType,
+    this.x,
+    this.y,
+    this.button = 'left',
+    this.deltaY = 0,
+    this.key,
+    this.text,
+    this.zoomScale,
+    this.enabled,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'event_type': eventType,
+        if (x != null) 'x': x,
+        if (y != null) 'y': y,
+        'button': button,
+        'delta_y': deltaY,
+        if (key != null) 'key': key,
+        if (text != null) 'text': text,
+        if (zoomScale != null) 'zoom_scale': zoomScale,
+        if (enabled != null) 'enabled': enabled,
+      };
+}

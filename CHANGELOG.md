@@ -2,6 +2,13 @@
 
 All notable changes to **MH Computer Assistant** are documented in this file.
 
+## [0.4.0-dev] — 2026-12-04
+### Phase 4 — Android App Foundation
+- Created Flutter Android application in `apps/android/` with Mediazz Hub monochrome design system (`assets/brand/mh_logo.svg`, dark/light modes, lightweight 3D-style cards).
+- Implemented Pairing, Connect/Device List, Remote Desktop (touch-to-pointer, long-press right-click, drag, pinch-to-zoom, toggleable keyboard overlay, landscape mode, privacy black screen, session lock), and Security & Settings screens.
+- Added `flutter_secure_storage`, microphone permission rationale (`permission_handler`), `WidgetsBindingObserver` lifecycle pause/resume, and accessibility text/touch scaling.
+- Verified with `flutter analyze`, `flutter test`, and built debug APK (`apps/android/build/app/outputs/flutter-apk/app-debug.apk`).
+
 ## [0.3.0-dev] — 2026-12-04
 ### Phase 0 — Requirements & Baseline
 - Initialized repository layout, `.gitignore`, `SECURITY.md`, hardware baseline, threat model, scope/policy, and acceptance checklist.

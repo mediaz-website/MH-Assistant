@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <circle cx="128" cy="128" r="118" fill="#0E0E0E" stroke="#F5F5F5" stroke-width="6"/>
+  <circle cx="128" cy="128" r="106" fill="none" stroke="#3A3A3A" stroke-width="2"/>
+  <path d="M56 154 V74 L94 114 L132 74 V154" fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M132 114 H184 M184 74 V154" fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="94" cy="138" r="12" fill="none" stroke="#FFFFFF" stroke-width="4.5"/>
+  <circle cx="94" cy="138" r="4" fill="#FFFFFF"/>
+  <polygon points="196,98 214,88 214,140 196,130" fill="#FFFFFF"/>
+  <text x="128" y="190" text-anchor="middle" fill="#FFFFFF" font-family="Arial, Helvetica, sans-serif" font-size="21" font-weight="700" letter-spacing="4">MEDIAZZ</text>
+  <line x1="68" y1="208" x2="98" y2="208" stroke="#A3A3A3" stroke-width="2"/>
+  <text x="128" y="213" text-anchor="middle" fill="#D4D4D4" font-family="Arial, Helvetica, sans-serif" font-size="13" font-weight="600" letter-spacing="3">HUB</text>
+  <line x1="158" y1="208" x2="188" y2="208" stroke="#A3A3A3" stroke-width="2"/>
+</svg>
