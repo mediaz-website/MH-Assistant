@@ -1,0 +1,13 @@
+MH Computer Assistant v1.0.0-rc1
+Supported OS: Windows 10/11 (x64) + Android 8.0+ (APK)
+Brand: Mediazz Hub Monochrome Theme
+
+Included in this release:
+- Windows Agent (mh_agent): system tray, allowlisted L0-L3 command router, pairing manager, mss screen capture, user32 input controller, Hinglish/English voice router, safe AI plan executor, reliability & redacted diagnostics.
+- Signaling & Relay Service (mh_relay): authenticated WebSocket signaling & relay fallback.
+- Android App (MH-Computer-Assistant-debug.apk): Connect, Pairing, Remote Desktop, Voice Assistant, and Security & Settings.
+
+Known Limitations:
+- Windows UAC / secure desktop surfaces require local user interaction.
+- Release APK uses debug signing until production release keystore is provisioned by the publisher.
+- Second-PC clean install and real-device Android battery/rotation soak tests are pending physical target hardware.

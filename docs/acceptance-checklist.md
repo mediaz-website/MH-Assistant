@@ -30,3 +30,25 @@
 - [x] Secure token storage (`flutter_secure_storage`), mic permission rationale (`permission_handler`), and app lifecycle background pause/resume
 - [x] Touch-to-pointer, long-press right-click, drag, pinch-to-zoom, toggleable keyboard overlay, landscape mode, and accessibility scaling
 - [x] `flutter analyze` (0 issues), `flutter test` (2 passed), and installable debug APK built (`app-debug.apk`) *(real-device rotation & low-battery test pending physical Android phone)*
+
+## Phase 5 — Voice Command Pipeline
+- [x] Push-to-Talk gated voice command UI (`VoiceScreen`) with live transcript, correction field, mic privacy indicator, command history, and stop/cancel
+- [x] Hinglish/English local intent router (`VoiceIntentRouter`) + AI planner fallback (`tests/unit/test_phase5_voice_pipeline.py`)
+
+## Phase 6 — AI Task Planner & Safe Executor
+- [x] Typed `ExecutionPlan` / `PlannedStep` schemas (`mh_protocol.planner`)
+- [x] `SafePlanExecutor` validates against allowlist, requires approval for `L2`/`L3`, and sanitizes untrusted screen text (`tests/security/test_phase6_ai_planner.py`)
+
+## Phase 7 — Realtime Feedback & Reliability
+- [x] Task lifecycle states (`listening`, `understanding`, `executing`, `waiting_for_approval`, `complete`, `failed`, `cancelled`)
+- [x] `ReliabilityManager`: heartbeat, bounded retries, idempotency cache, and redacted diagnostics export (`tests/unit/test_phase7_reliability.py`)
+
+## Phase 8 — Security, Privacy & Permissions
+- [x] Security & privacy checklist (`docs/security-checklist.md`) and abuse-case tests (`tests/security/test_phase8_security.py`)
+
+## Phase 9 — Packaging & Installer
+- [x] Portable release folder (`release/MH-Computer-Assistant-v1.0.0/`) with Windows install/uninstall scripts, config template, debug APK, `Quick-Start.md`, `Release-Notes.txt`, `THIRD_PARTY_NOTICES.txt`, and `SHA256SUMS.txt`
+
+## Phase 10 — Pilot, Performance & Release
+- [x] Host performance benchmark recorded (`docs/performance-report.md`: 32.61 MB RSS, 0.00% idle CPU, 118.26 ms p95)
+- [x] Git release candidate tagged (`v1.0.0-rc1`) *(physical second-PC & real-device soak tests pending external hardware)*

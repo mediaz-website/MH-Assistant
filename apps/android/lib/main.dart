@@ -5,6 +5,7 @@ import 'screens/connect_screen.dart';
 import 'screens/pairing_screen.dart';
 import 'screens/remote_desktop_screen.dart';
 import 'screens/settings_screen.dart';
+import 'screens/voice_screen.dart';
 import 'services/relay_client.dart';
 import 'services/secure_store.dart';
 import 'theme/mh_theme.dart';
@@ -130,7 +131,12 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
         builder: (navContext) => Scaffold(
           appBar: AppBar(
             title: Text(
-              ['Connect', 'Remote Desktop', 'Security & Settings'][_tabIndex],
+              [
+                'Connect',
+                'Remote Desktop',
+                'Voice Assistant',
+                'Security & Settings',
+              ][_tabIndex],
             ),
           ),
           body: IndexedStack(
@@ -166,6 +172,11 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
                 onChangeQuality: _relay.sendQualityPreset,
                 onDisconnect: () => _relay.disconnect(),
               ),
+              VoiceScreen(
+                isConnected: _connState == RelayConnectionState.connected,
+                onSubmitCommand: _relay.sendVoiceCommand,
+                onCancelCommand: _relay.sendCancelCommand,
+              ),
               SettingsScreen(
                 devices: _devices,
                 darkMode: _darkMode,
@@ -192,6 +203,11 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
                 icon: Icon(Icons.desktop_windows_outlined),
                 selectedIcon: Icon(Icons.desktop_windows),
                 label: 'Remote',
+              ),
+              NavigationDestination(
+                icon: Icon(Icons.mic_none),
+                selectedIcon: Icon(Icons.mic),
+                label: 'Voice',
               ),
               NavigationDestination(
                 icon: Icon(Icons.security_outlined),

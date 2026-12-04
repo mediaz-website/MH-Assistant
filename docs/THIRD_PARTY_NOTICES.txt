@@ -1,0 +1,18 @@
+MH Computer Assistant — Third-Party Notices
+
+Core Python Dependencies:
+- PySide6 (LGPLv3 / Commercial)
+- FastAPI & Starlette (MIT)
+- Pydantic (MIT)
+- mss (MIT)
+- Pillow (HPND)
+- psutil (BSD-3-Clause)
+- keyring (MIT)
+- qrcode (BSD-3-Clause)
+
+Core Flutter / Android Dependencies:
+- Flutter SDK & Dart SDK (BSD-3-Clause)
+- flutter_secure_storage (BSD-3-Clause)
+- permission_handler (MIT)
+- web_socket_channel (BSD-3-Clause)
+- flutter_svg (MIT)

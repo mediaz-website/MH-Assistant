@@ -20,6 +20,13 @@ from .remote import (
     ScreenFrameMeta,
     StreamQualityProfile,
 )
+from .voice import (
+    IntentRouteType,
+    VoiceCommandRequest,
+    VoiceIntentResult,
+)
+from .planner import ExecutionPlan, PlannedStep
+from .tasks import TaskLifecycleState, TaskProgressEvent
 
 __all__ = [
     "ALLOWLISTED_ACTIONS",
@@ -36,4 +43,11 @@ __all__ = [
     "ScreenFrameMeta",
     "SignalingEnvelope",
     "StreamQualityProfile",
+    "IntentRouteType",
+    "VoiceCommandRequest",
+    "VoiceIntentResult",
+    "ExecutionPlan",
+    "PlannedStep",
+    "TaskLifecycleState",
+    "TaskProgressEvent",
 ]

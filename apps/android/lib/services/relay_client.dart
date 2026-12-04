@@ -156,6 +156,32 @@ class RelayClient {
     );
   }
 
+  void sendVoiceCommand(String transcript) {
+    final dev = _activeDevice;
+    if (dev == null || _state != RelayConnectionState.connected) return;
+    _sendEnvelope(
+      msgType: 'voice_command',
+      senderId: dev.deviceId,
+      targetId: dev.hostId,
+      payload: {
+        'request_id': 'voice-${DateTime.now().millisecondsSinceEpoch}',
+        'transcript': transcript,
+        'push_to_talk_confirmed': true,
+      },
+    );
+  }
+
+  void sendCancelCommand() {
+    final dev = _activeDevice;
+    if (dev == null || _state != RelayConnectionState.connected) return;
+    _sendEnvelope(
+      msgType: 'cancel_task',
+      senderId: dev.deviceId,
+      targetId: dev.hostId,
+      payload: {},
+    );
+  }
+
   void _sendEnvelope({
     required String msgType,
     required String senderId,

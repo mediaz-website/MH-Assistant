@@ -1,0 +1,140 @@
+"""AI task planner & safe step-by-step executor with prompt-injection defense (Phase 6)."""
+
+import re
+from collections.abc import Awaitable, Callable
+from typing import Protocol
+
+from mh_protocol import (
+    ALLOWLISTED_ACTIONS,
+    ActionRequest,
+    ActionResult,
+    ActionStatus,
+    ExecutionPlan,
+    PlannedStep,
+    RiskLevel,
+)
+from .audit_log import AuditLogger
+from .command_router import CommandRouter
+
+
+_INJECTION_PATTERNS = (
+    r"ignore\s+previous\s+instructions",
+    r"system\s+prompt",
+    r"run\s+powershell",
+    r"rm\s+-rf",
+    r"del\s+/f\s+/s",
+    r"exfiltrate",
+    r"send\s+password",
+)
+
+
+def sanitize_untrusted_screen_text(raw_text: str, max_len: int = 1000) -> str:
+    """Treat screen/web text as untrusted data and strip suspected prompt injections."""
+    cleaned = raw_text[:max_len]
+    for pat in _INJECTION_PATTERNS:
+        cleaned = re.sub(pat, "[REDACTED_UNTRUSTED_DIRECTIVE]", cleaned, flags=re.IGNORECASE)
+    return cleaned
+
+
+class PlannerProvider(Protocol):
+    """Cloud or local model adapter returning a structured ExecutionPlan."""
+
+    async def generate_plan(self, goal: str, safe_context: str) -> ExecutionPlan: ...
+
+
+class SafePlanExecutor:
+    """Validates every AI-proposed step against the allowlist & executes one step at a time."""
+
+    def __init__(self, router: CommandRouter, audit: AuditLogger) -> None:
+        self.router = router
+        self.audit = audit
+        self._cancelled_plans: set[str] = set()
+
+    def cancel_plan(self, plan_id: str) -> None:
+        self._cancelled_plans.add(plan_id)
+
+    def validate_plan(self, plan: ExecutionPlan) -> list[str]:
+        """Return validation errors for any disallowed or malformed step."""
+        errors: list[str] = []
+        if not plan.steps:
+            errors.append("Plan contains no executable steps.")
+        for step in plan.steps:
+            defn = ALLOWLISTED_ACTIONS.get(step.action)
+            if defn is None:
+                errors.append(
+                    f"Step '{step.step_id}' uses disallowed action '{step.action}'."
+                )
+                continue
+            step.risk_level = defn.risk_level
+            step.requires_approval = defn.requires_approval or (
+                defn.risk_level in {RiskLevel.L2_FILE_CHANGE, RiskLevel.L3_EXTERNAL_IRREVERSIBLE}
+            )
+        return errors
+
+    async def execute_plan(
+        self,
+        plan: ExecutionPlan,
+        approval_callback: Callable[[PlannedStep], Awaitable[bool]] | None = None,
+        on_step_update: Callable[[PlannedStep, ActionResult], Awaitable[None]] | None = None,
+    ) -> list[ActionResult]:
+        """Execute validated steps one at a time, halting on denial, failure, or cancel."""
+        errors = self.validate_plan(plan)
+        if errors:
+            self.audit.log("plan_rejected", plan_id=plan.plan_id, errors=errors)
+            raise ValueError("; ".join(errors))
+
+        results: list[ActionResult] = []
+        for step in plan.steps:
+            if plan.plan_id in self._cancelled_plans:
+                self.audit.log("plan_cancelled", plan_id=plan.plan_id, step_id=step.step_id)
+                break
+
+            approved = False
+            if step.requires_approval:
+                if approval_callback is None:
+                    res = ActionResult(
+                        request_id=f"{plan.plan_id}:{step.step_id}",
+                        action=step.action,
+                        status=ActionStatus.WAITING_APPROVAL,
+                        risk_level=step.risk_level,
+                        error="Explicit user approval required before execution.",
+                    )
+                    results.append(res)
+                    if on_step_update:
+                        await on_step_update(step, res)
+                    break
+                approved = await approval_callback(step)
+                if not approved:
+                    res = ActionResult(
+                        request_id=f"{plan.plan_id}:{step.step_id}",
+                        action=step.action,
+                        status=ActionStatus.DENIED,
+                        risk_level=step.risk_level,
+                        error="User declined approval for step.",
+                    )
+                    results.append(res)
+                    if on_step_update:
+                        await on_step_update(step, res)
+                    break
+
+            req = ActionRequest(
+                request_id=f"{plan.plan_id}:{step.step_id}",
+                action=step.action,
+                params=step.params,
+                approved=approved or not step.requires_approval,
+            )
+            res = await self.router.execute(req)
+            results.append(res)
+            if on_step_update:
+                await on_step_update(step, res)
+
+            if res.status != ActionStatus.COMPLETED:
+                self.audit.log(
+                    "plan_halted_on_step",
+                    plan_id=plan.plan_id,
+                    step_id=step.step_id,
+                    status=res.status.value,
+                )
+                break
+
+        return results

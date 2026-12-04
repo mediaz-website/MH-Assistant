@@ -2,6 +2,15 @@
 
 All notable changes to **MH Computer Assistant** are documented in this file.
 
+## [1.0.0-rc1] — 2026-12-04
+### Phases 5–10 — Voice, Safe AI Planner, Reliability, Security, Packaging & Pilot
+- **Phase 5**: Added Push-to-Talk `VoiceScreen` in Flutter and Hinglish/English `VoiceIntentRouter` in `mh_agent`.
+- **Phase 6**: Added structured `ExecutionPlan`/`PlannedStep` schemas, `SafePlanExecutor`, and `sanitize_untrusted_screen_text` prompt-injection defense.
+- **Phase 7**: Added `TaskLifecycleState`, `TaskProgressEvent`, and `ReliabilityManager` (heartbeat, bounded retries, idempotency keys, redacted diagnostics).
+- **Phase 8**: Completed `docs/security-checklist.md` and abuse-case security tests.
+- **Phase 9**: Added `build/package_release.ps1` and generated `release/MH-Computer-Assistant-v1.0.0/` with `SHA256SUMS.txt`.
+- **Phase 10**: Profiled agent core (32.61 MB RSS, 0.00% idle CPU, 118.26 ms p95 over 100 actions) in `docs/performance-report.md`.
+
 ## [0.4.0-dev] — 2026-12-04
 ### Phase 4 — Android App Foundation
 - Created Flutter Android application in `apps/android/` with Mediazz Hub monochrome design system (`assets/brand/mh_logo.svg`, dark/light modes, lightweight 3D-style cards).
