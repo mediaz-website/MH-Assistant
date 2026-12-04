@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# Build & release outputs
+build/
+release/
+dist/
+
+# Secrets & local runtime state
+*.key
+*.pem
+*.jks
+*.keystore
+.env
+*.local.json
+mh_agent_state.json
+mh_agent.log

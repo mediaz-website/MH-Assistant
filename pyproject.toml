@@ -1,0 +1,14 @@
+[project]
+name = "mh-computer-assistant"
+version = "0.3.0"
+description = "MH Computer Assistant — lightweight, secure remote Windows assistant"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+pythonpath = [
+  "packages/action-protocol",
+  "apps/windows-agent",
+  "services/signaling-relay",
+]
+testpaths = ["tests"]
+addopts = "-v"
