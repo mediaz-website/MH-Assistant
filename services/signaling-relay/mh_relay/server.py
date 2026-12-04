@@ -1,12 +1,13 @@
 """Authenticated WebSocket signaling & relay fallback service (Phase 2)."""
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 
 from mh_protocol import SignalingEnvelope
 
 
 TokenVerifier = Callable[[str, str], bool]
+HostMessageHandler = Callable[[SignalingEnvelope], Awaitable[None]]
 
 
 class RelayState:
@@ -30,7 +31,11 @@ class RelayState:
         return True
 
 
-def create_relay_app(verify_token: TokenVerifier | None = None) -> FastAPI:
+def create_relay_app(
+    verify_token: TokenVerifier | None = None,
+    host_id: str | None = None,
+    on_host_message: HostMessageHandler | None = None,
+) -> FastAPI:
     """Create the FastAPI signaling & relay application."""
     app = FastAPI(title="MH Signaling & Relay Service", version="0.3.0")
     state = RelayState(verify_token=verify_token)
@@ -92,7 +97,10 @@ def create_relay_app(verify_token: TokenVerifier | None = None) -> FastAPI:
                     )
                     continue
                 if env.target_id:
-                    await state.relay_to(env.target_id, env)
+                    if host_id and env.target_id == host_id and on_host_message is not None:
+                        await on_host_message(env)
+                    else:
+                        await state.relay_to(env.target_id, env)
         except WebSocketDisconnect:
             pass
         finally:
