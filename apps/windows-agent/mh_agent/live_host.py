@@ -28,7 +28,7 @@ from .service import AgentService
 from .voice_router import VoiceIntentRouter
 
 
-DEFAULT_CLOUDFLARE_RELAY = "wss://mh-relay.mediazzhub.workers.dev"
+DEFAULT_CLOUDFLARE_RELAY = "wss://relay.mediazhub.com"
 
 
 def get_lan_ip() -> str:
