@@ -45,11 +45,29 @@ class PlannerProvider(Protocol):
     async def generate_plan(self, goal: str, safe_context: str) -> ExecutionPlan: ...
 
 
+def _read_windows_user_env(name: str) -> str | None:
+    if os.name != "nt":
+        return None
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_READ) as key:
+            val, _ = winreg.QueryValueEx(key, name)
+            return str(val).strip() or None
+    except OSError:
+        return None
+
+
 class CloudLLMPlannerProvider:
     """Cloud model adapter (Gemini REST) with deterministic safe fallback if no key is set."""
 
     def __init__(self, api_key: str | None = None, model: str = "gemini-3.5-flash-lite") -> None:
-        self.api_key = api_key or os.environ.get("MH_AI_API_KEY") or os.environ.get("GEMINI_API_KEY")
+        self.api_key = (
+            api_key
+            or os.environ.get("MH_AI_API_KEY")
+            or os.environ.get("GEMINI_API_KEY")
+            or _read_windows_user_env("GEMINI_API_KEY")
+        )
         self.model = model
 
     async def generate_plan(self, goal: str, safe_context: str) -> ExecutionPlan:

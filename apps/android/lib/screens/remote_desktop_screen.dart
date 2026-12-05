@@ -38,6 +38,7 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
   String _liveTranscript = '';
   QualityPreset _quality = QualityPreset.auto;
   final _textController = TextEditingController();
+  final TransformationController _transformCtrl = TransformationController();
   final SpeechToText _stt = SpeechToText();
 
   @override
@@ -48,7 +49,12 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
 
   Future<void> _initStt() async {
     try {
-      _sttReady = await _stt.initialize();
+      final ready = await _stt.initialize();
+      if (mounted) {
+        setState(() => _sttReady = ready);
+      } else {
+        _sttReady = ready;
+      }
     } catch (_) {
       _sttReady = false;
     }
@@ -60,6 +66,7 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
     if (_landscape) {
       SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
     }
+    _transformCtrl.dispose();
     _textController.dispose();
     super.dispose();
   }
@@ -69,6 +76,9 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
       _holdingMic = true;
       _liveTranscript = '';
     });
+    if (!_sttReady) {
+      await _initStt();
+    }
     if (_sttReady) {
       try {
         await _stt.listen(
@@ -84,13 +94,19 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
   }
 
   Future<void> _releaseHoldMic() async {
-    setState(() => _holdingMic = false);
     if (_sttReady) {
       try {
         await _stt.stop();
+        await Future<void>.delayed(const Duration(milliseconds: 250));
       } catch (_) {}
     }
-    final cmd = _liveTranscript.trim();
+    if (mounted) {
+      setState(() => _holdingMic = false);
+    }
+    var cmd = _liveTranscript.trim();
+    if (cmd.isEmpty) {
+      cmd = _stt.lastRecognizedWords.trim();
+    }
     if (cmd.isNotEmpty) {
       widget.onVoiceCommand(cmd);
       if (mounted) {
@@ -101,6 +117,17 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
           ),
         );
       }
+    } else if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _sttReady
+                ? 'No speech detected. Hold mic and speak clearly.'
+                : 'Microphone speech recognition unavailable. Check Mic permission.',
+          ),
+          duration: const Duration(seconds: 2),
+        ),
+      );
     }
   }
 
@@ -240,32 +267,48 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                     final size =
                         Size(constraints.maxWidth, constraints.maxHeight);
                     return InteractiveViewer(
+                      transformationController: _transformCtrl,
+                      panEnabled: true,
+                      scaleEnabled: true,
                       minScale: 1.0,
-                      maxScale: 4.0,
+                      maxScale: 5.0,
                       onInteractionEnd: (details) {
+                        final scale = _transformCtrl.value.getMaxScaleOnAxis();
                         widget.onSendInput(
-                          const RemoteInputEvent(
-                              eventType: 'zoom', zoomScale: 1.0),
+                          RemoteInputEvent(
+                              eventType: 'zoom', zoomScale: scale),
                         );
                       },
-                      child: GestureDetector(
-                        onTapUp: (d) => _sendNormalizedPointer(
-                            'mouse_click', d.localPosition, size),
-                        onLongPressStart: (d) => _sendNormalizedPointer(
-                          'mouse_click',
-                          d.localPosition,
-                          size,
-                          button: 'right',
-                        ),
-                        onPanUpdate: (d) => _sendNormalizedPointer(
-                            'pointer_move', d.localPosition, size),
-                        child: widget.latestFrame != null
-                            ? Image.memory(
-                                widget.latestFrame!.jpegBytes,
-                                gaplessPlayback: true,
-                                fit: BoxFit.contain,
-                              )
-                            : Center(
+                      child: SizedBox(
+                        width: size.width,
+                        height: size.height,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onDoubleTap: () {
+                            final currentScale =
+                                _transformCtrl.value.getMaxScaleOnAxis();
+                            if (currentScale > 1.2) {
+                              _transformCtrl.value = Matrix4.identity();
+                            } else {
+                              _transformCtrl.value =
+                                  Matrix4.diagonal3Values(2.5, 2.5, 1.0);
+                            }
+                          },
+                          onTapUp: (d) => _sendNormalizedPointer(
+                              'mouse_click', d.localPosition, size),
+                          onLongPressStart: (d) => _sendNormalizedPointer(
+                            'mouse_click',
+                            d.localPosition,
+                            size,
+                            button: 'right',
+                          ),
+                          child: widget.latestFrame != null
+                              ? Image.memory(
+                                  widget.latestFrame!.jpegBytes,
+                                  gaplessPlayback: true,
+                                  fit: BoxFit.contain,
+                                )
+                              : Center(
                                 child: Column(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
@@ -283,6 +326,7 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                                   ],
                                 ),
                               ),
+                        ),
                       ),
                     );
                   },

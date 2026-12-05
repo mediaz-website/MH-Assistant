@@ -82,6 +82,9 @@ class _VoiceScreenState extends State<VoiceScreen> {
 
   Future<void> _startListening() async {
     setState(() => _isHoldingMic = true);
+    if (!_sttAvailable) {
+      await _initAudio();
+    }
     if (_sttAvailable) {
       try {
         await _stt.listen(
