@@ -29,7 +29,7 @@
 - [x] Monochrome Mediazz Hub design system (`assets/brand/mh_logo.svg`, dark/light modes, lightweight 3D-style cards)
 - [x] Secure token storage (`flutter_secure_storage`), mic permission rationale (`permission_handler`), and app lifecycle background pause/resume
 - [x] Touch-to-pointer, long-press right-click, drag, pinch-to-zoom, toggleable keyboard overlay, landscape mode, and accessibility scaling
-- [x] `flutter analyze` (0 issues), `flutter test` (2 passed), and installable debug APK built (`app-debug.apk`) *(real-device rotation & low-battery test pending physical Android phone)*
+- [x] `flutter analyze` (0 issues), `flutter test` (2 passed), and signed release APK built (`MH-Computer-Assistant-Android.apk`, 70.8 MB) and verified on **`realme narzo 30` (`RMX2156`)** (camera QR scanner, all 5 tabs, background/foreground lifecycle)
 
 ## Phase 5 — Voice Command Pipeline
 - [x] Push-to-Talk gated voice command UI (`VoiceScreen`) with live transcript, correction field, mic privacy indicator, command history, and stop/cancel
@@ -51,4 +51,5 @@
 
 ## Phase 10 — Pilot, Performance & Release
 - [x] Host performance benchmark recorded (`docs/performance-report.md`: 32.61 MB RSS, 0.00% idle CPU, 118.26 ms p95)
-- [x] Git release candidate tagged (`v1.0.0-rc1`) *(physical second-PC & real-device soak tests pending external hardware)*
+- [x] Cloudflare global relay (`wss://relay.mediazhub.com`) live end-to-end auth & routing verified
+- [x] Git release tagged (`v1.0.0`) *(second Windows PC clean-install check remains for a separate physical PC)*

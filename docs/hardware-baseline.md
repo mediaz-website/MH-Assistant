@@ -23,5 +23,5 @@ Recorded on: **2026-12-04**
 - **Screen Stream:** Adaptive 10–30 FPS (720p/1080p, downgrades on weak bandwidth)
 
 ## Second-PC & Mobile Test Targets
-- **Second Windows PC:** Pending confirmation (needed for Phase 9/10 clean-install & pilot tests)
-- **Android Test Device:** Pending confirmation (needed for Phase 4/5/10 APK & real-device tests)
+- **Second Windows PC:** Pending confirmation (needed for Phase 9/10 clean-install & pilot tests on a second machine)
+- **Android Test Device:** **realme narzo 30 (`RMX2156` / `SCFAO7BM4985DMMF`)** — verified with signed `v1.0.0` APK (`70.8 MB`), camera QR scanner, all 5 tabs, and background/foreground lifecycle.
