@@ -25,6 +25,13 @@ class FramePacket {
   });
 }
 
+class VoiceReply {
+  final String text;
+  final String lang;
+
+  const VoiceReply({required this.text, this.lang = 'en-IN'});
+}
+
 /// Authenticated WebSocket client for Phase 2/3 signaling & relay.
 class RelayClient {
   WebSocketChannel? _channel;
@@ -35,7 +42,7 @@ class RelayClient {
   final _frameController = StreamController<FramePacket>.broadcast();
   final _errorController = StreamController<String>.broadcast();
   final _taskController = StreamController<Map<String, dynamic>>.broadcast();
-  final _voiceResponseController = StreamController<String>.broadcast();
+  final _voiceResponseController = StreamController<VoiceReply>.broadcast();
 
   RelayConnectionState _state = RelayConnectionState.disconnected;
 
@@ -45,7 +52,7 @@ class RelayClient {
   Stream<FramePacket> get frameStream => _frameController.stream;
   Stream<String> get errorStream => _errorController.stream;
   Stream<Map<String, dynamic>> get taskStream => _taskController.stream;
-  Stream<String> get voiceResponseStream => _voiceResponseController.stream;
+  Stream<VoiceReply> get voiceResponseStream => _voiceResponseController.stream;
 
   void _setState(RelayConnectionState next) {
     _state = next;
@@ -108,8 +115,9 @@ class RelayClient {
         _taskController.add(payload);
       } else if (msgType == 'voice_response') {
         final text = payload['spoken_response'] as String?;
+        final lang = (payload['reply_lang'] as String?) ?? 'en-IN';
         if (text != null && text.isNotEmpty) {
-          _voiceResponseController.add(text);
+          _voiceResponseController.add(VoiceReply(text: text, lang: lang));
         }
       } else if (msgType == 'frame') {
         final b64 = payload['data_b64'] as String?;
@@ -220,8 +228,8 @@ class RelayClient {
     ch.sink.add(
       jsonEncode({
         'msg_type': msgType,
-        'sender_id': senderId,
-        'target_id': targetId,
+        'sender_id': senderId.toLowerCase(),
+        'target_id': targetId.toLowerCase(),
         'payload': payload,
       }),
     );

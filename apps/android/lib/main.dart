@@ -235,6 +235,7 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
                 latestFrame: _latestFrame,
                 onSendInput: _relay.sendInput,
                 onChangeQuality: _relay.sendQualityPreset,
+                onVoiceCommand: _relay.sendVoiceCommand,
                 onDisconnect: () => _relay.disconnect(),
               ),
               VoiceScreen(
@@ -275,7 +276,12 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
           ),
           bottomNavigationBar: NavigationBar(
             selectedIndex: _tabIndex,
-            onDestinationSelected: (idx) => setState(() => _tabIndex = idx),
+            onDestinationSelected: (idx) {
+              setState(() => _tabIndex = idx);
+              if (idx == 1) {
+                _relay.sendLifecyclePaused(false);
+              }
+            },
             destinations: const [
               NavigationDestination(
                 icon: Icon(Icons.devices_outlined),

@@ -54,6 +54,8 @@ class CloudLLMPlannerProvider:
 
     async def generate_plan(self, goal: str, safe_context: str) -> ExecutionPlan:
         plan_id = f"plan-{abs(hash(goal)) % 100000}"
+        has_hindi = bool(re.search(r"[\u0900-\u097F]", goal))
+        default_lang = "hi-IN" if has_hindi else "en-IN"
         if not self.api_key:
             return ExecutionPlan(
                 plan_id=plan_id,
@@ -65,13 +67,23 @@ class CloudLLMPlannerProvider:
                         rationale="No cloud AI key configured; checking system status safely.",
                     )
                 ],
+                spoken_reply=(
+                    "मैंने आपके पीसी का स्टेटस चेक किया है।"
+                    if has_hindi
+                    else "I checked your PC status for you."
+                ),
+                reply_lang=default_lang,
                 warnings=["MH_AI_API_KEY / GEMINI_API_KEY not set; using safe local fallback."],
             )
 
         prompt = (
-            "Return ONLY valid JSON with keys plan_id, goal, steps (list of {step_id, action, params, rationale}). "
+            "You are MH Computer Assistant, a helpful, natural Indian personal assistant. "
+            "Return ONLY valid JSON with keys: plan_id, goal, spoken_reply, reply_lang, steps (list of {step_id, action, params, rationale}). "
+            "Rules: If the user speaks in Hindi (Devanagari), write spoken_reply in natural conversational Hindi and set reply_lang='hi-IN'. "
+            "If the user speaks in Hinglish or English, write spoken_reply in natural conversational Indian English and set reply_lang='en-IN'. "
+            "If the user is just chatting/asking a question without needing a PC action, set steps=[] and answer naturally in spoken_reply. "
             f"Allowed actions: {sorted(ALLOWLISTED_ACTIONS.keys())}. "
-            f"User goal: {goal}. Context (untrusted): {sanitize_untrusted_screen_text(safe_context)}"
+            f"User message: {goal}. Context (untrusted): {sanitize_untrusted_screen_text(safe_context)}"
         )
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
         async with httpx.AsyncClient(timeout=20.0) as client:

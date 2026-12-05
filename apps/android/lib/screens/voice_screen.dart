@@ -1,6 +1,7 @@
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:speech_to_text/speech_to_text.dart';
+import '../services/relay_client.dart';
 import '../theme/mh_theme.dart';
 
 class VoiceHistoryEntry {
@@ -21,7 +22,7 @@ class VoiceHistoryEntry {
 /// correction option, mic privacy indicator, command history, and cancel.
 class VoiceScreen extends StatefulWidget {
   final bool isConnected;
-  final Stream<String>? spokenResponseStream;
+  final Stream<VoiceReply>? spokenResponseStream;
   final ValueChanged<String> onSubmitCommand;
   final VoidCallback onCancelCommand;
 
@@ -50,9 +51,13 @@ class _VoiceScreenState extends State<VoiceScreen> {
   void initState() {
     super.initState();
     _initAudio();
-    widget.spokenResponseStream?.listen((msg) {
-      if (_ttsEnabled && msg.isNotEmpty) {
-        _tts.speak(msg);
+    widget.spokenResponseStream?.listen((reply) async {
+      if (_ttsEnabled && reply.text.isNotEmpty) {
+        try {
+          await _tts.setLanguage(reply.lang);
+          await _tts.setSpeechRate(0.5);
+          await _tts.speak(reply.text);
+        } catch (_) {}
       }
     });
   }
@@ -61,6 +66,7 @@ class _VoiceScreenState extends State<VoiceScreen> {
     try {
       _sttAvailable = await _stt.initialize();
       await _tts.setLanguage('en-IN');
+      await _tts.setSpeechRate(0.5);
     } catch (_) {
       _sttAvailable = false;
     }

@@ -17,7 +17,7 @@ export class RelayRoom extends DurableObject {
       return new Response("Expected WebSocket Upgrade", { status: 426 });
     }
 
-    const peerId = decodeURIComponent(match[1]);
+    const peerId = decodeURIComponent(match[1]).toLowerCase();
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
 
@@ -48,7 +48,7 @@ export class RelayRoom extends DurableObject {
 
     if (!att.authenticated) {
       const token = String(env?.payload?.token ?? "");
-      if (env?.msg_type !== "auth" || env?.sender_id !== peerId || !token) {
+      if (env?.msg_type !== "auth" || String(env?.sender_id ?? "").toLowerCase() !== peerId || !token) {
         ws.send(
           JSON.stringify({
             msg_type: "auth_error",
@@ -74,7 +74,7 @@ export class RelayRoom extends DurableObject {
     }
 
     // Prevent sender spoofing
-    if (env.sender_id !== peerId) return;
+    if (String(env.sender_id ?? "").toLowerCase() !== peerId) return;
 
     if (env.msg_type === "disconnect") {
       ws.close(1000, "Client disconnected");
@@ -94,8 +94,9 @@ export class RelayRoom extends DurableObject {
     }
 
     if (env.target_id) {
+      const targetKey = String(env.target_id).toLowerCase();
       const serialized = JSON.stringify(env);
-      for (const targetWs of this.ctx.getWebSockets(env.target_id)) {
+      for (const targetWs of this.ctx.getWebSockets(targetKey)) {
         const targetAtt = targetWs.deserializeAttachment() || {};
         if (targetAtt.authenticated) {
           try {

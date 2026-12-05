@@ -26,4 +26,5 @@ class VoiceIntentResult(BaseModel):
     action: str | None = None
     params: dict[str, Any] = Field(default_factory=dict)
     spoken_response: str
+    reply_lang: str = "en-IN"
     requires_ai_planner: bool = False

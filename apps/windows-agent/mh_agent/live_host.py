@@ -137,7 +137,10 @@ def build_live_host_app(
                         msg_type="voice_response",
                         sender_id=resolved_host_id,
                         target_id=env.sender_id,
-                        payload={"spoken_response": vintent.spoken_response},
+                        payload={
+                            "spoken_response": vintent.spoken_response,
+                            "reply_lang": vintent.reply_lang,
+                        },
                     ),
                 ]
                 for out_env in return_msgs:
@@ -148,13 +151,17 @@ def build_live_host_app(
                 provider = CloudLLMPlannerProvider()
                 executor = SafePlanExecutor(service.router, service.audit)
                 plan = await provider.generate_plan(vreq.transcript, "")
-                try:
-                    results = await executor.execute_plan(plan)
-                    last_status = results[-1].status.value if results else "complete"
-                    msg = f"Executed {len(results)} step(s): {last_status}"
-                except Exception as exc:  # noqa: BLE001
-                    last_status = "failed"
-                    msg = str(exc)
+                if not plan.steps:
+                    last_status = "complete"
+                    msg = plan.spoken_reply or vintent.spoken_response
+                else:
+                    try:
+                        results = await executor.execute_plan(plan)
+                        last_status = results[-1].status.value if results else "complete"
+                        msg = plan.spoken_reply or f"Done, completed {len(results)} step(s)."
+                    except Exception as exc:  # noqa: BLE001
+                        last_status = "failed"
+                        msg = str(exc)
                 for out_env in (
                     SignalingEnvelope(
                         msg_type="task_update",
@@ -171,7 +178,10 @@ def build_live_host_app(
                         msg_type="voice_response",
                         sender_id=resolved_host_id,
                         target_id=env.sender_id,
-                        payload={"spoken_response": msg},
+                        payload={
+                            "spoken_response": msg,
+                            "reply_lang": plan.reply_lang or vintent.reply_lang,
+                        },
                     ),
                 ):
                     await app.state.relay.relay_to(env.sender_id, out_env)

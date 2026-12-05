@@ -19,4 +19,6 @@ class ExecutionPlan(BaseModel):
     plan_id: str
     goal: str
     steps: list[PlannedStep] = Field(default_factory=list)
+    spoken_reply: str = ""
+    reply_lang: str = "en-IN"
     warnings: list[str] = Field(default_factory=list)

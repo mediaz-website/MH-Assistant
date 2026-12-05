@@ -1,5 +1,6 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:speech_to_text/speech_to_text.dart';
 import '../models/device.dart';
 import '../services/relay_client.dart';
 import '../theme/mh_theme.dart';
@@ -10,6 +11,7 @@ class RemoteDesktopScreen extends StatefulWidget {
   final FramePacket? latestFrame;
   final ValueChanged<RemoteInputEvent> onSendInput;
   final ValueChanged<QualityPreset> onChangeQuality;
+  final ValueChanged<String> onVoiceCommand;
   final VoidCallback onDisconnect;
 
   const RemoteDesktopScreen({
@@ -19,6 +21,7 @@ class RemoteDesktopScreen extends StatefulWidget {
     required this.latestFrame,
     required this.onSendInput,
     required this.onChangeQuality,
+    required this.onVoiceCommand,
     required this.onDisconnect,
   });
 
@@ -30,16 +33,75 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
   bool _showKeyboard = false;
   bool _landscape = false;
   bool _privacyBlackScreen = false;
+  bool _holdingMic = false;
+  bool _sttReady = false;
+  String _liveTranscript = '';
   QualityPreset _quality = QualityPreset.auto;
   final _textController = TextEditingController();
+  final SpeechToText _stt = SpeechToText();
+
+  @override
+  void initState() {
+    super.initState();
+    _initStt();
+  }
+
+  Future<void> _initStt() async {
+    try {
+      _sttReady = await _stt.initialize();
+    } catch (_) {
+      _sttReady = false;
+    }
+  }
 
   @override
   void dispose() {
+    _stt.stop();
     if (_landscape) {
       SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
     }
     _textController.dispose();
     super.dispose();
+  }
+
+  Future<void> _startHoldMic() async {
+    setState(() {
+      _holdingMic = true;
+      _liveTranscript = '';
+    });
+    if (_sttReady) {
+      try {
+        await _stt.listen(
+          listenOptions: SpeechListenOptions(localeId: 'en_IN'),
+          onResult: (res) {
+            if (mounted) {
+              setState(() => _liveTranscript = res.recognizedWords);
+            }
+          },
+        );
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _releaseHoldMic() async {
+    setState(() => _holdingMic = false);
+    if (_sttReady) {
+      try {
+        await _stt.stop();
+      } catch (_) {}
+    }
+    final cmd = _liveTranscript.trim();
+    if (cmd.isNotEmpty) {
+      widget.onVoiceCommand(cmd);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Voice command sent: "$cmd"'),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+    }
   }
 
   void _toggleLandscape() {
@@ -165,62 +227,120 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
             ),
           ),
         ),
-        // Remote Screen Canvas
+        // Remote Screen Canvas + Floating Hold-to-Talk Mic
         Expanded(
-          child: Container(
-            color: Colors.black,
-            width: double.infinity,
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final size =
-                    Size(constraints.maxWidth, constraints.maxHeight);
-                return InteractiveViewer(
-                  minScale: 1.0,
-                  maxScale: 4.0,
-                  onInteractionEnd: (details) {
-                    widget.onSendInput(
-                      const RemoteInputEvent(eventType: 'zoom', zoomScale: 1.0),
+          child: Stack(
+            children: [
+              Container(
+                color: Colors.black,
+                width: double.infinity,
+                height: double.infinity,
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final size =
+                        Size(constraints.maxWidth, constraints.maxHeight);
+                    return InteractiveViewer(
+                      minScale: 1.0,
+                      maxScale: 4.0,
+                      onInteractionEnd: (details) {
+                        widget.onSendInput(
+                          const RemoteInputEvent(
+                              eventType: 'zoom', zoomScale: 1.0),
+                        );
+                      },
+                      child: GestureDetector(
+                        onTapUp: (d) => _sendNormalizedPointer(
+                            'mouse_click', d.localPosition, size),
+                        onLongPressStart: (d) => _sendNormalizedPointer(
+                          'mouse_click',
+                          d.localPosition,
+                          size,
+                          button: 'right',
+                        ),
+                        onPanUpdate: (d) => _sendNormalizedPointer(
+                            'pointer_move', d.localPosition, size),
+                        child: widget.latestFrame != null
+                            ? Image.memory(
+                                widget.latestFrame!.jpegBytes,
+                                gaplessPlayback: true,
+                                fit: BoxFit.contain,
+                              )
+                            : Center(
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(Icons.monitor,
+                                        size: 48, color: MhTheme.mutedGrey),
+                                    const SizedBox(height: 12),
+                                    Text(
+                                      isConnected
+                                          ? 'Waiting for screen frames from ${widget.activeDevice?.hostName ?? "PC"}...'
+                                          : 'Connect to a paired PC from the Connect tab',
+                                      style: const TextStyle(
+                                          color: MhTheme.mutedGrey),
+                                      textAlign: TextAlign.center,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                      ),
                     );
                   },
-                  child: GestureDetector(
-                    onTapUp: (d) => _sendNormalizedPointer(
-                        'mouse_click', d.localPosition, size),
-                    onLongPressStart: (d) => _sendNormalizedPointer(
-                      'mouse_click',
-                      d.localPosition,
-                      size,
-                      button: 'right',
+                ),
+              ),
+              if (_holdingMic)
+                Positioned(
+                  left: 16,
+                  right: 88,
+                  bottom: 20,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.85),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: Colors.white54),
                     ),
-                    onPanUpdate: (d) => _sendNormalizedPointer(
-                        'pointer_move', d.localPosition, size),
-                    child: widget.latestFrame != null
-                        ? Image.memory(
-                            widget.latestFrame!.jpegBytes,
-                            gaplessPlayback: true,
-                            fit: BoxFit.contain,
-                          )
-                        : Center(
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(Icons.monitor,
-                                    size: 48, color: MhTheme.mutedGrey),
-                                const SizedBox(height: 12),
-                                Text(
-                                  isConnected
-                                      ? 'Waiting for screen frames from ${widget.activeDevice?.hostName ?? "PC"}...'
-                                      : 'Connect to a paired PC from the Connect tab',
-                                  style: const TextStyle(
-                                      color: MhTheme.mutedGrey),
-                                  textAlign: TextAlign.center,
-                                ),
-                              ],
-                            ),
-                          ),
+                    child: Text(
+                      _liveTranscript.isEmpty
+                          ? 'Listening... release to run'
+                          : _liveTranscript,
+                      style: const TextStyle(color: Colors.white),
+                    ),
                   ),
-                );
-              },
-            ),
+                ),
+              Positioned(
+                right: 16,
+                bottom: 16,
+                child: GestureDetector(
+                  onLongPressStart: (_) => _startHoldMic(),
+                  onLongPressEnd: (_) => _releaseHoldMic(),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 120),
+                    width: 60,
+                    height: 60,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color:
+                          _holdingMic ? Colors.white : MhTheme.elevatedCharcoal,
+                      border: Border.all(color: Colors.white, width: 1.8),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.5),
+                          blurRadius: 10,
+                          offset: const Offset(0, 4),
+                        ),
+                      ],
+                    ),
+                    child: Icon(
+                      _holdingMic ? Icons.mic : Icons.mic_none,
+                      size: 28,
+                      color: _holdingMic ? Colors.black : Colors.white,
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
         // Toggleable Keyboard Overlay
