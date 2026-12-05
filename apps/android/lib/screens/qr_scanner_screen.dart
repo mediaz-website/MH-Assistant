@@ -1,6 +1,7 @@
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 class QrScannerScreen extends StatefulWidget {
   const QrScannerScreen({super.key});
@@ -10,9 +11,42 @@ class QrScannerScreen extends StatefulWidget {
 }
 
 class _QrScannerScreenState extends State<QrScannerScreen> {
-  final MobileScannerController _controller = MobileScannerController();
+  final MobileScannerController _controller = MobileScannerController(
+    formats: const [BarcodeFormat.qrCode],
+  );
   bool _handled = false;
   bool _scanningGallery = false;
+  bool _cameraGranted = false;
+  bool _checkingPermission = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _ensureCameraPermission();
+  }
+
+  Future<void> _ensureCameraPermission() async {
+    setState(() => _checkingPermission = true);
+    try {
+      var status = await Permission.camera.status;
+      if (!status.isGranted) {
+        status = await Permission.camera.request();
+      }
+      if (mounted) {
+        setState(() {
+          _cameraGranted = status.isGranted;
+          _checkingPermission = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _cameraGranted = true;
+          _checkingPermission = false;
+        });
+      }
+    }
+  }
 
   @override
   void dispose() {
@@ -70,20 +104,70 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
       ),
       body: Stack(
         children: [
-          MobileScanner(
-            controller: _controller,
-            onDetect: (capture) {
-              if (_handled) return;
-              for (final barcode in capture.barcodes) {
-                final raw = barcode.rawValue;
-                if (raw != null && raw.isNotEmpty) {
-                  _handled = true;
-                  Navigator.of(context).pop(raw);
-                  break;
+          if (_checkingPermission)
+            const Center(child: CircularProgressIndicator())
+          else if (!_cameraGranted)
+            Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.camera_alt_outlined,
+                        size: 48, color: Colors.white70),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Camera permission is needed to scan the laptop QR code.',
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 14),
+                    FilledButton(
+                      onPressed: _ensureCameraPermission,
+                      child: const Text('Allow Camera'),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          else
+            MobileScanner(
+              controller: _controller,
+              errorBuilder: (context, error, child) {
+                return Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.error_outline,
+                            size: 44, color: Colors.white70),
+                        const SizedBox(height: 10),
+                        Text(
+                          'Camera error: ${error.errorCode.name}\nYou can still use "Scan QR from Gallery" below.',
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 12),
+                        OutlinedButton(
+                          onPressed: () => _controller.start(),
+                          child: const Text('Retry Camera'),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+              onDetect: (capture) {
+                if (_handled) return;
+                for (final barcode in capture.barcodes) {
+                  final raw = barcode.rawValue;
+                  if (raw != null && raw.isNotEmpty) {
+                    _handled = true;
+                    Navigator.of(context).pop(raw);
+                    break;
+                  }
                 }
-              }
-            },
-          ),
+              },
+            ),
           Align(
             alignment: Alignment.bottomCenter,
             child: Container(
