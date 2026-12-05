@@ -16,6 +16,7 @@ dist/
 *.pem
 *.jks
 *.keystore
+key.properties
 .env
 *.local.json
 mh_agent_state.json

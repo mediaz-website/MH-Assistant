@@ -6,6 +6,7 @@ import 'screens/connect_screen.dart';
 import 'screens/pairing_screen.dart';
 import 'screens/remote_desktop_screen.dart';
 import 'screens/settings_screen.dart';
+import 'screens/task_center_screen.dart';
 import 'screens/voice_screen.dart';
 import 'services/relay_client.dart';
 import 'services/secure_store.dart';
@@ -29,6 +30,7 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
     with WidgetsBindingObserver {
   final RelayClient _relay = RelayClient();
   List<PairedDevice> _devices = [];
+  final List<TaskItem> _tasks = [];
   RelayConnectionState _connState = RelayConnectionState.disconnected;
   FramePacket? _latestFrame;
 
@@ -40,6 +42,7 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
   StreamSubscription? _stateSub;
   StreamSubscription? _frameSub;
   StreamSubscription? _errSub;
+  StreamSubscription? _taskSub;
   StreamSubscription<Uri>? _linkSub;
 
   @override
@@ -58,6 +61,34 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
       if (!mounted) return;
       ScaffoldMessenger.maybeOf(context)
           ?.showSnackBar(SnackBar(content: Text(msg)));
+    });
+    _taskSub = _relay.taskStream.listen(_handleTaskUpdate);
+  }
+
+  void _handleTaskUpdate(Map<String, dynamic> data) {
+    final taskId = (data['task_id'] as String?) ?? 'task';
+    final state = (data['state'] as String?) ?? 'executing';
+    final msg = (data['message'] as String?) ?? '';
+    final title = (data['title'] as String?) ?? taskId;
+    final waiting = state == 'waiting_for_approval';
+    final stepId = data['step_id'] as String?;
+    if (!mounted) return;
+    setState(() {
+      final idx = _tasks.indexWhere((t) => t.taskId == taskId);
+      final updated = TaskItem(
+        taskId: taskId,
+        title: title,
+        state: state,
+        detail: msg,
+        waitingApproval: waiting,
+        pendingStepId: stepId,
+        updatedAt: DateTime.now(),
+      );
+      if (idx >= 0) {
+        _tasks[idx] = updated;
+      } else {
+        _tasks.insert(0, updated);
+      }
     });
   }
 
@@ -139,6 +170,7 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
     _stateSub?.cancel();
     _frameSub?.cancel();
     _errSub?.cancel();
+    _taskSub?.cancel();
     _linkSub?.cancel();
     _relay.dispose();
     super.dispose();
@@ -167,6 +199,7 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
                 'Connect',
                 'Remote Desktop',
                 'Voice Assistant',
+                'Task Center',
                 'Security & Settings',
               ][_tabIndex],
             ),
@@ -206,8 +239,26 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
               ),
               VoiceScreen(
                 isConnected: _connState == RelayConnectionState.connected,
-                onSubmitCommand: _relay.sendVoiceCommand,
+                spokenResponseStream: _relay.voiceResponseStream,
+                onSubmitCommand: (text) {
+                  _handleTaskUpdate({
+                    'task_id': 'cmd-${DateTime.now().millisecondsSinceEpoch}',
+                    'title': text,
+                    'state': _connState == RelayConnectionState.connected
+                        ? 'understanding'
+                        : 'queued',
+                    'message': _connState == RelayConnectionState.connected
+                        ? 'Sent to Windows agent'
+                        : 'Waiting for connection',
+                  });
+                  _relay.sendVoiceCommand(text);
+                },
                 onCancelCommand: _relay.sendCancelCommand,
+              ),
+              TaskCenterScreen(
+                tasks: _tasks,
+                onApproval: _relay.sendTaskApproval,
+                onCancelTask: (_) => _relay.sendCancelCommand(),
               ),
               SettingsScreen(
                 devices: _devices,
@@ -240,6 +291,11 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
                 icon: Icon(Icons.mic_none),
                 selectedIcon: Icon(Icons.mic),
                 label: 'Voice',
+              ),
+              NavigationDestination(
+                icon: Icon(Icons.checklist_rtl),
+                selectedIcon: Icon(Icons.checklist),
+                label: 'Tasks',
               ),
               NavigationDestination(
                 icon: Icon(Icons.security_outlined),

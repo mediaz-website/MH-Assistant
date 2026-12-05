@@ -2,6 +2,13 @@
 
 All notable changes to **MH Computer Assistant** are documented in this file.
 
+## [1.0.0] — 2026-12-05
+### Production Release Candidate Complete
+- **Cloudflare Global Relay**: Deployed `services/cloudflare-relay/worker.js` (Workers + Durable Objects) on custom domain `wss://relay.mediazhub.com`.
+- **Android Live Voice & Task Center**: Added `speech_to_text`, `flutter_tts`, `TaskCenterScreen` (`L2`/`L3` approvals), Camera + Gallery QR scan, `mhpair://` deep-link pairing, and Wi-Fi `Update Now` self-updater.
+- **Cloud AI Planner**: Added `CloudLLMPlannerProvider` (Gemini REST via `MH_AI_API_KEY` / `GEMINI_API_KEY` with safe fallback) wired to `SafePlanExecutor`.
+- **Signed Release & Packaging**: Signed release APK (`MH-Computer-Assistant-Android.apk`, 66.7 MB), standalone Windows `.exe` (`MH-Computer-Assistant.exe`), `Quick-Start.pdf`, and `SHA256SUMS.txt`.
+
 ## [1.0.0-rc1] — 2026-12-04
 ### Phases 5–10 — Voice, Safe AI Planner, Reliability, Security, Packaging & Pilot
 - **Phase 5**: Added Push-to-Talk `VoiceScreen` in Flutter and Hinglish/English `VoiceIntentRouter` in `mh_agent`.

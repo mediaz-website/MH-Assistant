@@ -34,6 +34,8 @@ class RelayClient {
   final _stateController = StreamController<RelayConnectionState>.broadcast();
   final _frameController = StreamController<FramePacket>.broadcast();
   final _errorController = StreamController<String>.broadcast();
+  final _taskController = StreamController<Map<String, dynamic>>.broadcast();
+  final _voiceResponseController = StreamController<String>.broadcast();
 
   RelayConnectionState _state = RelayConnectionState.disconnected;
 
@@ -42,6 +44,8 @@ class RelayClient {
   Stream<RelayConnectionState> get stateStream => _stateController.stream;
   Stream<FramePacket> get frameStream => _frameController.stream;
   Stream<String> get errorStream => _errorController.stream;
+  Stream<Map<String, dynamic>> get taskStream => _taskController.stream;
+  Stream<String> get voiceResponseStream => _voiceResponseController.stream;
 
   void _setState(RelayConnectionState next) {
     _state = next;
@@ -99,6 +103,13 @@ class RelayClient {
         _errorController.add(reason);
         _setState(RelayConnectionState.error);
         disconnect();
+      } else if (msgType == 'task_update') {
+        _taskController.add(payload);
+      } else if (msgType == 'voice_response') {
+        final text = payload['spoken_response'] as String?;
+        if (text != null && text.isNotEmpty) {
+          _voiceResponseController.add(text);
+        }
       } else if (msgType == 'frame') {
         final b64 = payload['data_b64'] as String?;
         final meta = (payload['meta'] as Map<String, dynamic>?) ?? {};
@@ -182,6 +193,21 @@ class RelayClient {
     );
   }
 
+  void sendTaskApproval(String taskId, String? stepId, bool approved) {
+    final dev = _activeDevice;
+    if (dev == null || _state != RelayConnectionState.connected) return;
+    _sendEnvelope(
+      msgType: 'task_approval',
+      senderId: dev.deviceId,
+      targetId: dev.hostId,
+      payload: {
+        'task_id': taskId,
+        'step_id': ?stepId,
+        'approved': approved,
+      },
+    );
+  }
+
   void _sendEnvelope({
     required String msgType,
     required String senderId,
@@ -225,5 +251,7 @@ class RelayClient {
     _stateController.close();
     _frameController.close();
     _errorController.close();
+    _taskController.close();
+    _voiceResponseController.close();
   }
 }

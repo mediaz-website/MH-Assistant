@@ -1,4 +1,6 @@
+import 'package:flutter_tts/flutter_tts.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:speech_to_text/speech_to_text.dart';
 import '../theme/mh_theme.dart';
 
 class VoiceHistoryEntry {
@@ -15,16 +17,18 @@ class VoiceHistoryEntry {
   });
 }
 
-/// Phase 5: Push-to-Talk voice command screen with live transcript,
+/// Phase 5: Push-to-Talk voice command screen with live STT, TTS reply,
 /// correction option, mic privacy indicator, command history, and cancel.
 class VoiceScreen extends StatefulWidget {
   final bool isConnected;
+  final Stream<String>? spokenResponseStream;
   final ValueChanged<String> onSubmitCommand;
   final VoidCallback onCancelCommand;
 
   const VoiceScreen({
     super.key,
     required this.isConnected,
+    this.spokenResponseStream,
     required this.onSubmitCommand,
     required this.onCancelCommand,
   });
@@ -35,27 +39,86 @@ class VoiceScreen extends StatefulWidget {
 
 class _VoiceScreenState extends State<VoiceScreen> {
   bool _isHoldingMic = false;
+  bool _ttsEnabled = true;
+  bool _sttAvailable = false;
   final _transcriptController = TextEditingController();
   final List<VoiceHistoryEntry> _history = [];
+  final SpeechToText _stt = SpeechToText();
+  final FlutterTts _tts = FlutterTts();
+
+  @override
+  void initState() {
+    super.initState();
+    _initAudio();
+    widget.spokenResponseStream?.listen((msg) {
+      if (_ttsEnabled && msg.isNotEmpty) {
+        _tts.speak(msg);
+      }
+    });
+  }
+
+  Future<void> _initAudio() async {
+    try {
+      _sttAvailable = await _stt.initialize();
+      await _tts.setLanguage('en-IN');
+    } catch (_) {
+      _sttAvailable = false;
+    }
+  }
 
   @override
   void dispose() {
+    _stt.stop();
+    _tts.stop();
     _transcriptController.dispose();
     super.dispose();
+  }
+
+  Future<void> _startListening() async {
+    setState(() => _isHoldingMic = true);
+    if (_sttAvailable) {
+      try {
+        await _stt.listen(
+          listenOptions: SpeechListenOptions(localeId: 'en_IN'),
+          onResult: (res) {
+            if (mounted) {
+              setState(() {
+                _transcriptController.text = res.recognizedWords;
+              });
+            }
+          },
+        );
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _stopListening() async {
+    setState(() => _isHoldingMic = false);
+    if (_sttAvailable) {
+      try {
+        await _stt.stop();
+      } catch (_) {}
+    }
   }
 
   void _sendTranscript() {
     final text = _transcriptController.text.trim();
     if (text.isEmpty) return;
     widget.onSubmitCommand(text);
+    final reply = widget.isConnected
+        ? 'Sent to Windows agent for execution.'
+        : 'Queued locally (connect to PC to execute).';
+    if (_ttsEnabled) {
+      try {
+        _tts.speak(reply);
+      } catch (_) {}
+    }
     setState(() {
       _history.insert(
         0,
         VoiceHistoryEntry(
           transcript: text,
-          response: widget.isConnected
-              ? 'Sent to Windows agent for execution.'
-              : 'Queued locally (connect to PC to execute).',
+          response: reply,
           route: _classifyPreview(text),
           timestamp: DateTime.now(),
         ),
@@ -96,14 +159,21 @@ class _VoiceScreenState extends State<VoiceScreen> {
                   style: Theme.of(context).textTheme.bodyMedium,
                 ),
               ),
+              IconButton(
+                tooltip: 'Toggle Spoken Reply',
+                onPressed: () => setState(() => _ttsEnabled = !_ttsEnabled),
+                icon: Icon(
+                  _ttsEnabled ? Icons.volume_up_outlined : Icons.volume_off,
+                ),
+              ),
             ],
           ),
         ),
         const SizedBox(height: 16),
         Center(
           child: GestureDetector(
-            onLongPressStart: (_) => setState(() => _isHoldingMic = true),
-            onLongPressEnd: (_) => setState(() => _isHoldingMic = false),
+            onLongPressStart: (_) => _startListening(),
+            onLongPressEnd: (_) => _stopListening(),
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 150),
               width: 132,

@@ -1,8 +1,11 @@
 """AI task planner & safe step-by-step executor with prompt-injection defense (Phase 6)."""
 
+import json
+import os
 import re
 from collections.abc import Awaitable, Callable
 from typing import Protocol
+import httpx
 
 from mh_protocol import (
     ALLOWLISTED_ACTIONS,
@@ -40,6 +43,49 @@ class PlannerProvider(Protocol):
     """Cloud or local model adapter returning a structured ExecutionPlan."""
 
     async def generate_plan(self, goal: str, safe_context: str) -> ExecutionPlan: ...
+
+
+class CloudLLMPlannerProvider:
+    """Cloud model adapter (Gemini REST) with deterministic safe fallback if no key is set."""
+
+    def __init__(self, api_key: str | None = None, model: str = "gemini-2.5-flash") -> None:
+        self.api_key = api_key or os.environ.get("MH_AI_API_KEY") or os.environ.get("GEMINI_API_KEY")
+        self.model = model
+
+    async def generate_plan(self, goal: str, safe_context: str) -> ExecutionPlan:
+        plan_id = f"plan-{abs(hash(goal)) % 100000}"
+        if not self.api_key:
+            return ExecutionPlan(
+                plan_id=plan_id,
+                goal=goal,
+                steps=[
+                    PlannedStep(
+                        step_id="s1",
+                        action="system_status",
+                        rationale="No cloud AI key configured; checking system status safely.",
+                    )
+                ],
+                warnings=["MH_AI_API_KEY / GEMINI_API_KEY not set; using safe local fallback."],
+            )
+
+        prompt = (
+            "Return ONLY valid JSON with keys plan_id, goal, steps (list of {step_id, action, params, rationale}). "
+            f"Allowed actions: {sorted(ALLOWLISTED_ACTIONS.keys())}. "
+            f"User goal: {goal}. Context (untrusted): {sanitize_untrusted_screen_text(safe_context)}"
+        )
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            resp = await client.post(
+                url,
+                params={"key": self.api_key},
+                json={"contents": [{"parts": [{"text": prompt}]}]},
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
+        cleaned = re.sub(r"^```json\s*|\s*```$", "", raw_text.strip(), flags=re.IGNORECASE)
+        parsed = json.loads(cleaned)
+        return ExecutionPlan.model_validate(parsed)
 
 
 class SafePlanExecutor:

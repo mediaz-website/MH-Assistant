@@ -21,6 +21,7 @@ from mh_protocol import (
     VoiceCommandRequest,
 )
 from mh_relay.server import create_relay_app
+from .ai_planner import CloudLLMPlannerProvider, SafePlanExecutor
 from .config import AgentConfig
 from .pairing import PairingManager, SecretBackend, hash_token
 from .remote_session import RemoteSessionManager
@@ -112,7 +113,7 @@ def build_live_host_app(
             vreq = VoiceCommandRequest.model_validate(env.payload)
             vintent = voice_router.parse(vreq)
             if vintent.route == IntentRouteType.LOCAL_ACTION and vintent.action:
-                await service.execute_action(
+                res = await service.execute_action(
                     ActionRequest(
                         request_id=vreq.request_id,
                         action=vintent.action,
@@ -120,6 +121,62 @@ def build_live_host_app(
                         approved=True,
                     )
                 )
+                return_msgs = [
+                    SignalingEnvelope(
+                        msg_type="task_update",
+                        sender_id=resolved_host_id,
+                        target_id=env.sender_id,
+                        payload={
+                            "task_id": vreq.request_id,
+                            "title": vreq.transcript,
+                            "state": res.status.value,
+                            "message": res.error or vintent.spoken_response,
+                        },
+                    ),
+                    SignalingEnvelope(
+                        msg_type="voice_response",
+                        sender_id=resolved_host_id,
+                        target_id=env.sender_id,
+                        payload={"spoken_response": vintent.spoken_response},
+                    ),
+                ]
+                for out_env in return_msgs:
+                    await app.state.relay.relay_to(env.sender_id, out_env)
+                    if app.state.cf_ws is not None:
+                        await app.state.cf_ws.send(out_env.model_dump_json())
+            elif vintent.route == IntentRouteType.AI_PLANNER:
+                provider = CloudLLMPlannerProvider()
+                executor = SafePlanExecutor(service.router, service.audit)
+                plan = await provider.generate_plan(vreq.transcript, "")
+                try:
+                    results = await executor.execute_plan(plan)
+                    last_status = results[-1].status.value if results else "complete"
+                    msg = f"Executed {len(results)} step(s): {last_status}"
+                except Exception as exc:  # noqa: BLE001
+                    last_status = "failed"
+                    msg = str(exc)
+                for out_env in (
+                    SignalingEnvelope(
+                        msg_type="task_update",
+                        sender_id=resolved_host_id,
+                        target_id=env.sender_id,
+                        payload={
+                            "task_id": vreq.request_id,
+                            "title": vreq.transcript,
+                            "state": last_status,
+                            "message": msg,
+                        },
+                    ),
+                    SignalingEnvelope(
+                        msg_type="voice_response",
+                        sender_id=resolved_host_id,
+                        target_id=env.sender_id,
+                        payload={"spoken_response": msg},
+                    ),
+                ):
+                    await app.state.relay.relay_to(env.sender_id, out_env)
+                    if app.state.cf_ws is not None:
+                        await app.state.cf_ws.send(out_env.model_dump_json())
 
     app = create_relay_app(
         verify_token=verify_or_enroll,
@@ -131,9 +188,12 @@ def build_live_host_app(
     app.state.pairing = pairing
     app.state.handle_host_message = handle_host_message
     app.state.remote_peers = set()
+    app.state.cf_ws = None
 
     def _find_apk_path() -> Path | None:
         candidates = [
+            Path(r"C:\Antigravity projects\mh-computer-assistant\release\MH-Computer-Assistant-v1.0.0\Android\MH-Computer-Assistant-Android.apk"),
+            Path(r"C:\Antigravity projects\mh-computer-assistant\apps\android\build\app\outputs\flutter-apk\app-release.apk"),
             Path(r"C:\Antigravity projects\mh-computer-assistant\release\MH-Computer-Assistant-v1.0.0\Android\MH-Computer-Assistant-debug.apk"),
             Path(r"C:\Antigravity projects\mh-computer-assistant\apps\android\build\app\outputs\flutter-apk\app-debug.apk"),
         ]
@@ -211,6 +271,7 @@ async def cloudflare_outbound_loop(app: FastAPI, relay_url: str) -> None:
                 if auth_ack.get("msg_type") != "auth_ok":
                     await asyncio.sleep(3)
                     continue
+                app.state.cf_ws = ws
 
                 async def _recv_loop() -> None:
                     async for raw in ws:
