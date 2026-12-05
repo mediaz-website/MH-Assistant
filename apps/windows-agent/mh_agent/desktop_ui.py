@@ -418,10 +418,14 @@ class MHDesktopWindow(QMainWindow):
 
         self.status_lbl = QLabel("Bridge: Starting on port 8765...")
         self.status_lbl.setObjectName("ValueLabel")
-        self.remote_lbl = QLabel("Active Remote Device: None")
-        self.remote_lbl.setObjectName("MutedLabel")
+        self.remote_lbl = QLabel("Live Screen Viewer: None")
+        self.remote_lbl.setObjectName("ValueLabel")
+        self.paired_lbl = QLabel("Paired Devices: None")
+        self.paired_lbl.setObjectName("MutedLabel")
+        self.paired_lbl.setWordWrap(True)
         l_layout.addWidget(self.status_lbl)
         l_layout.addWidget(self.remote_lbl)
+        l_layout.addWidget(self.paired_lbl)
 
         self.log_box = QTextEdit()
         self.log_box.setObjectName("LogBox")
@@ -546,8 +550,19 @@ class MHDesktopWindow(QMainWindow):
         if not self._bridge_thread or not self._bridge_thread.service:
             return
         st = self._bridge_thread.service.status()
-        remote = st.get("active_remote_device") or "None"
-        self.remote_lbl.setText(f"Active Remote Device: {remote}")
+        remote = st.get("active_remote_device")
+        if remote:
+            self.remote_lbl.setText(f"Live Screen Viewer: {remote} (Streaming)")
+        else:
+            self.remote_lbl.setText("Live Screen Viewer: None")
+
+        if self._bridge_thread.pairing:
+            devs = self._bridge_thread.pairing.list_devices()
+            active_devs = [f"{d.device_name} ({d.device_id})" for d in devs if not d.revoked]
+            self.paired_lbl.setText(
+                "Paired Devices: " + (", ".join(active_devs) if active_devs else "None")
+            )
+
         entries = self._bridge_thread.service.audit.tail(12)
         self.log_box.setPlainText(
             "\n".join(f"{e['ts']} | {e['event']}" for e in entries)

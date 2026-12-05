@@ -242,6 +242,8 @@ async def stream_loop(app: FastAPI) -> None:
     """Continuously capture frames and push them to connected authenticated phones."""
     relay = app.state.relay
     session: RemoteSessionManager = app.state.session
+    pairing: PairingManager = app.state.pairing
+    service: AgentService = app.state.service
     while True:
         fps = max(1, session.capture.profile.fps)
         peers = list(relay.connections.keys())
@@ -250,9 +252,10 @@ async def stream_loop(app: FastAPI) -> None:
                 try:
                     env = await asyncio.to_thread(session.build_frame_envelope, peer_id)
                     if env is not None:
+                        env.sender_id = pairing.host_id
                         await relay.relay_to(peer_id, env)
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    service.audit.log("stream_error", error=str(exc))
         await asyncio.sleep(1.0 / fps)
 
 
@@ -264,6 +267,7 @@ async def cloudflare_outbound_loop(app: FastAPI, relay_url: str) -> None:
     remote_peers: set[str] = app.state.remote_peers
     ws_uri = f"{relay_url.rstrip('/')}/ws/{pairing.host_id}"
 
+    service = app.state.service
     while True:
         try:
             async with websockets.connect(ws_uri, ping_interval=20, ping_timeout=20) as ws:
@@ -279,9 +283,11 @@ async def cloudflare_outbound_loop(app: FastAPI, relay_url: str) -> None:
                 )
                 auth_ack = json.loads(await ws.recv())
                 if auth_ack.get("msg_type") != "auth_ok":
+                    service.audit.log("cf_auth_failed", ack=auth_ack)
                     await asyncio.sleep(3)
                     continue
                 app.state.cf_ws = ws
+                service.audit.log("cf_relay_connected", host_id=pairing.host_id)
 
                 async def _recv_loop() -> None:
                     async for raw in ws:
@@ -295,15 +301,16 @@ async def cloudflare_outbound_loop(app: FastAPI, relay_url: str) -> None:
 
                 async def _send_frames_loop() -> None:
                     while True:
-                        fps = max(1, session.capture.profile.fps)
+                        fps = max(1, min(15, session.capture.profile.fps))
                         if remote_peers:
                             for peer_id in list(remote_peers):
                                 try:
                                     env = await asyncio.to_thread(session.build_frame_envelope, peer_id)
                                     if env is not None:
+                                        env.sender_id = pairing.host_id
                                         await ws.send(env.model_dump_json())
-                                except Exception:  # noqa: BLE001
-                                    pass
+                                except Exception as exc:  # noqa: BLE001
+                                    service.audit.log("cf_frame_error", error=str(exc))
                         await asyncio.sleep(1.0 / fps)
 
                 recv_task = asyncio.create_task(_recv_loop())
@@ -320,7 +327,8 @@ async def cloudflare_outbound_loop(app: FastAPI, relay_url: str) -> None:
                         t.result()
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            service.audit.log("cf_reconnect", error=str(exc))
             await asyncio.sleep(2.0)
 
 
