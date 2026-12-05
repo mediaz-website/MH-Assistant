@@ -11,9 +11,7 @@ class QrScannerScreen extends StatefulWidget {
 }
 
 class _QrScannerScreenState extends State<QrScannerScreen> {
-  final MobileScannerController _controller = MobileScannerController(
-    formats: const [BarcodeFormat.qrCode],
-  );
+  MobileScannerController? _controller;
   bool _handled = false;
   bool _scanningGallery = false;
   bool _cameraGranted = false;
@@ -32,7 +30,16 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
       if (!status.isGranted) {
         status = await Permission.camera.request();
       }
+      if (status.isPermanentlyDenied && mounted) {
+        await openAppSettings();
+      }
       if (mounted) {
+        if (status.isGranted && _controller == null) {
+          _controller = MobileScannerController(
+            detectionSpeed: DetectionSpeed.normal,
+            formats: const [BarcodeFormat.qrCode],
+          );
+        }
         setState(() {
           _cameraGranted = status.isGranted;
           _checkingPermission = false;
@@ -40,6 +47,9 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
       }
     } catch (_) {
       if (mounted) {
+        _controller ??= MobileScannerController(
+          formats: const [BarcodeFormat.qrCode],
+        );
         setState(() {
           _cameraGranted = true;
           _checkingPermission = false;
@@ -50,7 +60,7 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
 
   @override
   void dispose() {
-    _controller.dispose();
+    _controller?.dispose();
     super.dispose();
   }
 
@@ -62,7 +72,11 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
       final picked = await picker.pickImage(source: ImageSource.gallery);
       if (picked == null) return;
 
-      final capture = await _controller.analyzeImage(picked.path);
+      _controller ??= MobileScannerController(
+        autoStart: false,
+        formats: const [BarcodeFormat.qrCode],
+      );
+      final capture = await _controller!.analyzeImage(picked.path);
       if (capture != null) {
         for (final barcode in capture.barcodes) {
           final raw = barcode.rawValue;
@@ -106,7 +120,7 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
         children: [
           if (_checkingPermission)
             const Center(child: CircularProgressIndicator())
-          else if (!_cameraGranted)
+          else if (!_cameraGranted || _controller == null)
             Center(
               child: Padding(
                 padding: const EdgeInsets.all(24),
@@ -131,7 +145,7 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
             )
           else
             MobileScanner(
-              controller: _controller,
+              controller: _controller!,
               errorBuilder: (context, error, child) {
                 return Center(
                   child: Padding(
@@ -148,7 +162,7 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
                         ),
                         const SizedBox(height: 12),
                         OutlinedButton(
-                          onPressed: () => _controller.start(),
+                          onPressed: () => _controller?.start(),
                           child: const Text('Retry Camera'),
                         ),
                       ],
