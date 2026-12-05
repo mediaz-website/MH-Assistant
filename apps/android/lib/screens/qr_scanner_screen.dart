@@ -157,7 +157,7 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
                             size: 44, color: Colors.white70),
                         const SizedBox(height: 10),
                         Text(
-                          'Camera error: ${error.errorCode.name}\nYou can still use "Scan QR from Gallery" below.',
+                          'Camera error: ${error.errorCode.name}\n${error.errorDetails?.message ?? ""}\nYou can still use "Scan QR from Gallery" below.',
                           textAlign: TextAlign.center,
                         ),
                         const SizedBox(height: 12),
