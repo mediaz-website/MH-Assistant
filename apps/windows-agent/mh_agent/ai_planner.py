@@ -48,7 +48,7 @@ class PlannerProvider(Protocol):
 class CloudLLMPlannerProvider:
     """Cloud model adapter (Gemini REST) with deterministic safe fallback if no key is set."""
 
-    def __init__(self, api_key: str | None = None, model: str = "gemini-2.5-flash") -> None:
+    def __init__(self, api_key: str | None = None, model: str = "gemini-3.5-flash-lite") -> None:
         self.api_key = api_key or os.environ.get("MH_AI_API_KEY") or os.environ.get("GEMINI_API_KEY")
         self.model = model
 
