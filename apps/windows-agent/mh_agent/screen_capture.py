@@ -1,6 +1,9 @@
 """Desktop screen capture with adaptive quality, multi-monitor, and background throttle (Phase 3)."""
 
+import contextlib
+import ctypes
 import io
+import os
 import time
 from typing import Any, Protocol
 
@@ -17,11 +20,29 @@ class CaptureBackend(Protocol):
     def grab_monitor(self, monitor_index: int) -> tuple[int, Image.Image]: ...
 
 
+@contextlib.contextmanager
+def _active_input_desktop():
+    """Attach current worker thread to the active Windows input desktop (handles Lock/Unlock & background launch)."""
+    if os.name != "nt":
+        yield
+        return
+    user32 = ctypes.windll.user32
+    hdesk = user32.OpenInputDesktop(0, False, 0x0001 | 0x0040 | 0x0100)
+    if hdesk:
+        try:
+            user32.SetThreadDesktop(hdesk)
+            yield
+        finally:
+            user32.CloseDesktop(hdesk)
+    else:
+        yield
+
+
 class MssCaptureBackend:
-    """Windows desktop capture using mss.MSS."""
+    """Windows desktop capture using mss.MSS with active-desktop binding and ImageGrab fallback."""
 
     def list_monitors(self) -> list[dict[str, Any]]:
-        with mss.MSS() as sct:
+        with _active_input_desktop(), mss.MSS() as sct:
             return [
                 {
                     "index": idx,
@@ -34,27 +55,28 @@ class MssCaptureBackend:
             ]
 
     def grab_monitor(self, monitor_index: int) -> tuple[int, Image.Image]:
-        try:
-            with mss.MSS() as sct:
-                monitors = sct.monitors
-                idx = monitor_index if monitor_index < len(monitors) else 1
-                mon = monitors[idx]
-                raw = sct.grab(mon)
-                return idx, Image.frombytes("RGB", raw.size, raw.rgb)
-        except Exception:
+        with _active_input_desktop():
             try:
-                img = ImageGrab.grab(all_screens=False)
-                return 1, img.convert("RGB")
+                with mss.MSS() as sct:
+                    monitors = sct.monitors
+                    idx = monitor_index if monitor_index < len(monitors) else 1
+                    mon = monitors[idx]
+                    raw = sct.grab(mon)
+                    return idx, Image.frombytes("RGB", raw.size, raw.rgb)
             except Exception:
-                # Fallback status frame when Windows is locked, on UAC, or display is asleep
-                placeholder = Image.new("RGB", (1280, 720), color=(14, 14, 16))
-                draw = ImageDraw.Draw(placeholder)
-                draw.text(
-                    (340, 330),
-                    "Windows screen locked or display asleep.\nUnlock PC to view live desktop.",
-                    fill=(235, 235, 240),
-                )
-                return 1, placeholder
+                try:
+                    img = ImageGrab.grab(all_screens=False)
+                    return 1, img.convert("RGB")
+                except Exception:
+                    # Fallback status frame only when Windows is locked, on UAC, or display is asleep
+                    placeholder = Image.new("RGB", (1280, 720), color=(14, 14, 16))
+                    draw = ImageDraw.Draw(placeholder)
+                    draw.text(
+                        (340, 330),
+                        "Windows screen locked or display asleep.\nUnlock PC to view live desktop.",
+                        fill=(235, 235, 240),
+                    )
+                    return 1, placeholder
 
 
 class ScreenCaptureManager:
