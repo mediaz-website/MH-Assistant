@@ -222,7 +222,7 @@ def build_live_host_app(
         return FileResponse(
             path=str(apk),
             media_type="application/vnd.android.package-archive",
-            filename="MH-Computer-Assistant-debug.apk",
+            filename="MH-Computer-Assistant-Android.apk",
         )
 
     return app, pairing, service, active_payload.model_dump_json()

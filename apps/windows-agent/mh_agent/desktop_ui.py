@@ -2,16 +2,19 @@
 
 import asyncio
 import contextlib
+import io
 import sys
 from pathlib import Path
 from urllib.parse import urlencode
 
+import qrcode
 import uvicorn
 from PySide6.QtCore import QByteArray, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (
     QApplication,
+    QDialog,
     QFrame,
     QGraphicsDropShadowEffect,
     QHBoxLayout,
@@ -28,6 +31,7 @@ from PySide6.QtWidgets import (
 from .live_host import (
     build_live_host_app,
     cloudflare_outbound_loop,
+    get_lan_ip,
     stream_loop,
 )
 
@@ -119,6 +123,76 @@ class LiveBridgeThread(QThread):
             self._server.should_exit = True
 
 
+def _render_qr_bytes(text: str) -> bytes:
+    """Render any URL or payload as a PNG QR code."""
+    img = qrcode.make(text)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+class MhQrDialog(QDialog):
+    """Monochrome 3D-styled popup dialog displaying a QR code on demand."""
+
+    def __init__(
+        self,
+        title: str,
+        subtitle: str,
+        qr_png: bytes,
+        copy_text: str,
+        copy_label: str,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setFixedSize(360, 430)
+        self.setStyleSheet(
+            """
+            QDialog { background-color: #0E0E10; color: #FFFFFF; }
+            QLabel { color: #FFFFFF; }
+            QPushButton {
+                background-color: #FFFFFF; color: #0A0A0B;
+                border-radius: 10px; padding: 10px 16px; font-weight: 700;
+            }
+            QPushButton:hover { background-color: #E5E5EA; }
+            """
+        )
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setSpacing(12)
+
+        t_lbl = QLabel(title)
+        t_lbl.setFont(QFont("Segoe UI", 14, QFont.Weight.Bold))
+        t_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(t_lbl)
+
+        s_lbl = QLabel(subtitle)
+        s_lbl.setWordWrap(True)
+        s_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        s_lbl.setStyleSheet("color: #8E8E93; font-size: 12px;")
+        layout.addWidget(s_lbl)
+
+        qr_box = QLabel()
+        qr_box.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        qr_box.setFixedSize(230, 230)
+        qr_box.setStyleSheet("background-color: #FFFFFF; border-radius: 14px; padding: 8px;")
+        if qr_png:
+            pix = QPixmap()
+            pix.loadFromData(QByteArray(qr_png), "PNG")
+            qr_box.setPixmap(pix.scaled(214, 214, Qt.AspectRatioMode.KeepAspectRatio))
+        layout.addWidget(qr_box, alignment=Qt.AlignmentFlag.AlignCenter)
+
+        copy_btn = QPushButton(copy_label)
+
+        def _copy() -> None:
+            QApplication.clipboard().setText(copy_text)
+            copy_btn.setText("Copied!")
+            QTimer.singleShot(1400, lambda: copy_btn.setText(copy_label))
+
+        copy_btn.clicked.connect(_copy)
+        layout.addWidget(copy_btn)
+
+
 class MhCard(QFrame):
     """Layered 3D-style monochrome panel."""
 
@@ -138,6 +212,9 @@ class MHDesktopWindow(QMainWindow):
         self.setWindowIcon(_create_tray_icon())
 
         self._qr_json = ""
+        self._pair_qr_png = b""
+        self._pair_link = ""
+        self._download_url = f"http://{get_lan_ip()}:8765/api/app-update.apk"
         self._bridge_thread: LiveBridgeThread | None = None
 
         self._setup_styles()
@@ -292,17 +369,26 @@ class MHDesktopWindow(QMainWindow):
             lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             p_layout.addWidget(lbl)
 
-        self.qr_label = QLabel()
-        self.qr_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.qr_label.setFixedSize(168, 168)
-        self.qr_label.setStyleSheet(
-            "background-color: #FFFFFF; border-radius: 12px; padding: 6px;"
-        )
-        p_layout.addWidget(self.qr_label, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.download_url_lbl = QLabel(f"APK URL: {self._download_url}")
+        self.download_url_lbl.setObjectName("MutedLabel")
+        self.download_url_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        p_layout.addWidget(self.download_url_lbl)
+
+        qr_btn_row = QHBoxLayout()
+        self.show_pair_qr_btn = QPushButton("Show Pair QR")
+        self.show_pair_qr_btn.setObjectName("PrimaryBtn")
+        self.show_pair_qr_btn.clicked.connect(self._open_pair_qr_dialog)
+        qr_btn_row.addWidget(self.show_pair_qr_btn)
+
+        self.show_apk_qr_btn = QPushButton("Show App Download QR")
+        self.show_apk_qr_btn.setObjectName("SecondaryBtn")
+        self.show_apk_qr_btn.clicked.connect(self._open_apk_qr_dialog)
+        qr_btn_row.addWidget(self.show_apk_qr_btn)
+        p_layout.addLayout(qr_btn_row)
 
         btn_row = QHBoxLayout()
         self.copy_link_btn = QPushButton("Copy Pair Link")
-        self.copy_link_btn.setObjectName("PrimaryBtn")
+        self.copy_link_btn.setObjectName("SecondaryBtn")
         self.copy_link_btn.clicked.connect(self._copy_pair_link)
         btn_row.addWidget(self.copy_link_btn)
 
@@ -316,6 +402,7 @@ class MHDesktopWindow(QMainWindow):
         self.disconnect_btn.clicked.connect(self._disconnect_remote)
         btn_row.addWidget(self.disconnect_btn)
         p_layout.addLayout(btn_row)
+        p_layout.addStretch(1)
 
         mid_row.addWidget(pair_card, 1)
 
@@ -392,6 +479,7 @@ class MHDesktopWindow(QMainWindow):
         self, host_id: str, relay_url: str, code: str, qr_json: str, qr_png: bytes
     ) -> None:
         self._qr_json = qr_json
+        self._pair_qr_png = qr_png
         host_name = self._bridge_thread.service.config.host_name if self._bridge_thread and self._bridge_thread.service else "Windows PC"
         query = urlencode(
             {
@@ -406,12 +494,31 @@ class MHDesktopWindow(QMainWindow):
         self.relay_url_lbl.setText(f"Relay URL: {relay_url}")
         self.code_lbl.setText(f"Pairing Code: {code}")
         self.status_lbl.setText("Bridge: Connected to Cloudflare Relay (wss://)")
-        if qr_png:
-            pix = QPixmap()
-            pix.loadFromData(QByteArray(qr_png), "PNG")
-            self.qr_label.setPixmap(
-                pix.scaled(156, 156, Qt.AspectRatioMode.KeepAspectRatio)
-            )
+
+    def _open_pair_qr_dialog(self) -> None:
+        if not self._pair_qr_png:
+            return
+        dlg = MhQrDialog(
+            title="Pair Android Phone",
+            subtitle="Open MH Assistant on your phone -> Pair PC -> Scan QR from Laptop.",
+            qr_png=self._pair_qr_png,
+            copy_text=self._pair_link or self._qr_json,
+            copy_label="Copy Pair Link",
+            parent=self,
+        )
+        dlg.exec()
+
+    def _open_apk_qr_dialog(self) -> None:
+        qr_bytes = _render_qr_bytes(self._download_url)
+        dlg = MhQrDialog(
+            title="Download Android App (APK)",
+            subtitle=f"Scan with your phone camera on the same Wi-Fi to download & install:\n{self._download_url}",
+            qr_png=qr_bytes,
+            copy_text=self._download_url,
+            copy_label="Copy APK Download Link",
+            parent=self,
+        )
+        dlg.exec()
 
     def _on_bridge_stopped(self) -> None:
         self.status_lbl.setText("Bridge: Stopped")
