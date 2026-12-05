@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../models/device.dart';
@@ -36,6 +37,7 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   PermissionStatus _micStatus = PermissionStatus.denied;
   bool _updating = false;
+  double _updateProgress = 0.0;
   late final TextEditingController _updateUrlController;
 
   @override
@@ -43,7 +45,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     super.initState();
     final defaultUrl = widget.devices.isNotEmpty
         ? widget.devices.first.relayUrl
-        : 'ws://192.168.1.5:8765';
+        : 'wss://relay.mediazhub.com';
     _updateUrlController = TextEditingController(text: defaultUrl);
     _refreshMic();
   }
@@ -57,14 +59,40 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _runSelfUpdate() async {
     final url = _updateUrlController.text.trim();
     if (url.isEmpty) return;
-    setState(() => _updating = true);
+    setState(() {
+      _updating = true;
+      _updateProgress = 0.0;
+    });
     try {
-      final msg = await AppUpdateService.downloadAndInstallUpdate(url);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Installer launched ($msg)')),
-        );
-      }
+      await AppUpdateService.downloadAndInstallUpdate(
+        url,
+        onProgress: (p) {
+          if (mounted) setState(() => _updateProgress = p);
+        },
+      );
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Update Downloaded (100%)'),
+          content: const Text(
+            'The installer was launched. Once installation completes, you can restart the app now or later.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Restart Later'),
+            ),
+            FilledButton(
+              onPressed: () {
+                Navigator.of(ctx).pop();
+                SystemNavigator.pop();
+              },
+              child: const Text('Restart Now'),
+            ),
+          ],
+        ),
+      );
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -234,6 +262,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
               ),
               const SizedBox(height: 10),
+              if (_updating) ...[
+                LinearProgressIndicator(value: _updateProgress),
+                const SizedBox(height: 6),
+                Text(
+                  'Updating... ${(_updateProgress * 100).toStringAsFixed(0)}%',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 8),
+              ],
               SizedBox(
                 width: double.infinity,
                 child: FilledButton.icon(
@@ -241,7 +278,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   icon: Icon(_updating
                       ? Icons.downloading
                       : Icons.system_update_alt),
-                  label: Text(_updating ? 'Downloading APK...' : 'Update Now'),
+                  label: Text(_updating
+                      ? 'Updating ${(_updateProgress * 100).toStringAsFixed(0)}%'
+                      : 'Update Now'),
                 ),
               ),
             ],
