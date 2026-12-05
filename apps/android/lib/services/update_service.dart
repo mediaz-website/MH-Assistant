@@ -3,7 +3,7 @@ import 'package:http/http.dart' as http;
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
 
-/// Downloads the latest APK with streaming % progress and launches Android installer.
+/// Downloads the latest APK with streaming % progress, validates it, and launches installer.
 class AppUpdateService {
   static String relayToHttpBase(String relayUrl) {
     final trimmed = relayUrl.trim().replaceAll(RegExp(r'/$'), '');
@@ -13,14 +13,17 @@ class AppUpdateService {
     if (trimmed.startsWith('ws://')) {
       return 'http://${trimmed.substring(5)}';
     }
+    if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
+      return 'http://$trimmed';
+    }
     return trimmed;
   }
 
   static Future<String> downloadAndInstallUpdate(
-    String relayUrl, {
+    String hostUrl, {
     void Function(double progress)? onProgress,
   }) async {
-    final base = relayToHttpBase(relayUrl);
+    final base = relayToHttpBase(hostUrl);
     final uri = Uri.parse('$base/api/app-update.apk');
     final client = http.Client();
     try {
@@ -28,7 +31,9 @@ class AppUpdateService {
       final response =
           await client.send(request).timeout(const Duration(seconds: 60));
       if (response.statusCode != 200) {
-        throw Exception('Host returned HTTP ${response.statusCode}');
+        throw Exception(
+          'Host returned HTTP ${response.statusCode}. Use your Windows PC LAN URL (e.g. http://192.168.1.5:8765).',
+        );
       }
 
       final total = response.contentLength ?? 0;
@@ -47,8 +52,19 @@ class AppUpdateService {
       }
       await sink.flush();
       await sink.close();
-      onProgress?.call(1.0);
 
+      final size = await apkFile.length();
+      final header = await apkFile.openRead(0, 2).first;
+      final isZipApk =
+          size > 1000000 && header.length >= 2 && header[0] == 0x50 && header[1] == 0x4B;
+      if (!isZipApk) {
+        await apkFile.delete();
+        throw Exception(
+          'Downloaded file is not a valid APK ($size bytes). Use your Windows PC LAN URL (e.g. http://192.168.1.5:8765).',
+        );
+      }
+
+      onProgress?.call(1.0);
       final result = await OpenFilex.open(apkFile.path);
       return result.message;
     } finally {

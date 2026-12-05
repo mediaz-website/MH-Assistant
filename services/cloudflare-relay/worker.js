@@ -127,6 +127,6 @@ export default {
       const stub = env.RELAY_ROOM.get(id);
       return stub.fetch(request);
     }
-    return new Response("MH Computer Assistant Relay", { status: 200 });
+    return new Response("Not Found", { status: 404 });
   },
 };

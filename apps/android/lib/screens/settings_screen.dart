@@ -43,10 +43,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void initState() {
     super.initState();
-    final defaultUrl = widget.devices.isNotEmpty
-        ? widget.devices.first.relayUrl
-        : 'wss://relay.mediazhub.com';
-    _updateUrlController = TextEditingController(text: defaultUrl);
+    _updateUrlController = TextEditingController(text: 'http://192.168.1.5:8765');
     _refreshMic();
   }
 
@@ -257,7 +254,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               TextField(
                 controller: _updateUrlController,
                 decoration: const InputDecoration(
-                  labelText: 'Host Relay URL',
+                  labelText: 'Windows PC Local URL (for APK Download)',
+                  hintText: 'http://192.168.1.5:8765',
                   isDense: true,
                 ),
               ),
