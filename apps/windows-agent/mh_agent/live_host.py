@@ -392,9 +392,10 @@ async def cloudflare_outbound_loop(app: FastAPI, relay_url: str) -> None:
                 async def _recv_loop() -> None:
                     async for raw in ws:
                         env = SignalingEnvelope.model_validate_json(raw)
-                        if env.msg_type in {"input", "stream_control", "stream_quality", "voice_command", "cancel_task"}:
+                        if env.msg_type in {"input", "stream_control", "stream_quality", "voice_command", "cancel_task", "heartbeat"}:
                             remote_peers.add(env.sender_id)
-                            await handle_host_message(env)
+                            if env.msg_type != "heartbeat":
+                                await handle_host_message(env)
                         elif env.msg_type == "disconnect":
                             remote_peers.discard(env.sender_id)
                             session.end_session()

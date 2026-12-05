@@ -638,7 +638,26 @@ class MHDesktopWindow(QMainWindow):
         )
 
 
+def _acquire_single_instance_mutex() -> object | None:
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+
+        handle = ctypes.windll.kernel32.CreateMutexW(
+            None, False, "Local\\MHComputerAssistantSingleInstance"
+        )
+        if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+            return None
+        return handle
+    except Exception:
+        return True
+
+
 def main() -> int:
+    mutex = _acquire_single_instance_mutex()
+    if mutex is None:
+        return 0
     app = QApplication.instance() or QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     win = MHDesktopWindow()

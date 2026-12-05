@@ -5,7 +5,7 @@ import time
 from typing import Any, Protocol
 
 import mss
-from PIL import Image
+from PIL import Image, ImageDraw, ImageGrab
 
 from mh_protocol import ScreenFrameMeta, StreamQualityProfile
 
@@ -34,12 +34,27 @@ class MssCaptureBackend:
             ]
 
     def grab_monitor(self, monitor_index: int) -> tuple[int, Image.Image]:
-        with mss.MSS() as sct:
-            monitors = sct.monitors
-            idx = monitor_index if monitor_index < len(monitors) else 1
-            mon = monitors[idx]
-            raw = sct.grab(mon)
-            return idx, Image.frombytes("RGB", raw.size, raw.rgb)
+        try:
+            with mss.MSS() as sct:
+                monitors = sct.monitors
+                idx = monitor_index if monitor_index < len(monitors) else 1
+                mon = monitors[idx]
+                raw = sct.grab(mon)
+                return idx, Image.frombytes("RGB", raw.size, raw.rgb)
+        except Exception:
+            try:
+                img = ImageGrab.grab(all_screens=False)
+                return 1, img.convert("RGB")
+            except Exception:
+                # Fallback status frame when Windows is locked, on UAC, or display is asleep
+                placeholder = Image.new("RGB", (1280, 720), color=(14, 14, 16))
+                draw = ImageDraw.Draw(placeholder)
+                draw.text(
+                    (340, 330),
+                    "Windows screen locked or display asleep.\nUnlock PC to view live desktop.",
+                    fill=(235, 235, 240),
+                )
+                return 1, placeholder
 
 
 class ScreenCaptureManager:
