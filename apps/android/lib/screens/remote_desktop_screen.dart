@@ -156,10 +156,10 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                   icon: const Icon(Icons.lock_outline),
                 ),
                 const SizedBox(width: 4),
-                FilledButton.tonalIcon(
+                IconButton.filledTonal(
+                  tooltip: 'Disconnect',
                   onPressed: isConnected ? widget.onDisconnect : null,
-                  icon: const Icon(Icons.call_end, size: 16),
-                  label: const Text('Disconnect'),
+                  icon: const Icon(Icons.call_end, size: 18),
                 ),
               ],
             ),

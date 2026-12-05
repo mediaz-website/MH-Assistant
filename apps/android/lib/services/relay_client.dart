@@ -98,6 +98,7 @@ class RelayClient {
 
       if (msgType == 'auth_ok') {
         _setState(RelayConnectionState.connected);
+        sendLifecyclePaused(false);
       } else if (msgType == 'auth_error') {
         final reason = (payload['reason'] as String?) ?? 'Authentication failed.';
         _errorController.add(reason);
