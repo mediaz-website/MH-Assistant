@@ -57,6 +57,8 @@ class SignalingEnvelope(BaseModel):
         "frame",
         "heartbeat",
         "disconnect",
+        "wake_request",
+        "wake_status",
     ]
     sender_id: str
     target_id: str | None = None

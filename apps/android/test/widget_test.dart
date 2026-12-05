@@ -52,6 +52,8 @@ void main() {
 
     expect(find.text('PAIRED COMPUTERS (1)'), findsOneWidget);
     expect(find.text('Windows PC'), findsOneWidget);
+    expect(find.text('POWER ON'), findsOneWidget);
+    expect(find.textContaining('WoL:'), findsOneWidget);
 
     // Switch to Remote tab and toggle Keyboard Overlay
     await tester.tap(find.text('Remote'));

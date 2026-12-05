@@ -27,6 +27,7 @@ from .voice import (
 )
 from .planner import ExecutionPlan, PlannedStep
 from .tasks import TaskLifecycleState, TaskProgressEvent
+from .wake import DevicePowerProfile, WakeCapability, WakeRequest, WakeStatus
 
 __all__ = [
     "ALLOWLISTED_ACTIONS",
@@ -35,6 +36,7 @@ __all__ = [
     "ActionResult",
     "ActionStatus",
     "DeviceCredential",
+    "DevicePowerProfile",
     "InputEvent",
     "InputEventType",
     "PairingCodePayload",
@@ -50,4 +52,7 @@ __all__ = [
     "PlannedStep",
     "TaskLifecycleState",
     "TaskProgressEvent",
+    "WakeCapability",
+    "WakeRequest",
+    "WakeStatus",
 ]

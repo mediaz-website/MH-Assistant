@@ -10,6 +10,7 @@ import 'screens/task_center_screen.dart';
 import 'screens/voice_screen.dart';
 import 'services/relay_client.dart';
 import 'services/secure_store.dart';
+import 'services/wake_service.dart';
 import 'theme/mh_theme.dart';
 
 void main() {
@@ -117,7 +118,20 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
     );
     await _addPairedDevice(dev);
     await _relay.connect(dev);
+    _refreshPowerProfile(dev);
     if (mounted) setState(() => _tabIndex = 1);
+  }
+
+  Future<void> _refreshPowerProfile(PairedDevice dev) async {
+    final profile = await WakeService.fetchPowerProfile(dev);
+    if (profile == null) return;
+    final updated = dev.copyWith(
+      macAddress: (profile['mac_address'] as String?) ?? dev.macAddress,
+      wolCapability:
+          (profile['wol_capability'] as String?) ?? dev.wolCapability,
+      lastSeen: DateTime.now().toUtc(),
+    );
+    await _addPairedDevice(updated);
   }
 
   @override

@@ -9,8 +9,9 @@ import sys
 from pathlib import Path
 import uvicorn
 import websockets
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 
 from mh_protocol import (
     ActionRequest,
@@ -19,6 +20,8 @@ from mh_protocol import (
     PairingRequest,
     SignalingEnvelope,
     VoiceCommandRequest,
+    WakeCapability,
+    WakeStatus,
 )
 from mh_relay.server import create_relay_app
 from .ai_planner import CloudLLMPlannerProvider, SafePlanExecutor
@@ -27,6 +30,7 @@ from .pairing import PairingManager, SecretBackend, hash_token
 from .remote_session import RemoteSessionManager
 from .service import AgentService
 from .voice_router import VoiceIntentRouter
+from .wol import WakeManager, inspect_wol_capability
 
 
 DEFAULT_CLOUDFLARE_RELAY = "wss://relay.mediazhub.com"
@@ -188,6 +192,36 @@ def build_live_host_app(
                     if app.state.cf_ws is not None:
                         await app.state.cf_ws.send(out_env.model_dump_json())
 
+        elif env.msg_type == "wake_request":
+            mac = str(env.payload.get("mac_address") or app.state.power_profile.mac_address or "")
+            broadcast_ip = str(env.payload.get("broadcast_ip") or "255.255.255.255")
+            port_num = int(env.payload.get("wol_port") or 9)
+            try:
+                wreq = app.state.wake_manager.dispatch_wake(
+                    device_id=str(env.payload.get("device_id") or resolved_host_id),
+                    host_id=resolved_host_id,
+                    mac_address=mac,
+                    requested_by_device_id=env.sender_id,
+                    broadcast_ip=broadcast_ip,
+                    wol_port=port_num,
+                    wol_capability=app.state.power_profile.wol_capability,
+                )
+                status_payload = wreq.model_dump(mode="json")
+            except Exception as exc:  # noqa: BLE001
+                status_payload = {
+                    "status": WakeStatus.FAILED.value,
+                    "detail": str(exc),
+                }
+            out_env = SignalingEnvelope(
+                msg_type="wake_status",
+                sender_id=resolved_host_id,
+                target_id=env.sender_id,
+                payload=status_payload,
+            )
+            await app.state.relay.relay_to(env.sender_id, out_env)
+            if app.state.cf_ws is not None:
+                await app.state.cf_ws.send(out_env.model_dump_json())
+
     app = create_relay_app(
         verify_token=verify_or_enroll,
         host_id=resolved_host_id,
@@ -199,6 +233,72 @@ def build_live_host_app(
     app.state.handle_host_message = handle_host_message
     app.state.remote_peers = set()
     app.state.cf_ws = None
+    app.state.power_profile = inspect_wol_capability(
+        host_id=resolved_host_id,
+        host_name=service.config.host_name,
+    )
+    app.state.wake_manager = WakeManager(
+        is_authorized_device=lambda dev_id: any(
+            d.device_id == dev_id and not d.revoked for d in pairing.list_devices()
+        ),
+        audit_fn=lambda msg: service.audit.log(msg),
+    )
+
+    class WakeBody(BaseModel):
+        mac_address: str = ""
+        broadcast_ip: str = "255.255.255.255"
+        wol_port: int = 9
+
+    def _authenticate_http(device_id: str | None, authorization: str | None) -> str:
+        if not device_id or not authorization or not authorization.startswith("Bearer "):
+            raise HTTPException(status_code=401, detail="Missing device credentials.")
+        token = authorization.removeprefix("Bearer ").strip()
+        if not pairing.verify_token(device_id, token):
+            raise HTTPException(status_code=403, detail="Invalid or revoked device token.")
+        return device_id
+
+    @app.get("/api/power-profile")
+    async def get_power_profile() -> dict[str, object]:
+        return app.state.power_profile.model_dump(mode="json")
+
+    @app.post("/devices/{target_device_id}/wake")
+    async def wake_device(
+        target_device_id: str,
+        body: WakeBody,
+        x_mh_device_id: str | None = Header(default=None),
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        caller_id = _authenticate_http(x_mh_device_id, authorization)
+        mac = body.mac_address or app.state.power_profile.mac_address
+        try:
+            req = app.state.wake_manager.dispatch_wake(
+                device_id=target_device_id,
+                host_id=resolved_host_id,
+                mac_address=mac,
+                requested_by_device_id=caller_id,
+                broadcast_ip=body.broadcast_ip,
+                wol_port=body.wol_port,
+                wol_capability=app.state.power_profile.wol_capability,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=429, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return req.model_dump(mode="json")
+
+    @app.get("/wake-requests/{request_id}")
+    async def get_wake_request(
+        request_id: str,
+        x_mh_device_id: str | None = Header(default=None),
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        _authenticate_http(x_mh_device_id, authorization)
+        req = app.state.wake_manager.get_request(request_id)
+        if req is None:
+            raise HTTPException(status_code=404, detail="Wake request not found.")
+        return req.model_dump(mode="json")
 
     def _find_apk_path() -> Path | None:
         candidates = [

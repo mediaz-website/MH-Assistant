@@ -1,9 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 import '../models/device.dart';
 import '../services/relay_client.dart';
+import '../services/wake_service.dart';
 import '../theme/mh_theme.dart';
 
-class ConnectScreen extends StatelessWidget {
+class ConnectScreen extends StatefulWidget {
   final List<PairedDevice> devices;
   final PairedDevice? activeDevice;
   final RelayConnectionState connectionState;
@@ -13,6 +14,7 @@ class ConnectScreen extends StatelessWidget {
   final VoidCallback onDisconnect;
   final VoidCallback onLockSession;
   final ValueChanged<PairedDevice> onRevokeDevice;
+  final Future<void> Function(PairedDevice)? onPowerOn;
 
   const ConnectScreen({
     super.key,
@@ -25,11 +27,66 @@ class ConnectScreen extends StatelessWidget {
     required this.onDisconnect,
     required this.onLockSession,
     required this.onRevokeDevice,
+    this.onPowerOn,
   });
 
   @override
+  State<ConnectScreen> createState() => _ConnectScreenState();
+}
+
+class _ConnectScreenState extends State<ConnectScreen> {
+  final Map<String, WakeProgress> _wakeStates = {};
+  final Set<String> _wakingHosts = {};
+
+  Future<void> _handlePowerOn(PairedDevice dev) async {
+    if (_wakingHosts.contains(dev.hostId)) return;
+    if (widget.onPowerOn != null) {
+      await widget.onPowerOn!(dev);
+      return;
+    }
+    setState(() {
+      _wakingHosts.add(dev.hostId);
+      _wakeStates[dev.hostId] = const WakeProgress(
+        status: 'sending_magic_packet',
+        message: 'Sending wake request...',
+      );
+    });
+    await for (final progress in WakeService.powerOnDevice(dev)) {
+      if (!mounted) return;
+      setState(() {
+        _wakeStates[dev.hostId] = progress;
+      });
+      if (progress.status == 'connected') {
+        widget.onConnect(dev);
+      }
+    }
+    if (mounted) {
+      setState(() => _wakingHosts.remove(dev.hostId));
+    }
+  }
+
+  String _formatWolLabel(PairedDevice dev) {
+    switch (dev.wolCapability) {
+      case 'supported':
+        return 'WoL: Supported';
+      case 'sleep_only':
+        return 'WoL: Sleep-only';
+      default:
+        return 'WoL: Not supported';
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final minHeight = largeTargets ? 56.0 : 46.0;
+    final minHeight = widget.largeTargets ? 56.0 : 46.0;
+    final devices = widget.devices;
+    final activeDevice = widget.activeDevice;
+    final connectionState = widget.connectionState;
+    final onOpenPairing = widget.onOpenPairing;
+    final onConnect = widget.onConnect;
+    final onDisconnect = widget.onDisconnect;
+    final onLockSession = widget.onLockSession;
+    final onRevokeDevice = widget.onRevokeDevice;
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
@@ -53,7 +110,7 @@ class ConnectScreen extends StatelessWidget {
                     Text(
                       activeDevice != null &&
                               connectionState == RelayConnectionState.connected
-                          ? 'Connected to ${activeDevice!.hostName}'
+                          ? 'Connected to ${activeDevice.hostName}'
                           : 'Mediazz Hub • Secure Remote Control',
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
                             color: MhTheme.mutedGrey,
@@ -177,6 +234,17 @@ class ConnectScreen extends StatelessWidget {
                                     .bodySmall
                                     ?.copyWith(color: MhTheme.mutedGrey),
                               ),
+                              const SizedBox(height: 2),
+                              Text(
+                                '${_formatWolLabel(dev)}${dev.macAddress.isNotEmpty ? " • ${dev.macAddress}" : ""}',
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .bodySmall
+                                    ?.copyWith(
+                                      color: MhTheme.mutedGrey,
+                                      fontSize: 11,
+                                    ),
+                              ),
                             ],
                           ),
                         ),
@@ -188,9 +256,46 @@ class ConnectScreen extends StatelessWidget {
                         ),
                       ],
                     ),
+                    if (_wakeStates[dev.hostId] != null) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: _wakeStates[dev.hostId]!.isError
+                              ? Colors.redAccent.withValues(alpha: 0.14)
+                              : Colors.white.withValues(alpha: 0.08),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          _wakeStates[dev.hostId]!.message,
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                color: _wakeStates[dev.hostId]!.isError
+                                    ? Colors.redAccent.shade100
+                                    : Colors.white,
+                              ),
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 14),
                     Row(
                       children: [
+                        if (!isConnected) ...[
+                          OutlinedButton.icon(
+                            onPressed: _wakingHosts.contains(dev.hostId)
+                                ? null
+                                : () => _handlePowerOn(dev),
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: Size(0, minHeight),
+                            ),
+                            icon: Icon(_wakingHosts.contains(dev.hostId)
+                                ? Icons.hourglass_top
+                                : Icons.power_settings_new_rounded),
+                            label: const Text('POWER ON'),
+                          ),
+                          const SizedBox(width: 10),
+                        ],
                         Expanded(
                           child: isConnected
                               ? OutlinedButton.icon(

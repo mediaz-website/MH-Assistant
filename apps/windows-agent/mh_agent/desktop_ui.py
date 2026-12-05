@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import io
+import os
 import sys
 from pathlib import Path
 from urllib.parse import urlencode
@@ -34,6 +35,49 @@ from .live_host import (
     get_lan_ip,
     stream_loop,
 )
+
+
+_RUN_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
+_RUN_REG_NAME = "MHComputerAssistant"
+
+
+def _startup_command() -> str:
+    if getattr(sys, "frozen", False):
+        return f'"{sys.executable}" --minimized'
+    launcher = Path(__file__).resolve().parents[1] / "launch_desktop.py"
+    return f'"{sys.executable}" "{launcher}" --minimized'
+
+
+def is_windows_autostart_enabled() -> bool:
+    if os.name != "nt":
+        return False
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_REG_PATH, 0, winreg.KEY_READ) as key:
+            val, _ = winreg.QueryValueEx(key, _RUN_REG_NAME)
+            return bool(str(val).strip())
+    except OSError:
+        return False
+
+
+def set_windows_autostart(enabled: bool) -> bool:
+    if os.name != "nt":
+        return False
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, _RUN_REG_PATH, 0, winreg.KEY_SET_VALUE
+        ) as key:
+            if enabled:
+                winreg.SetValueEx(key, _RUN_REG_NAME, 0, winreg.REG_SZ, _startup_command())
+            else:
+                with contextlib.suppress(FileNotFoundError):
+                    winreg.DeleteValue(key, _RUN_REG_NAME)
+        return is_windows_autostart_enabled()
+    except OSError:
+        return False
 
 
 def _resolve_logo_path() -> Path | None:
@@ -336,6 +380,13 @@ class MHDesktopWindow(QMainWindow):
         title_col.addWidget(sub_lbl)
         h_layout.addLayout(title_col, 1)
 
+        self.autostart_btn = QPushButton(
+            "Auto-Start: ON" if is_windows_autostart_enabled() else "Auto-Start: OFF"
+        )
+        self.autostart_btn.setObjectName("SecondaryBtn")
+        self.autostart_btn.clicked.connect(self._toggle_autostart)
+        h_layout.addWidget(self.autostart_btn)
+
         self.toggle_btn = QPushButton("Stop Bridge")
         self.toggle_btn.setObjectName("PrimaryBtn")
         self.toggle_btn.clicked.connect(self._toggle_bridge)
@@ -473,6 +524,11 @@ class MHDesktopWindow(QMainWindow):
             self._bridge_thread.wait(3000)
         self.toggle_btn.setText("Start Bridge")
 
+    def _toggle_autostart(self) -> None:
+        new_state = not is_windows_autostart_enabled()
+        actual = set_windows_autostart(new_state)
+        self.autostart_btn.setText("Auto-Start: ON" if actual else "Auto-Start: OFF")
+
     def _toggle_bridge(self) -> None:
         if self._bridge_thread is not None and self._bridge_thread.isRunning():
             self.stop_bridge()
@@ -584,8 +640,10 @@ class MHDesktopWindow(QMainWindow):
 
 def main() -> int:
     app = QApplication.instance() or QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
     win = MHDesktopWindow()
-    win.show()
+    if "--minimized" not in sys.argv:
+        win.show()
     return app.exec()
 
 

@@ -22,6 +22,9 @@ class PairedDevice {
   final String token;
   final DateTime pairedAt;
   final bool online;
+  final String macAddress;
+  final String wolCapability;
+  final DateTime? lastSeen;
 
   const PairedDevice({
     required this.hostId,
@@ -31,12 +34,18 @@ class PairedDevice {
     required this.token,
     required this.pairedAt,
     this.online = false,
+    this.macAddress = '',
+    this.wolCapability = 'sleep_only',
+    this.lastSeen,
   });
 
   PairedDevice copyWith({
     String? hostName,
     String? relayUrl,
     bool? online,
+    String? macAddress,
+    String? wolCapability,
+    DateTime? lastSeen,
   }) {
     return PairedDevice(
       hostId: hostId,
@@ -46,6 +55,9 @@ class PairedDevice {
       token: token,
       pairedAt: pairedAt,
       online: online ?? this.online,
+      macAddress: macAddress ?? this.macAddress,
+      wolCapability: wolCapability ?? this.wolCapability,
+      lastSeen: lastSeen ?? this.lastSeen,
     );
   }
 
@@ -56,6 +68,9 @@ class PairedDevice {
         'device_id': deviceId,
         'token': token,
         'paired_at': pairedAt.toIso8601String(),
+        'mac_address': macAddress,
+        'wol_capability': wolCapability,
+        if (lastSeen != null) 'last_seen': lastSeen!.toIso8601String(),
       };
 
   factory PairedDevice.fromJson(Map<String, dynamic> json) {
@@ -66,6 +81,11 @@ class PairedDevice {
       deviceId: json['device_id'] as String,
       token: json['token'] as String,
       pairedAt: DateTime.parse(json['paired_at'] as String),
+      macAddress: (json['mac_address'] as String?) ?? '',
+      wolCapability: (json['wol_capability'] as String?) ?? 'sleep_only',
+      lastSeen: json['last_seen'] != null
+          ? DateTime.tryParse(json['last_seen'] as String)
+          : null,
     );
   }
 }
