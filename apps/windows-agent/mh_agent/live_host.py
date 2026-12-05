@@ -3,10 +3,12 @@
 import argparse
 import asyncio
 import contextlib
+import json
 import socket
 import sys
 from pathlib import Path
 import uvicorn
+import websockets
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 
@@ -26,6 +28,9 @@ from .service import AgentService
 from .voice_router import VoiceIntentRouter
 
 
+DEFAULT_CLOUDFLARE_RELAY = "wss://mh-relay.mediazzhub.workers.dev"
+
+
 def get_lan_ip() -> str:
     """Return the primary LAN IPv4 address of this Windows machine."""
     try:
@@ -39,6 +44,7 @@ def get_lan_ip() -> str:
 def build_live_host_app(
     host_id: str | None = None,
     port: int = 8765,
+    public_relay_url: str | None = DEFAULT_CLOUDFLARE_RELAY,
     secret_backend: SecretBackend | None = None,
     session_manager: RemoteSessionManager | None = None,
 ) -> tuple[FastAPI, PairingManager, AgentService, str]:
@@ -51,7 +57,7 @@ def build_live_host_app(
     voice_router = VoiceIntentRouter()
 
     lan_ip = get_lan_ip()
-    relay_url = f"ws://{lan_ip}:{port}"
+    relay_url = public_relay_url or f"ws://{lan_ip}:{port}"
     pairing = PairingManager(
         host_id=resolved_host_id,
         host_name=cfg.host_name,
@@ -123,6 +129,8 @@ def build_live_host_app(
     app.state.session = session
     app.state.service = service
     app.state.pairing = pairing
+    app.state.handle_host_message = handle_host_message
+    app.state.remote_peers = set()
 
     def _find_apk_path() -> Path | None:
         candidates = [
@@ -178,26 +186,94 @@ async def stream_loop(app: FastAPI) -> None:
         await asyncio.sleep(1.0 / fps)
 
 
+async def cloudflare_outbound_loop(app: FastAPI, relay_url: str) -> None:
+    """Maintain an outbound WebSocket to Cloudflare relay for internet/mobile-data control."""
+    pairing: PairingManager = app.state.pairing
+    session: RemoteSessionManager = app.state.session
+    handle_host_message = app.state.handle_host_message
+    remote_peers: set[str] = app.state.remote_peers
+    ws_uri = f"{relay_url.rstrip('/')}/ws/{pairing.host_id}"
+
+    while True:
+        try:
+            async with websockets.connect(ws_uri, ping_interval=20, ping_timeout=20) as ws:
+                await ws.send(
+                    json.dumps(
+                        {
+                            "msg_type": "auth",
+                            "sender_id": pairing.host_id,
+                            "target_id": "relay",
+                            "payload": {"token": f"host-{pairing.host_id}"},
+                        }
+                    )
+                )
+                auth_ack = json.loads(await ws.recv())
+                if auth_ack.get("msg_type") != "auth_ok":
+                    await asyncio.sleep(3)
+                    continue
+
+                async def _recv_loop() -> None:
+                    async for raw in ws:
+                        env = SignalingEnvelope.model_validate_json(raw)
+                        if env.msg_type in {"input", "stream_control", "stream_quality", "voice_command", "cancel_task"}:
+                            remote_peers.add(env.sender_id)
+                            await handle_host_message(env)
+                        elif env.msg_type == "disconnect":
+                            remote_peers.discard(env.sender_id)
+                            session.end_session()
+
+                async def _send_frames_loop() -> None:
+                    while True:
+                        fps = max(1, session.capture.profile.fps)
+                        if remote_peers:
+                            for peer_id in list(remote_peers):
+                                try:
+                                    env = await asyncio.to_thread(session.build_frame_envelope, peer_id)
+                                    if env is not None:
+                                        await ws.send(env.model_dump_json())
+                                except Exception:  # noqa: BLE001
+                                    pass
+                        await asyncio.sleep(1.0 / fps)
+
+                recv_task = asyncio.create_task(_recv_loop())
+                send_task = asyncio.create_task(_send_frames_loop())
+                done, pending = await asyncio.wait(
+                    {recv_task, send_task}, return_when=asyncio.FIRST_COMPLETED
+                )
+                for t in pending:
+                    t.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await t
+                for t in done:
+                    with contextlib.suppress(Exception):
+                        t.result()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            await asyncio.sleep(2.0)
+
+
 async def run_server(host: str, port: int, host_id: str | None) -> None:
     app, pairing, service, qr_json = build_live_host_app(host_id=host_id, port=port)
-    lan_ip = get_lan_ip()
     print("\n" + "=" * 60)
     print("MH COMPUTER ASSISTANT — LIVE HOST BRIDGE RUNNING")
     print(f"Host ID      : {pairing.host_id}")
-    print(f"Relay URL    : ws://{lan_ip}:{port}")
+    print(f"Relay URL    : {pairing.relay_url}")
     print(f"Pairing Code : {pairing._active_code.pairing_code if pairing._active_code else 'N/A'}")
     print(f"QR JSON      : {qr_json}")
     print("=" * 60 + "\n")
 
     streamer = asyncio.create_task(stream_loop(app))
-    config = uvicorn.Config(app, host=host, port=port, log_level="info")
+    cf_task = asyncio.create_task(cloudflare_outbound_loop(app, pairing.relay_url))
+    config = uvicorn.Config(app, host=host, port=port, log_level="warning")
     server = uvicorn.Server(config)
     try:
         await server.serve()
     finally:
-        streamer.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await streamer
+        for task in (streamer, cf_task):
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
         service.stop()
 
 

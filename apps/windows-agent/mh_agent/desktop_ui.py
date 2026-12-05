@@ -25,7 +25,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .live_host import build_live_host_app, get_lan_ip, stream_loop
+from .live_host import (
+    build_live_host_app,
+    cloudflare_outbound_loop,
+    stream_loop,
+)
 
 
 def _resolve_logo_path() -> Path | None:
@@ -92,21 +96,22 @@ class LiveBridgeThread(QThread):
         app, pairing, service, qr_json = build_live_host_app(port=self.port)
         self.service = service
         self.pairing = pairing
-        lan_ip = get_lan_ip()
-        relay_url = f"ws://{lan_ip}:{self.port}"
+        relay_url = pairing.relay_url
         code = pairing._active_code.pairing_code if pairing._active_code else ""
         qr_png = pairing.render_qr_png(pairing._active_code) if pairing._active_code else b""
         self.bridge_ready.emit(pairing.host_id, relay_url, code, qr_json, qr_png)
 
         streamer = asyncio.create_task(stream_loop(app))
+        cf_task = asyncio.create_task(cloudflare_outbound_loop(app, relay_url))
         config = uvicorn.Config(app, host="0.0.0.0", port=self.port, log_level="warning")
         self._server = uvicorn.Server(config)
         try:
             await self._server.serve()
         finally:
-            streamer.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await streamer
+            for task in (streamer, cf_task):
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
             service.stop()
 
     def stop_bridge(self) -> None:
@@ -400,7 +405,7 @@ class MHDesktopWindow(QMainWindow):
         self.host_id_lbl.setText(f"Host ID: {host_id}")
         self.relay_url_lbl.setText(f"Relay URL: {relay_url}")
         self.code_lbl.setText(f"Pairing Code: {code}")
-        self.status_lbl.setText("Bridge: Running (0.0.0.0:8765)")
+        self.status_lbl.setText("Bridge: Connected to Cloudflare Relay (wss://)")
         if qr_png:
             pix = QPixmap()
             pix.loadFromData(QByteArray(qr_png), "PNG")
