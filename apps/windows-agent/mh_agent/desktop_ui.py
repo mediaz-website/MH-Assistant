@@ -107,7 +107,7 @@ class LiveBridgeThread(QThread):
 
         streamer = asyncio.create_task(stream_loop(app))
         cf_task = asyncio.create_task(cloudflare_outbound_loop(app, relay_url))
-        config = uvicorn.Config(app, host="0.0.0.0", port=self.port, log_level="warning")
+        config = uvicorn.Config(app, host="0.0.0.0", port=self.port, log_config=None)
         self._server = uvicorn.Server(config)
         try:
             await self._server.serve()
