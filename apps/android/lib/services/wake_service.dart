@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import '../models/device.dart';
@@ -93,13 +95,74 @@ class WakeService {
     yield* _triggerWol(device);
   }
 
-  static Stream<WakeProgress> _triggerWol(PairedDevice device) async* {
+  static Uint8List? _buildMagicPacket(String mac) {
+    final clean = mac.replaceAll(RegExp(r'[^0-9A-Fa-f]'), '');
+    if (clean.length != 12) return null;
+    final macBytes = List<int>.generate(
+      6,
+      (i) => int.parse(clean.substring(i * 2, i * 2 + 2), radix: 16),
+    );
+    final packet = Uint8List(102);
+    for (var i = 0; i < 6; i++) {
+      packet[i] = 0xFF;
+    }
+    for (var i = 0; i < 16; i++) {
+      packet.setRange(6 + i * 6, 12 + i * 6, macBytes);
+    }
+    return packet;
+  }
 
-    if (device.wolCapability == 'not_supported' && device.macAddress.isEmpty) {
+  static Future<int> _sendLocalWolPacket(Uint8List packet) async {
+    var sentCount = 0;
+    final targets = <InternetAddress>{InternetAddress('255.255.255.255')};
+    try {
+      final ifaces = await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+      );
+      for (final iface in ifaces) {
+        for (final addr in iface.addresses) {
+          final parts = addr.address.split('.');
+          if (parts.length == 4 && !addr.isLoopback) {
+            targets.add(
+              InternetAddress('${parts[0]}.${parts[1]}.${parts[2]}.255'),
+            );
+          }
+        }
+      }
+    } catch (_) {}
+
+    final socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+    try {
+      socket.broadcastEnabled = true;
+      for (final target in targets) {
+        for (final port in const [9, 7]) {
+          final n = socket.send(packet, target, port);
+          if (n > 0) sentCount++;
+        }
+      }
+    } finally {
+      socket.close();
+    }
+    return sentCount;
+  }
+
+  static Stream<WakeProgress> _triggerWol(PairedDevice device) async* {
+    if (device.macAddress.trim().isEmpty) {
       yield const WakeProgress(
         status: 'not_supported',
         message:
-            'WoL not supported. Tap Power Setup on card to configure SwitchBot Fingerbot or Webhook.',
+            'MAC address missing. Tap ⚡ Power ON Setup on card to set PC MAC address (or configure Fingerbot).',
+        isError: true,
+        isDone: true,
+      );
+      return;
+    }
+
+    final packet = _buildMagicPacket(device.macAddress);
+    if (packet == null) {
+      yield WakeProgress(
+        status: 'failed',
+        message: 'Invalid MAC address format: ${device.macAddress}',
         isError: true,
         isDone: true,
       );
@@ -108,8 +171,29 @@ class WakeService {
 
     yield const WakeProgress(
       status: 'sending_magic_packet',
-      message: 'Sending wake request...',
+      message: 'Sending Wake-on-LAN Magic Packet over Wi-Fi...',
     );
+
+    try {
+      final count = await _sendLocalWolPacket(packet);
+      if (count > 0) {
+        yield WakeProgress(
+          status: 'waiting_for_host',
+          message:
+              'Magic Packet sent to ${device.macAddress} ($count broadcasts). Wait 10-20s for PC to boot, then tap Connect.',
+          isDone: true,
+        );
+        return;
+      }
+    } catch (e) {
+      yield WakeProgress(
+        status: 'failed',
+        message: 'Local Wi-Fi WoL failed: $e',
+        isError: true,
+        isDone: true,
+      );
+      return;
+    }
 
     final base = _httpBaseFromRelay(device.relayUrl);
     http.Response resp;
