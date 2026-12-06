@@ -544,7 +544,7 @@ class MHDesktopWindow(QMainWindow):
 
         web_btn = QPushButton("Open in Browser")
         web_btn.setObjectName("SecondaryBtn")
-        web_btn.clicked.connect(lambda: __import__("webbrowser").open("http://127.0.0.1:8765/"))
+        web_btn.clicked.connect(lambda: __import__("webbrowser").open("https://relay.mediazhub.com/"))
         h_layout.addWidget(web_btn)
 
         self.autostart_btn = QPushButton(
