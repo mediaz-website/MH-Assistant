@@ -188,6 +188,30 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
     );
   }
 
+  Rect _computeImageRect(Size containerSize) {
+    final fw = (widget.latestFrame?.width ?? 1280).toDouble();
+    final fh = (widget.latestFrame?.height ?? 720).toDouble();
+    if (containerSize.width <= 0 ||
+        containerSize.height <= 0 ||
+        fw <= 0 ||
+        fh <= 0) {
+      return Rect.fromLTWH(0, 0, containerSize.width, containerSize.height);
+    }
+    final containerRatio = containerSize.width / containerSize.height;
+    final imageRatio = fw / fh;
+    if (containerRatio > imageRatio) {
+      final h = containerSize.height;
+      final w = h * imageRatio;
+      final ox = (containerSize.width - w) / 2.0;
+      return Rect.fromLTWH(ox, 0, w, h);
+    } else {
+      final w = containerSize.width;
+      final h = w / imageRatio;
+      final oy = (containerSize.height - h) / 2.0;
+      return Rect.fromLTWH(0, oy, w, h);
+    }
+  }
+
   void _sendNormalizedPointer(
     String eventType,
     Offset localPos,
@@ -195,9 +219,10 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
     String button = 'left',
   }) {
     if (!_touchEnabled) return;
-    if (boxSize.width <= 0 || boxSize.height <= 0) return;
-    final nx = (localPos.dx / boxSize.width).clamp(0.0, 1.0);
-    final ny = (localPos.dy / boxSize.height).clamp(0.0, 1.0);
+    final rect = _computeImageRect(boxSize);
+    if (rect.width <= 0 || rect.height <= 0) return;
+    final nx = ((localPos.dx - rect.left) / rect.width).clamp(0.0, 1.0);
+    final ny = ((localPos.dy - rect.top) / rect.height).clamp(0.0, 1.0);
     setState(() => _cursorPos = Offset(nx, ny));
     widget.onSendInput(
       RemoteInputEvent(
@@ -450,36 +475,46 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                                     ),
                                     if (widget.showOnScreenCursor &&
                                         (_touchEnabled || _touchpadEnabled))
-                                      Positioned(
-                                        left: (_cursorPos.dx * size.width - 10)
-                                            .clamp(0.0, size.width - 20),
-                                        top: (_cursorPos.dy * size.height - 10)
-                                            .clamp(0.0, size.height - 20),
-                                        child: IgnorePointer(
-                                          child: Container(
-                                            width: 20,
-                                            height: 20,
-                                            decoration: BoxDecoration(
-                                              shape: BoxShape.circle,
-                                              color: MhTheme.electricBlue
-                                                  .withValues(alpha: 0.35),
-                                              border: Border.all(
-                                                color: Colors.white,
-                                                width: 2,
-                                              ),
-                                            ),
-                                            child: Center(
+                                      Builder(
+                                        builder: (_) {
+                                          final rect = _computeImageRect(size);
+                                          return Positioned(
+                                            left: (rect.left +
+                                                    _cursorPos.dx * rect.width -
+                                                    10)
+                                                .clamp(0.0, size.width - 20),
+                                            top: (rect.top +
+                                                    _cursorPos.dy * rect.height -
+                                                    10)
+                                                .clamp(0.0, size.height - 20),
+                                            child: IgnorePointer(
                                               child: Container(
-                                                width: 4,
-                                                height: 4,
-                                                decoration: const BoxDecoration(
+                                                width: 20,
+                                                height: 20,
+                                                decoration: BoxDecoration(
                                                   shape: BoxShape.circle,
-                                                  color: Colors.white,
+                                                  color: MhTheme.electricBlue
+                                                      .withValues(alpha: 0.35),
+                                                  border: Border.all(
+                                                    color: Colors.white,
+                                                    width: 2,
+                                                  ),
+                                                ),
+                                                child: Center(
+                                                  child: Container(
+                                                    width: 4,
+                                                    height: 4,
+                                                    decoration:
+                                                        const BoxDecoration(
+                                                      shape: BoxShape.circle,
+                                                      color: Colors.white,
+                                                    ),
+                                                  ),
                                                 ),
                                               ),
                                             ),
-                                          ),
-                                        ),
+                                          );
+                                        },
                                       ),
                                   ],
                                 )

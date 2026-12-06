@@ -1,9 +1,11 @@
 """Windows input injection (mouse, keyboard, scroll, zoom, session lock) (Phase 3)."""
 
 import ctypes
+from ctypes import wintypes
 from typing import Protocol
 
 from mh_protocol import InputEvent, InputEventType
+from .screen_capture import _active_input_desktop
 
 
 VK_MAP: dict[str, int] = {
@@ -37,6 +39,24 @@ class InputBackend(Protocol):
     def lock_session(self) -> None: ...
 
 
+class _KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", wintypes.WORD),
+        ("wScan", wintypes.WORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class _INPUT_UNION(ctypes.Union):
+    _fields_ = [("ki", _KEYBDINPUT)]
+
+
+class _INPUT(ctypes.Structure):
+    _fields_ = [("type", wintypes.DWORD), ("union", _INPUT_UNION)]
+
+
 class WindowsInputBackend:
     """Native Windows user32 input injection backend."""
 
@@ -50,7 +70,8 @@ class WindowsInputBackend:
         )
 
     def move_mouse(self, abs_x: int, abs_y: int) -> None:
-        self._user32.SetCursorPos(abs_x, abs_y)
+        with _active_input_desktop():
+            self._user32.SetCursorPos(abs_x, abs_y)
 
     def mouse_button(self, button: str, down: bool) -> None:
         flags = {
@@ -63,31 +84,50 @@ class WindowsInputBackend:
         }
         flag = flags.get((button.lower(), down))
         if flag is not None:
-            self._user32.mouse_event(flag, 0, 0, 0, 0)
+            with _active_input_desktop():
+                self._user32.mouse_event(flag, 0, 0, 0, 0)
 
     def mouse_scroll(self, delta_y: int) -> None:
-        self._user32.mouse_event(0x0800, 0, 0, delta_y, 0)
+        with _active_input_desktop():
+            self._user32.mouse_event(0x0800, 0, 0, delta_y, 0)
 
     def key_event(self, vk_code: int, down: bool) -> None:
         flag = 0 if down else 0x0002
-        self._user32.keybd_event(vk_code, 0, flag, 0)
+        with _active_input_desktop():
+            self._user32.keybd_event(vk_code, 0, flag, 0)
+
+    def _send_unicode_char(self, ch: str) -> None:
+        code = ord(ch)
+        down = _INPUT(
+            type=1,
+            union=_INPUT_UNION(
+                ki=_KEYBDINPUT(wVk=0, wScan=code, dwFlags=0x0004, time=0, dwExtraInfo=0)
+            ),
+        )
+        up = _INPUT(
+            type=1,
+            union=_INPUT_UNION(
+                ki=_KEYBDINPUT(wVk=0, wScan=code, dwFlags=0x0004 | 0x0002, time=0, dwExtraInfo=0)
+            ),
+        )
+        arr = (_INPUT * 2)(down, up)
+        self._user32.SendInput(2, ctypes.byref(arr), ctypes.sizeof(_INPUT))
 
     def type_text(self, text: str) -> None:
-        for ch in text:
-            vk = self._user32.VkKeyScanW(ord(ch))
-            if vk == -1:
-                continue
-            code = vk & 0xFF
-            shift = bool(vk & 0x0100)
-            if shift:
-                self.key_event(VK_MAP["shift"], True)
-            self.key_event(code, True)
-            self.key_event(code, False)
-            if shift:
-                self.key_event(VK_MAP["shift"], False)
+        with _active_input_desktop():
+            for ch in text:
+                if ch == "\n":
+                    self._user32.keybd_event(VK_MAP["enter"], 0, 0, 0)
+                    self._user32.keybd_event(VK_MAP["enter"], 0, 0x0002, 0)
+                elif ch == "\t":
+                    self._user32.keybd_event(VK_MAP["tab"], 0, 0, 0)
+                    self._user32.keybd_event(VK_MAP["tab"], 0, 0x0002, 0)
+                else:
+                    self._send_unicode_char(ch)
 
     def lock_session(self) -> None:
-        self._user32.LockWorkStation()
+        with _active_input_desktop():
+            self._user32.LockWorkStation()
 
 
 class InputController:

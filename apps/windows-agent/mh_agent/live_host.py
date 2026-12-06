@@ -110,7 +110,7 @@ def build_live_host_app(
                 service.audit.log("input_blocked_by_admin", by=env.sender_id)
                 return
             event = InputEvent.model_validate(env.payload)
-            session.process_control_event(event)
+            await asyncio.to_thread(session.process_control_event, event)
         elif env.msg_type == "stream_control":
             session.capture.set_backgrounded(bool(env.payload.get("paused", False)))
         elif env.msg_type == "stream_quality":
