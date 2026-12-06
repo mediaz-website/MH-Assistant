@@ -66,9 +66,14 @@ class _InstallWorker(QThread):
             self.progress.emit(40, "Installing MH Assistant Desktop...")
             payload_exe = _resource_path("payload", "MH-Assistant.exe")
             if not payload_exe.exists():
-                payload_exe = Path(__file__).resolve().parents[2] / "build" / "dist" / "MH-Assistant.exe"
+                payload_exe = Path(__file__).resolve().parents[2] / "dist" / "MH-Assistant.exe"
             if not payload_exe.exists():
                 raise FileNotFoundError(f"Installer payload not found: {payload_exe}")
+            subprocess.run(
+                ["taskkill", "/F", "/IM", "MH-Assistant.exe"],
+                capture_output=True,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
             shutil.copy2(payload_exe, target_exe)
 
             self.progress.emit(65, "Creating Desktop & Start Menu shortcuts...")
