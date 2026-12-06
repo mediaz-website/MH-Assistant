@@ -579,13 +579,13 @@ class MHDesktopWindow(QMainWindow):
         mid_row = QHBoxLayout()
         mid_row.setSpacing(16)
 
-        # Left: Connection & Pairing Card
+        # Left: Connection & Pairing Card (Two-Way: Share Your Code OR Enter Remote Code)
         pair_card = MhCard()
         p_layout = QVBoxLayout(pair_card)
         p_layout.setContentsMargins(18, 16, 18, 16)
-        p_layout.setSpacing(10)
+        p_layout.setSpacing(8)
 
-        sec1 = QLabel("PAIR DEVICE")
+        sec1 = QLabel("1. YOUR PAIRING CODE (SHARE THIS SCREEN)")
         sec1.setObjectName("SectionHeader")
         p_layout.addWidget(sec1)
 
@@ -595,10 +595,54 @@ class MHDesktopWindow(QMainWindow):
         self.code_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         p_layout.addWidget(self.code_lbl)
 
+        share_hint = QLabel(
+            "Share this code with another PC or Mobile so they can view & remote-control your screen and send commands."
+        )
+        share_hint.setObjectName("MutedLabel")
+        share_hint.setWordWrap(True)
+        p_layout.addWidget(share_hint)
+
         self.show_pair_qr_btn = QPushButton("Show Pair QR")
-        self.show_pair_qr_btn.setObjectName("PrimaryBtn")
+        self.show_pair_qr_btn.setObjectName("SecondaryBtn")
         self.show_pair_qr_btn.clicked.connect(self._open_pair_qr_dialog)
         p_layout.addWidget(self.show_pair_qr_btn)
+
+        sec_remote = QLabel("2. REMOTE ANOTHER PC OR MOBILE (ENTER CODE)")
+        sec_remote.setObjectName("SectionHeader")
+        p_layout.addWidget(sec_remote)
+
+        remote_hint = QLabel(
+            "Enter another PC or Mobile's 6-digit code to view & remote-control their screen:"
+        )
+        remote_hint.setObjectName("MutedLabel")
+        remote_hint.setWordWrap(True)
+        p_layout.addWidget(remote_hint)
+
+        dash_connect_row = QHBoxLayout()
+        dash_connect_row.setSpacing(8)
+        self.dash_code_input = QLineEdit()
+        self.dash_code_input.setMaxLength(10)
+        self.dash_code_input.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.dash_code_input.setPlaceholderText("e.g. 482910")
+        self.dash_code_input.setStyleSheet(
+            "background:#0E0E10; color:#FFF; border:1px solid rgba(255,255,255,0.22); border-radius:8px; padding:8px; font-size:16px; font-weight:700; letter-spacing:3px;"
+        )
+        self.dash_code_input.returnPressed.connect(
+            lambda: self._start_remote_connect(self.dash_code_input.text())
+        )
+        self.dash_connect_btn = QPushButton("Connect & Remote")
+        self.dash_connect_btn.setObjectName("PrimaryBtn")
+        self.dash_connect_btn.clicked.connect(
+            lambda: self._start_remote_connect(self.dash_code_input.text())
+        )
+        dash_connect_row.addWidget(self.dash_code_input, 1)
+        dash_connect_row.addWidget(self.dash_connect_btn)
+        p_layout.addLayout(dash_connect_row)
+
+        self.dash_pair_status_lbl = QLabel("")
+        self.dash_pair_status_lbl.setObjectName("MutedLabel")
+        self.dash_pair_status_lbl.setWordWrap(True)
+        p_layout.addWidget(self.dash_pair_status_lbl)
 
         upd_hdr = QLabel(f"SOFTWARE UPDATE (CURRENT: v{DESKTOP_VERSION})")
         upd_hdr.setObjectName("SectionHeader")
@@ -1024,13 +1068,30 @@ class MHDesktopWindow(QMainWindow):
         self._remote_dialogs.clear()
         self._refresh_saved_peers_list()
 
+    def _set_remote_connect_state(self, enabled: bool, status_text: str, clear_inputs: bool = False) -> None:
+        for btn_name in ("connect_pc_btn", "dash_connect_btn"):
+            btn = getattr(self, btn_name, None)
+            if btn is not None:
+                btn.setEnabled(enabled)
+        for lbl_name in ("pc_pair_status_lbl", "dash_pair_status_lbl"):
+            lbl = getattr(self, lbl_name, None)
+            if lbl is not None:
+                lbl.setText(status_text)
+        if clear_inputs:
+            for inp_name in ("pc_code_input", "dash_code_input"):
+                inp = getattr(self, inp_name, None)
+                if inp is not None:
+                    inp.clear()
+
     def _open_remote_pc(self) -> None:
-        code = self.pc_code_input.text().strip().upper()
+        self._start_remote_connect(self.pc_code_input.text())
+
+    def _start_remote_connect(self, raw_code: str) -> None:
+        code = raw_code.strip().upper()
         if not code:
-            self.pc_pair_status_lbl.setText("Enter the 6-digit Pairing Code.")
+            self._set_remote_connect_state(True, "Enter the 6-digit Pairing Code.")
             return
-        self.connect_pc_btn.setEnabled(False)
-        self.pc_pair_status_lbl.setText(f"Connecting with code {code}...")
+        self._set_remote_connect_state(False, f"Connecting with code {code}...")
         relay = DEFAULT_CLOUDFLARE_RELAY
         if self._bridge_thread and self._bridge_thread.pairing:
             relay = self._bridge_thread.pairing.relay_url or DEFAULT_CLOUDFLARE_RELAY
@@ -1040,17 +1101,16 @@ class MHDesktopWindow(QMainWindow):
         self._lookup_worker.start()
 
     def _on_code_resolved(self, host_id: str, host_name: str, relay: str, token: str) -> None:
-        self.connect_pc_btn.setEnabled(True)
-        self.pc_code_input.clear()
-        self.pc_pair_status_lbl.setText(f"Connected to {host_name} ({host_id})")
+        self._set_remote_connect_state(
+            True, f"Connected to {host_name} ({host_id})", clear_inputs=True
+        )
         ptype = "Mobile" if host_id.startswith("mobile-") else "Computer (PC)"
         self._save_peer_entry(host_id, relay, token, label=host_name, peer_type=ptype)
         self._launch_remote_dialog(host_id, relay, token)
 
     def _on_code_failed(self, err: str) -> None:
-        self.connect_pc_btn.setEnabled(True)
-        self.pc_pair_status_lbl.setText(
-            f"Could not connect: {err}. Ensure target PC/Mobile is online."
+        self._set_remote_connect_state(
+            True, f"Could not connect: {err}. Ensure target PC/Mobile is online."
         )
 
     def _build_apps_tab(self) -> QWidget:
