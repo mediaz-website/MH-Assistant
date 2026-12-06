@@ -147,6 +147,9 @@ class LiveBridgeThread(QThread):
         try:
             asyncio.run(self._serve())
         except Exception as exc:  # noqa: BLE001
+            import traceback
+            traceback.print_exc()
+            print(f"[bridge] error: {exc}", flush=True)
             self.bridge_error.emit(str(exc))
         finally:
             self.bridge_stopped.emit()
@@ -1015,15 +1018,24 @@ def _acquire_single_instance_mutex() -> object | None:
 
 
 def main() -> int:
+    print("[boot] main start", flush=True)
     mutex = _acquire_single_instance_mutex()
     if mutex is None:
+        print("[boot] mutex exists, signaling", flush=True)
         _signal_existing_instance()
         return 0
+    print("[boot] creating QApplication", flush=True)
     app = QApplication.instance() or QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
+    print("[boot] creating MHDesktopWindow", flush=True)
     win = MHDesktopWindow()
+    print("[boot] window created", flush=True)
     if "--minimized" not in sys.argv:
-        _show_desktop_splash(win)
+        win.showNormal()
+        win.raise_()
+        win.activateWindow()
+        print("[boot] window shown", flush=True)
+    print("[boot] entering app.exec()", flush=True)
     return app.exec()
 
 
