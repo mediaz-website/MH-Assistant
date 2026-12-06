@@ -480,37 +480,15 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                                           final rect = _computeImageRect(size);
                                           return Positioned(
                                             left: (rect.left +
-                                                    _cursorPos.dx * rect.width -
-                                                    10)
-                                                .clamp(0.0, size.width - 20),
+                                                    _cursorPos.dx * rect.width)
+                                                .clamp(0.0, size.width - 18),
                                             top: (rect.top +
-                                                    _cursorPos.dy * rect.height -
-                                                    10)
-                                                .clamp(0.0, size.height - 20),
+                                                    _cursorPos.dy * rect.height)
+                                                .clamp(0.0, size.height - 22),
                                             child: IgnorePointer(
-                                              child: Container(
-                                                width: 20,
-                                                height: 20,
-                                                decoration: BoxDecoration(
-                                                  shape: BoxShape.circle,
-                                                  color: MhTheme.electricBlue
-                                                      .withValues(alpha: 0.35),
-                                                  border: Border.all(
-                                                    color: Colors.white,
-                                                    width: 2,
-                                                  ),
-                                                ),
-                                                child: Center(
-                                                  child: Container(
-                                                    width: 4,
-                                                    height: 4,
-                                                    decoration:
-                                                        const BoxDecoration(
-                                                      shape: BoxShape.circle,
-                                                      color: Colors.white,
-                                                    ),
-                                                  ),
-                                                ),
+                                              child: CustomPaint(
+                                                size: const Size(18, 22),
+                                                painter: _ArrowCursorPainter(),
                                               ),
                                             ),
                                           );
@@ -791,4 +769,34 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
       ],
     );
   }
+}
+
+class _ArrowCursorPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final path = Path()
+      ..moveTo(0, 0)
+      ..lineTo(0, 17)
+      ..lineTo(4.5, 13.2)
+      ..lineTo(7.8, 20.5)
+      ..lineTo(10.5, 19.2)
+      ..lineTo(7.2, 12.0)
+      ..lineTo(13.0, 12.0)
+      ..close();
+
+    final fill = Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.fill;
+    final stroke = Paint()
+      ..color = Colors.black
+      ..strokeWidth = 1.6
+      ..strokeJoin = StrokeJoin.round
+      ..style = PaintingStyle.stroke;
+
+    canvas.drawPath(path, fill);
+    canvas.drawPath(path, stroke);
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
