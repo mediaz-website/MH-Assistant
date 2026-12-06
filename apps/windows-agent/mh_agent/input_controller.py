@@ -2,6 +2,7 @@
 
 import ctypes
 import time
+from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes
 from typing import Protocol
 
@@ -113,9 +114,14 @@ class _INPUT(ctypes.Structure):
 class WindowsInputBackend:
     """Native Windows user32 input injection backend."""
 
+    _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mh-input")
+
     def __init__(self) -> None:
         _enable_dpi_awareness()
         self._user32 = ctypes.windll.user32
+
+    def _run_on_input_thread(self, fn):
+        return self._executor.submit(fn).result(timeout=5.0)
 
     def screen_size(self) -> tuple[int, int]:
         return (
@@ -154,25 +160,27 @@ class WindowsInputBackend:
         }
         flag = flags.get((button.lower(), down))
         if flag is not None:
-            inp = _INPUT(
-                type=0,
-                union=_INPUT_UNION(
-                    mi=_MOUSEINPUT(
-                        dx=0, dy=0, mouseData=0, dwFlags=flag, time=0, dwExtraInfo=0
-                    )
-                ),
-            )
-            sent = self._user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))
-            if sent == 0:
-                err = ctypes.get_last_error() or ctypes.windll.kernel32.GetLastError()
-                print(
-                    f"[input] direct SendInput mouse_button({button}, {down}) failed err={err}, trying active desktop + mouse_event",
-                    flush=True,
+            def _do() -> None:
+                inp = _INPUT(
+                    type=0,
+                    union=_INPUT_UNION(
+                        mi=_MOUSEINPUT(
+                            dx=0, dy=0, mouseData=0, dwFlags=flag, time=0, dwExtraInfo=0
+                        )
+                    ),
                 )
-                with _active_input_desktop():
-                    sent2 = self._user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))
-                    if sent2 == 0:
-                        self._user32.mouse_event(flag, 0, 0, 0, 0)
+                sent = self._user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))
+                if sent == 0:
+                    err = ctypes.get_last_error() or ctypes.windll.kernel32.GetLastError()
+                    print(
+                        f"[input] direct SendInput mouse_button({button}, {down}) failed err={err}, trying active desktop + mouse_event",
+                        flush=True,
+                    )
+                    with _active_input_desktop():
+                        sent2 = self._user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))
+                        if sent2 == 0:
+                            self._user32.mouse_event(flag, 0, 0, 0, 0)
+            self._run_on_input_thread(_do)
 
     def mouse_scroll(self, delta_y: int) -> None:
         inp = _INPUT(

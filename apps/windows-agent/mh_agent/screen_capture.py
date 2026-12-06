@@ -27,12 +27,16 @@ def _active_input_desktop():
         yield
         return
     user32 = ctypes.windll.user32
-    hdesk = user32.OpenInputDesktop(0, False, 0x0001 | 0x0040 | 0x0100)
+    kernel32 = ctypes.windll.kernel32
+    prev_desk = user32.GetThreadDesktop(kernel32.GetCurrentThreadId())
+    hdesk = user32.OpenInputDesktop(0, False, 0x01FF)
     if hdesk:
         try:
             user32.SetThreadDesktop(hdesk)
             yield
         finally:
+            if prev_desk:
+                user32.SetThreadDesktop(prev_desk)
             user32.CloseDesktop(hdesk)
     else:
         yield
