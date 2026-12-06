@@ -1207,7 +1207,6 @@ class MHDesktopWindow(QMainWindow):
         self.check_update_btn.setEnabled(True)
         self.update_now_btn.setEnabled(True)
         self.update_status_lbl.setText(f"Update failed: {err}")
-            self._refresh_status()
 
     def _refresh_status(self) -> None:
         if not self._bridge_thread or not self._bridge_thread.service:
