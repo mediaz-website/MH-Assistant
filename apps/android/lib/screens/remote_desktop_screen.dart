@@ -594,12 +594,12 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                   left: 16,
                   bottom: 16,
                   child: Container(
-                    width: 220,
-                    height: 145,
+                    width: 230,
+                    height: 160,
                     decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.72),
+                      color: Colors.black.withValues(alpha: 0.78),
                       borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: Colors.white38),
+                      border: Border.all(color: Colors.white54),
                     ),
                     child: Column(
                       children: [
@@ -629,25 +629,45 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                           ),
                         ),
                         const Divider(height: 1, color: Colors.white24),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: TextButton(
-                                onPressed: () =>
-                                    _clickTouchpad(button: 'left'),
-                                child: const Text('Left',
-                                    style: TextStyle(fontSize: 12)),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: OutlinedButton(
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: Colors.white,
+                                    side: const BorderSide(color: Colors.white38),
+                                    minimumSize: const Size(0, 36),
+                                    padding: EdgeInsets.zero,
+                                  ),
+                                  onPressed: () =>
+                                      _clickTouchpad(button: 'left'),
+                                  child: const Text('Left',
+                                      style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w700)),
+                                ),
                               ),
-                            ),
-                            Expanded(
-                              child: TextButton(
-                                onPressed: () =>
-                                    _clickTouchpad(button: 'right'),
-                                child: const Text('Right',
-                                    style: TextStyle(fontSize: 12)),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: OutlinedButton(
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: Colors.white,
+                                    side: const BorderSide(color: Colors.white38),
+                                    minimumSize: const Size(0, 36),
+                                    padding: EdgeInsets.zero,
+                                  ),
+                                  onPressed: () =>
+                                      _clickTouchpad(button: 'right'),
+                                  child: const Text('Right',
+                                      style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w700)),
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       ],
                     ),

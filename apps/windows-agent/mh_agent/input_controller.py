@@ -108,11 +108,32 @@ class WindowsInputBackend:
         flag = flags.get((button.lower(), down))
         if flag is not None:
             with _active_input_desktop():
-                self._user32.mouse_event(flag, 0, 0, 0, 0)
+                inp = _INPUT(
+                    type=0,
+                    union=_INPUT_UNION(
+                        mi=_MOUSEINPUT(
+                            dx=0, dy=0, mouseData=0, dwFlags=flag, time=0, dwExtraInfo=0
+                        )
+                    ),
+                )
+                self._user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))
 
     def mouse_scroll(self, delta_y: int) -> None:
         with _active_input_desktop():
-            self._user32.mouse_event(0x0800, 0, 0, delta_y, 0)
+            inp = _INPUT(
+                type=0,
+                union=_INPUT_UNION(
+                    mi=_MOUSEINPUT(
+                        dx=0,
+                        dy=0,
+                        mouseData=delta_y & 0xFFFFFFFF,
+                        dwFlags=0x0800,
+                        time=0,
+                        dwExtraInfo=0,
+                    )
+                ),
+            )
+            self._user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))
 
     def key_event(self, vk_code: int, down: bool) -> None:
         flag = 0 if down else 0x0002
