@@ -566,55 +566,20 @@ class MHDesktopWindow(QMainWindow):
         p_layout.setContentsMargins(18, 16, 18, 16)
         p_layout.setSpacing(10)
 
-        sec1 = QLabel("PAIR ANDROID PHONE")
+        sec1 = QLabel("PAIR DEVICE")
         sec1.setObjectName("SectionHeader")
         p_layout.addWidget(sec1)
 
-        self.host_id_lbl = QLabel("Host ID: Starting...")
-        self.host_id_lbl.setObjectName("ValueLabel")
-        self.relay_url_lbl = QLabel("Relay URL: —")
-        self.relay_url_lbl.setObjectName("ValueLabel")
         self.code_lbl = QLabel("Pairing Code: —")
         self.code_lbl.setObjectName("ValueLabel")
-        self.code_lbl.setFont(QFont("Consolas", 16, QFont.Weight.Bold))
+        self.code_lbl.setFont(QFont("Consolas", 22, QFont.Weight.Bold))
+        self.code_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        p_layout.addWidget(self.code_lbl)
 
-        for lbl in (self.host_id_lbl, self.relay_url_lbl, self.code_lbl):
-            lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            p_layout.addWidget(lbl)
-
-        self.download_url_lbl = QLabel(f"APK URL: {self._download_url}")
-        self.download_url_lbl.setObjectName("MutedLabel")
-        self.download_url_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        p_layout.addWidget(self.download_url_lbl)
-
-        qr_btn_row = QHBoxLayout()
         self.show_pair_qr_btn = QPushButton("Show Pair QR")
         self.show_pair_qr_btn.setObjectName("PrimaryBtn")
         self.show_pair_qr_btn.clicked.connect(self._open_pair_qr_dialog)
-        qr_btn_row.addWidget(self.show_pair_qr_btn)
-
-        self.show_apk_qr_btn = QPushButton("Show App Download QR")
-        self.show_apk_qr_btn.setObjectName("SecondaryBtn")
-        self.show_apk_qr_btn.clicked.connect(self._open_apk_qr_dialog)
-        qr_btn_row.addWidget(self.show_apk_qr_btn)
-        p_layout.addLayout(qr_btn_row)
-
-        btn_row = QHBoxLayout()
-        self.copy_link_btn = QPushButton("Copy Pair Link")
-        self.copy_link_btn.setObjectName("SecondaryBtn")
-        self.copy_link_btn.clicked.connect(self._copy_pair_link)
-        btn_row.addWidget(self.copy_link_btn)
-
-        self.copy_qr_btn = QPushButton("Copy QR JSON")
-        self.copy_qr_btn.setObjectName("SecondaryBtn")
-        self.copy_qr_btn.clicked.connect(self._copy_qr)
-        btn_row.addWidget(self.copy_qr_btn)
-
-        self.disconnect_btn = QPushButton("Disconnect Remote")
-        self.disconnect_btn.setObjectName("SecondaryBtn")
-        self.disconnect_btn.clicked.connect(self._disconnect_remote)
-        btn_row.addWidget(self.disconnect_btn)
-        p_layout.addLayout(btn_row)
+        p_layout.addWidget(self.show_pair_qr_btn)
 
         upd_hdr = QLabel(f"SOFTWARE UPDATE (CURRENT: v{DESKTOP_VERSION})")
         upd_hdr.setObjectName("SectionHeader")
@@ -1172,8 +1137,6 @@ class MHDesktopWindow(QMainWindow):
             }
         )
         self._pair_link = f"mhpair://pair?{query}"
-        self.host_id_lbl.setText(f"Host ID: {host_id}")
-        self.relay_url_lbl.setText(f"Relay URL: {relay_url}")
         self.code_lbl.setText(f"Pairing Code: {code}")
         self.status_lbl.setText("Bridge: Connected to Cloudflare Relay (wss://)")
 
