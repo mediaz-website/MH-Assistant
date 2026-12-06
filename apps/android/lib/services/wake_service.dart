@@ -64,15 +64,36 @@ class WakeService {
     return null;
   }
 
+  static Stream<WakeProgress> powerOnFingerbot(PairedDevice device) async* {
+    if (device.webhookUrl.trim().isNotEmpty &&
+        device.switchbotToken.trim().isEmpty) {
+      yield* _triggerWebhook(device, device.webhookUrl, label: 'Fingerbot');
+      return;
+    }
+    yield* _triggerSwitchBot(device);
+  }
+
+  static Stream<WakeProgress> powerOnAcWol(PairedDevice device) async* {
+    if (device.acWebhookUrl.trim().isNotEmpty) {
+      yield* _triggerWebhook(device, device.acWebhookUrl, label: 'AC Smart Plug');
+      return;
+    }
+    yield* _triggerWol(device);
+  }
+
   static Stream<WakeProgress> powerOnDevice(PairedDevice device) async* {
     if (device.triggerType == 'switchbot') {
       yield* _triggerSwitchBot(device);
       return;
     }
     if (device.triggerType == 'webhook') {
-      yield* _triggerWebhook(device);
+      yield* _triggerWebhook(device, device.webhookUrl, label: 'Fingerbot');
       return;
     }
+    yield* _triggerWol(device);
+  }
+
+  static Stream<WakeProgress> _triggerWol(PairedDevice device) async* {
 
     if (device.wolCapability == 'not_supported' && device.macAddress.isEmpty) {
       yield const WakeProgress(
@@ -288,24 +309,28 @@ class WakeService {
     );
   }
 
-  static Stream<WakeProgress> _triggerWebhook(PairedDevice device) async* {
-    final rawUrl = device.webhookUrl.trim();
+  static Stream<WakeProgress> _triggerWebhook(
+    PairedDevice device,
+    String targetUrl, {
+    String label = 'Fingerbot',
+  }) async* {
+    final rawUrl = targetUrl.trim();
     final uri = Uri.tryParse(rawUrl);
     if (rawUrl.isEmpty ||
         uri == null ||
         !(uri.scheme == 'http' || uri.scheme == 'https')) {
-      yield const WakeProgress(
+      yield WakeProgress(
         status: 'failed',
-        message: 'Invalid Webhook URL. Tap Power Setup on card.',
+        message: 'Invalid $label Webhook URL. Tap Power Setup (bolt icon).',
         isError: true,
         isDone: true,
       );
       return;
     }
 
-    yield const WakeProgress(
+    yield WakeProgress(
       status: 'sending_magic_packet',
-      message: 'Triggering Fingerbot webhook...',
+      message: 'Triggering $label webhook...',
     );
 
     try {
@@ -343,9 +368,9 @@ class WakeService {
       return;
     }
 
-    yield const WakeProgress(
+    yield WakeProgress(
       status: 'host_booting',
-      message: 'Fingerbot webhook triggered! Laptop booting — tap Connect in ~20s.',
+      message: '$label triggered! Laptop booting — tap Connect in ~20s.',
       isDone: true,
     );
   }

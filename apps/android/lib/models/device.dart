@@ -31,6 +31,7 @@ class PairedDevice {
   final String switchbotDeviceId;
   final String webhookUrl;
   final String webhookBearerToken;
+  final String acWebhookUrl;
 
   const PairedDevice({
     required this.hostId,
@@ -49,6 +50,7 @@ class PairedDevice {
     this.switchbotDeviceId = '',
     this.webhookUrl = '',
     this.webhookBearerToken = '',
+    this.acWebhookUrl = '',
   });
 
   PairedDevice copyWith({
@@ -64,6 +66,7 @@ class PairedDevice {
     String? switchbotDeviceId,
     String? webhookUrl,
     String? webhookBearerToken,
+    String? acWebhookUrl,
   }) {
     return PairedDevice(
       hostId: hostId,
@@ -82,6 +85,7 @@ class PairedDevice {
       switchbotDeviceId: switchbotDeviceId ?? this.switchbotDeviceId,
       webhookUrl: webhookUrl ?? this.webhookUrl,
       webhookBearerToken: webhookBearerToken ?? this.webhookBearerToken,
+      acWebhookUrl: acWebhookUrl ?? this.acWebhookUrl,
     );
   }
 
@@ -101,6 +105,7 @@ class PairedDevice {
         'switchbot_device_id': switchbotDeviceId,
         'webhook_url': webhookUrl,
         'webhook_bearer_token': webhookBearerToken,
+        'ac_webhook_url': acWebhookUrl,
       };
 
   factory PairedDevice.fromJson(Map<String, dynamic> json) {
@@ -122,6 +127,7 @@ class PairedDevice {
       switchbotDeviceId: (json['switchbot_device_id'] as String?) ?? '',
       webhookUrl: (json['webhook_url'] as String?) ?? '',
       webhookBearerToken: (json['webhook_bearer_token'] as String?) ?? '',
+      acWebhookUrl: (json['ac_webhook_url'] as String?) ?? '',
     );
   }
 }

@@ -58,7 +58,8 @@ void main() {
 
     expect(find.text('PAIRED COMPUTERS (1)'), findsOneWidget);
     expect(find.text('Windows PC'), findsOneWidget);
-    expect(find.text('POWER ON'), findsOneWidget);
+    expect(find.text('Fingerbot ON'), findsOneWidget);
+    expect(find.text('AC / WoL ON'), findsOneWidget);
     expect(find.byTooltip('Power ON Setup'), findsOneWidget);
     expect(find.textContaining('WoL:'), findsOneWidget);
 

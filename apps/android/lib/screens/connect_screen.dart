@@ -40,7 +40,10 @@ class _ConnectScreenState extends State<ConnectScreen> {
   final Map<String, WakeProgress> _wakeStates = {};
   final Set<String> _wakingHosts = {};
 
-  Future<void> _handlePowerOn(PairedDevice dev) async {
+  Future<void> _handlePowerOn(
+    PairedDevice dev, {
+    required bool useFingerbot,
+  }) async {
     if (_wakingHosts.contains(dev.hostId)) return;
     if (widget.onPowerOn != null) {
       await widget.onPowerOn!(dev);
@@ -48,12 +51,17 @@ class _ConnectScreenState extends State<ConnectScreen> {
     }
     setState(() {
       _wakingHosts.add(dev.hostId);
-      _wakeStates[dev.hostId] = const WakeProgress(
+      _wakeStates[dev.hostId] = WakeProgress(
         status: 'sending_magic_packet',
-        message: 'Sending wake request...',
+        message: useFingerbot
+            ? 'Triggering Fingerbot...'
+            : 'Sending AC / WoL power-on...',
       );
     });
-    await for (final progress in WakeService.powerOnDevice(dev)) {
+    final stream = useFingerbot
+        ? WakeService.powerOnFingerbot(dev)
+        : WakeService.powerOnAcWol(dev);
+    await for (final progress in stream) {
       if (!mounted) return;
       setState(() {
         _wakeStates[dev.hostId] = progress;
@@ -85,7 +93,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
   }
 
   Future<void> _openPowerSetupDialog(PairedDevice dev) async {
-    var mode = dev.triggerType;
+    final acUrlCtrl = TextEditingController(text: dev.acWebhookUrl);
     final tokenCtrl = TextEditingController(text: dev.switchbotToken);
     final secretCtrl = TextEditingController(text: dev.switchbotSecret);
     final devIdCtrl = TextEditingController(text: dev.switchbotDeviceId);
@@ -94,110 +102,96 @@ class _ConnectScreenState extends State<ConnectScreen> {
 
     final updated = await showDialog<PairedDevice>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlgState) => AlertDialog(
-          title: Text('Power ON Setup • ${dev.hostName}'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                DropdownButtonFormField<String>(
-                  initialValue: mode,
-                  decoration: const InputDecoration(
-                    labelText: 'Remote Power Trigger Mode',
-                  ),
-                  items: const [
-                    DropdownMenuItem(
-                      value: 'switchbot',
-                      child: Text('SwitchBot Fingerbot (4G/5G Anywhere)'),
-                    ),
-                    DropdownMenuItem(
-                      value: 'webhook',
-                      child: Text('Tuya / Home Assistant Webhook'),
-                    ),
-                    DropdownMenuItem(
-                      value: 'wol',
-                      child: Text('Wake-on-LAN (LAN / Gateway)'),
-                    ),
-                  ],
-                  onChanged: (v) {
-                    if (v != null) setDlgState(() => mode = v);
-                  },
+      builder: (ctx) => AlertDialog(
+        title: Text('Power ON Setup • ${dev.hostName}'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                '1. AC Power / Smart Plug / WoL',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 6),
+              TextField(
+                controller: acUrlCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'AC Smart Plug Webhook URL (Optional)',
+                  hintText: 'https://... (leave empty for WoL)',
                 ),
-                const SizedBox(height: 12),
-                if (mode == 'switchbot') ...[
-                  TextField(
-                    controller: tokenCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'SwitchBot Open Token',
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: secretCtrl,
-                    obscureText: true,
-                    decoration: const InputDecoration(
-                      labelText: 'SwitchBot Secret Key',
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: devIdCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Bot Device ID',
-                    ),
-                  ),
-                ] else if (mode == 'webhook') ...[
-                  TextField(
-                    controller: urlCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Webhook POST URL',
-                      hintText: 'https://...',
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: bearerCtrl,
-                    obscureText: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Bearer Token (Optional)',
-                    ),
-                  ),
-                ] else ...[
-                  const Text(
-                    'Uses Wake-on-LAN Magic Packet (requires Ethernet + AC power + BIOS WoL).',
-                    style: TextStyle(fontSize: 12),
-                  ),
-                ],
-              ],
-            ),
+              ),
+              const SizedBox(height: 14),
+              const Text(
+                '2. Fingerbot (SwitchBot / Webhook)',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 6),
+              TextField(
+                controller: tokenCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'SwitchBot Open Token',
+                ),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: secretCtrl,
+                obscureText: true,
+                decoration: const InputDecoration(
+                  labelText: 'SwitchBot Secret Key',
+                ),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: devIdCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'SwitchBot Device ID',
+                ),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: urlCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Or Fingerbot Webhook POST URL',
+                  hintText: 'https://...',
+                ),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: bearerCtrl,
+                obscureText: true,
+                decoration: const InputDecoration(
+                  labelText: 'Webhook Bearer Token (Optional)',
+                ),
+              ),
+            ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () {
-                Navigator.of(ctx).pop(
-                  dev.copyWith(
-                    triggerType: mode,
-                    switchbotToken: tokenCtrl.text.trim(),
-                    switchbotSecret: secretCtrl.text.trim(),
-                    switchbotDeviceId: devIdCtrl.text.trim(),
-                    webhookUrl: urlCtrl.text.trim(),
-                    webhookBearerToken: bearerCtrl.text.trim(),
-                  ),
-                );
-              },
-              child: const Text('Save'),
-            ),
-          ],
         ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () {
+              Navigator.of(ctx).pop(
+                dev.copyWith(
+                  acWebhookUrl: acUrlCtrl.text.trim(),
+                  switchbotToken: tokenCtrl.text.trim(),
+                  switchbotSecret: secretCtrl.text.trim(),
+                  switchbotDeviceId: devIdCtrl.text.trim(),
+                  webhookUrl: urlCtrl.text.trim(),
+                  webhookBearerToken: bearerCtrl.text.trim(),
+                ),
+              );
+            },
+            child: const Text('Save'),
+          ),
+        ],
       ),
     );
 
+    acUrlCtrl.dispose();
     tokenCtrl.dispose();
     secretCtrl.dispose();
     devIdCtrl.dispose();
@@ -208,8 +202,8 @@ class _ConnectScreenState extends State<ConnectScreen> {
       widget.onUpdateDevice?.call(updated);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Power ON mode saved: ${updated.triggerType}'),
+          const SnackBar(
+            content: Text('Power ON setup saved!'),
           ),
         );
       }
@@ -425,23 +419,45 @@ class _ConnectScreenState extends State<ConnectScreen> {
                       ),
                     ],
                     const SizedBox(height: 14),
+                    if (!isConnected) ...[
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: _wakingHosts.contains(dev.hostId)
+                                  ? null
+                                  : () => _handlePowerOn(dev, useFingerbot: true),
+                              style: OutlinedButton.styleFrom(
+                                minimumSize: Size(0, minHeight),
+                              ),
+                              icon: Icon(_wakingHosts.contains(dev.hostId)
+                                  ? Icons.hourglass_top
+                                  : Icons.touch_app_outlined),
+                              label: const Text('Fingerbot ON'),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: _wakingHosts.contains(dev.hostId)
+                                  ? null
+                                  : () =>
+                                      _handlePowerOn(dev, useFingerbot: false),
+                              style: OutlinedButton.styleFrom(
+                                minimumSize: Size(0, minHeight),
+                              ),
+                              icon: Icon(_wakingHosts.contains(dev.hostId)
+                                  ? Icons.hourglass_top
+                                  : Icons.power_settings_new_rounded),
+                              label: const Text('AC / WoL ON'),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                    ],
                     Row(
                       children: [
-                        if (!isConnected) ...[
-                          OutlinedButton.icon(
-                            onPressed: _wakingHosts.contains(dev.hostId)
-                                ? null
-                                : () => _handlePowerOn(dev),
-                            style: OutlinedButton.styleFrom(
-                              minimumSize: Size(0, minHeight),
-                            ),
-                            icon: Icon(_wakingHosts.contains(dev.hostId)
-                                ? Icons.hourglass_top
-                                : Icons.power_settings_new_rounded),
-                            label: const Text('POWER ON'),
-                          ),
-                          const SizedBox(width: 10),
-                        ],
                         Expanded(
                           child: isConnected
                               ? OutlinedButton.icon(
