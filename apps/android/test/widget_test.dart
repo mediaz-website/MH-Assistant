@@ -89,7 +89,7 @@ void main() {
     await tester.tap(find.text('Touchpad: OFF'));
     await tester.pumpAndSettle();
     expect(find.text('Touchpad: ON'), findsOneWidget);
-    expect(find.textContaining('TOUCHPAD'), findsOneWidget);
+    expect(find.textContaining('CURSOR PAD'), findsOneWidget);
     await tester.tap(find.text('Touch: ON'));
     await tester.pumpAndSettle();
     expect(find.text('Touch: OFF'), findsOneWidget);

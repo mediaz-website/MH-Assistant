@@ -41,8 +41,8 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
   bool _landscape = false;
   Offset _cursorPos = const Offset(0.5, 0.5);
   double _padMoveDist = 0.0;
+  bool _padDragHold = false;
   Offset? _lastDoubleTapPos;
-  bool _isZoomed = false;
   bool _privacyBlackScreen = false;
   bool _holdingMic = false;
   bool _sttReady = false;
@@ -337,13 +337,25 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                         : Icons.visibility_outlined),
                   ),
                   IconButton(
-                    tooltip: 'Lock Host PC',
-                    onPressed: isConnected
-                        ? () => widget.onSendInput(
-                              const RemoteInputEvent(eventType: 'lock_session'),
-                            )
-                        : null,
-                    icon: const Icon(Icons.lock_outline),
+                    tooltip: 'Zoom In',
+                    onPressed: () {
+                      final next = (_transformCtrl.value.getMaxScaleOnAxis() + 0.5)
+                          .clamp(1.0, 5.0);
+                      _transformCtrl.value =
+                          Matrix4.diagonal3Values(next, next, 1.0);
+                    },
+                    icon: const Icon(Icons.zoom_in_rounded),
+                  ),
+                  IconButton(
+                    tooltip: 'Zoom Out',
+                    onPressed: () {
+                      final next = (_transformCtrl.value.getMaxScaleOnAxis() - 0.5)
+                          .clamp(1.0, 5.0);
+                      _transformCtrl.value = next <= 1.05
+                          ? Matrix4.identity()
+                          : Matrix4.diagonal3Values(next, next, 1.0);
+                    },
+                    icon: const Icon(Icons.zoom_out_rounded),
                   ),
                   const SizedBox(width: 4),
                   IconButton.filledTonal(
@@ -430,13 +442,12 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                         Size(constraints.maxWidth, constraints.maxHeight);
                     return InteractiveViewer(
                       transformationController: _transformCtrl,
-                      panEnabled: _isZoomed || !_touchEnabled,
+                      panEnabled: true,
                       scaleEnabled: true,
                       minScale: 1.0,
                       maxScale: 5.0,
                       onInteractionEnd: (details) {
                         final scale = _transformCtrl.value.getMaxScaleOnAxis();
-                        setState(() => _isZoomed = scale > 1.05);
                         widget.onSendInput(
                           RemoteInputEvent(
                               eventType: 'zoom', zoomScale: scale),
@@ -469,20 +480,6 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                             size,
                             button: 'right',
                           ),
-                          onPanStart: (!_isZoomed && _touchEnabled)
-                              ? (d) => _sendNormalizedPointer(
-                                  'mouse_down', d.localPosition, size)
-                              : null,
-                          onPanUpdate: (!_isZoomed && _touchEnabled)
-                              ? (d) => _sendNormalizedPointer(
-                                  'pointer_move', d.localPosition, size)
-                              : null,
-                          onPanEnd: (!_isZoomed && _touchEnabled)
-                              ? (_) => widget.onSendInput(
-                                    const RemoteInputEvent(
-                                        eventType: 'mouse_up', button: 'left'),
-                                  )
-                              : null,
                           child: widget.latestFrame != null
                               ? Stack(
                                   fit: StackFit.expand,
@@ -607,18 +604,68 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                 ),
               if (_touchpadEnabled)
                 Positioned(
-                  left: 16,
-                  bottom: 16,
+                  left: 14,
+                  bottom: 14,
                   child: Container(
-                    width: 230,
-                    height: 160,
+                    width: 264,
+                    height: 184,
                     decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.78),
+                      color: Colors.black.withValues(alpha: 0.80),
                       borderRadius: BorderRadius.circular(16),
                       border: Border.all(color: Colors.white54),
                     ),
                     child: Column(
                       children: [
+                        Row(
+                          children: [
+                            TextButton(
+                              onPressed: () {
+                                setState(() => _padDragHold = !_padDragHold);
+                                widget.onSendInput(
+                                  RemoteInputEvent(
+                                    eventType: _padDragHold
+                                        ? 'mouse_down'
+                                        : 'mouse_up',
+                                    x: _cursorPos.dx,
+                                    y: _cursorPos.dy,
+                                    button: 'left',
+                                  ),
+                                );
+                              },
+                              child: Text(
+                                _padDragHold ? 'Drag: ON' : 'Drag: OFF',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: _padDragHold
+                                      ? MhTheme.electricBlue
+                                      : Colors.white70,
+                                ),
+                              ),
+                            ),
+                            const Spacer(),
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              tooltip: 'Scroll Up',
+                              onPressed: () => widget.onSendInput(
+                                const RemoteInputEvent(
+                                    eventType: 'scroll', deltaY: 120),
+                              ),
+                              icon: const Icon(Icons.keyboard_arrow_up,
+                                  size: 18, color: Colors.white),
+                            ),
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              tooltip: 'Scroll Down',
+                              onPressed: () => widget.onSendInput(
+                                const RemoteInputEvent(
+                                    eventType: 'scroll', deltaY: -120),
+                              ),
+                              icon: const Icon(Icons.keyboard_arrow_down,
+                                  size: 18, color: Colors.white),
+                            ),
+                          ],
+                        ),
+                        const Divider(height: 1, color: Colors.white24),
                         Expanded(
                           child: Listener(
                             behavior: HitTestBehavior.opaque,
@@ -634,7 +681,7 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                             },
                             child: const Center(
                               child: Text(
-                                'TOUCHPAD\nDrag: Move • Tap: Click',
+                                'CURSOR PAD\nDrag: Move • Tap: Click',
                                 textAlign: TextAlign.center,
                                 style: TextStyle(
                                   color: Colors.white70,
@@ -654,7 +701,7 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                                   style: OutlinedButton.styleFrom(
                                     foregroundColor: Colors.white,
                                     side: const BorderSide(color: Colors.white38),
-                                    minimumSize: const Size(0, 36),
+                                    minimumSize: const Size(0, 34),
                                     padding: EdgeInsets.zero,
                                   ),
                                   onPressed: () =>
@@ -665,13 +712,32 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                                           fontWeight: FontWeight.w700)),
                                 ),
                               ),
-                              const SizedBox(width: 8),
+                              const SizedBox(width: 6),
                               Expanded(
                                 child: OutlinedButton(
                                   style: OutlinedButton.styleFrom(
                                     foregroundColor: Colors.white,
                                     side: const BorderSide(color: Colors.white38),
-                                    minimumSize: const Size(0, 36),
+                                    minimumSize: const Size(0, 34),
+                                    padding: EdgeInsets.zero,
+                                  ),
+                                  onPressed: () {
+                                    _clickTouchpad(button: 'left');
+                                    _clickTouchpad(button: 'left');
+                                  },
+                                  child: const Text('2x',
+                                      style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w700)),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: OutlinedButton(
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: Colors.white,
+                                    side: const BorderSide(color: Colors.white38),
+                                    minimumSize: const Size(0, 34),
                                     padding: EdgeInsets.zero,
                                   ),
                                   onPressed: () =>
