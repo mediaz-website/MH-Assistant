@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 /// Downloads the latest APK with streaming % progress, validates it, and launches installer.
 class AppUpdateService {
@@ -65,7 +66,22 @@ class AppUpdateService {
       }
 
       onProgress?.call(1.0);
-      final result = await OpenFilex.open(apkFile.path);
+      final installPerm = await Permission.requestInstallPackages.status;
+      if (!installPerm.isGranted) {
+        final req = await Permission.requestInstallPackages.request();
+        if (!req.isGranted) {
+          throw Exception(
+            'Please allow "Install unknown apps" permission for MH Assistant in Android Settings.',
+          );
+        }
+      }
+      final result = await OpenFilex.open(
+        apkFile.path,
+        type: 'application/vnd.android.package-archive',
+      );
+      if (result.type != ResultType.done) {
+        throw Exception('Could not open APK installer: ${result.message}');
+      }
       return result.message;
     } finally {
       client.close();
