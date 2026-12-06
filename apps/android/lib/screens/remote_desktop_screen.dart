@@ -42,6 +42,8 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
   String _liveTranscript = '';
   QualityPreset _quality = QualityPreset.auto;
   final _textController = TextEditingController();
+  final FocusNode _typingFocusNode = FocusNode();
+  String _prevTypedText = '';
   final TransformationController _transformCtrl = TransformationController();
   final SpeechToText _stt = SpeechToText();
 
@@ -71,6 +73,7 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
       SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
     }
     _transformCtrl.dispose();
+    _typingFocusNode.dispose();
     _textController.dispose();
     super.dispose();
   }
@@ -206,6 +209,40 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
   void _sendSpecialKey(String keyName) {
     widget.onSendInput(RemoteInputEvent(eventType: 'key_down', key: keyName));
     widget.onSendInput(RemoteInputEvent(eventType: 'key_up', key: keyName));
+  }
+
+  void _openLiveKeyboard() {
+    if (!_showKeyboard) {
+      setState(() => _showKeyboard = true);
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _typingFocusNode.requestFocus();
+        SystemChannels.textInput.invokeMethod('TextInput.show');
+      }
+    });
+  }
+
+  void _handleLiveTextChanged(String next) {
+    final prev = _prevTypedText;
+    // Find common prefix length
+    var prefix = 0;
+    while (prefix < prev.length &&
+        prefix < next.length &&
+        prev.codeUnitAt(prefix) == next.codeUnitAt(prefix)) {
+      prefix++;
+    }
+    final deletedCount = prev.length - prefix;
+    for (var i = 0; i < deletedCount; i++) {
+      _sendSpecialKey('backspace');
+    }
+    if (next.length > prefix) {
+      final added = next.substring(prefix);
+      widget.onSendInput(
+        RemoteInputEvent(eventType: 'type_text', text: added),
+      );
+    }
+    _prevTypedText = next;
   }
 
   @override
@@ -386,8 +423,13 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                                   Matrix4.diagonal3Values(2.5, 2.5, 1.0);
                             }
                           },
-                          onTapUp: (d) => _sendNormalizedPointer(
-                              'mouse_click', d.localPosition, size),
+                          onTapUp: (d) {
+                            _sendNormalizedPointer(
+                                'mouse_click', d.localPosition, size);
+                            if (_showKeyboard) {
+                              _openLiveKeyboard();
+                            }
+                          },
                           onLongPressStart: (d) => _sendNormalizedPointer(
                             'mouse_click',
                             d.localPosition,
@@ -641,32 +683,29 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                     Expanded(
                       child: TextField(
                         controller: _textController,
+                        focusNode: _typingFocusNode,
+                        autofocus: true,
                         decoration: const InputDecoration(
-                          hintText: 'Type text to send to Windows...',
+                          hintText: 'Live typing to Windows (real-time)...',
                           isDense: true,
                         ),
-                        onSubmitted: (value) {
-                          if (value.isEmpty) return;
-                          widget.onSendInput(
-                            RemoteInputEvent(
-                                eventType: 'type_text', text: value),
-                          );
+                        onChanged: _handleLiveTextChanged,
+                        onSubmitted: (_) {
+                          _sendSpecialKey('enter');
+                          _prevTypedText = '';
                           _textController.clear();
+                          _typingFocusNode.requestFocus();
                         },
                       ),
                     ),
                     const SizedBox(width: 8),
-                    FilledButton(
+                    IconButton(
+                      tooltip: 'Clear local buffer',
                       onPressed: () {
-                        final value = _textController.text;
-                        if (value.isEmpty) return;
-                        widget.onSendInput(
-                          RemoteInputEvent(
-                              eventType: 'type_text', text: value),
-                        );
+                        _prevTypedText = '';
                         _textController.clear();
                       },
-                      child: const Text('Send'),
+                      icon: const Icon(Icons.backspace_outlined, size: 18),
                     ),
                   ],
                 ),
