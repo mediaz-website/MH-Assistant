@@ -273,7 +273,7 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
     if (next.length > prefix) {
       final added = next.substring(prefix);
       widget.onSendInput(
-        RemoteInputEvent(eventType: 'type_text', text: added),
+        RemoteInputEvent(eventType: 'key_text', text: added),
       );
     }
     _prevTypedText = next;
@@ -650,7 +650,7 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                               tooltip: 'Scroll Up',
                               onPressed: () => widget.onSendInput(
                                 const RemoteInputEvent(
-                                    eventType: 'scroll', deltaY: 120),
+                                    eventType: 'mouse_scroll', deltaY: 120),
                               ),
                               icon: const Icon(Icons.keyboard_arrow_up,
                                   size: 18, color: Colors.white),
@@ -660,7 +660,7 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                               tooltip: 'Scroll Down',
                               onPressed: () => widget.onSendInput(
                                 const RemoteInputEvent(
-                                    eventType: 'scroll', deltaY: -120),
+                                    eventType: 'mouse_scroll', deltaY: -120),
                               ),
                               icon: const Icon(Icons.keyboard_arrow_down,
                                   size: 18, color: Colors.white),

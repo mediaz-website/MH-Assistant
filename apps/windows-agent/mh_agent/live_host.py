@@ -499,7 +499,10 @@ async def cloudflare_outbound_loop(app: FastAPI, relay_url: str) -> None:
                                 )
                                 await ws.send(lan_env.model_dump_json())
                             if env.msg_type != "heartbeat":
-                                await handle_host_message(env)
+                                try:
+                                    await handle_host_message(env)
+                                except Exception as exc:  # noqa: BLE001
+                                    service.audit.log("cf_msg_error", msg_type=env.msg_type, error=str(exc))
                         elif env.msg_type == "disconnect":
                             remote_peers.discard(env.sender_id)
                             session.end_session()
