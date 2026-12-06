@@ -137,6 +137,7 @@ DESKTOP_VERSION = "2.0.1"
 
 class _DesktopUpdateWorker(QThread):
     status_ready = Signal(str, bool)  # message, update_available
+    progress_changed = Signal(int)  # 0..100
     install_ready = Signal(str)  # cmd_script_path
     error_occurred = Signal(str)
 
@@ -170,11 +171,20 @@ class _DesktopUpdateWorker(QThread):
                 tmp_exe = tmp_dir / "MH-Assistant-update.exe"
                 req = urllib.request.Request(f"{self.base_url}/api/desktop-update.exe")
                 with urllib.request.urlopen(req, timeout=120) as resp, open(tmp_exe, "wb") as out:
+                    total = int(resp.headers.get("Content-Length") or 0)
+                    received = 0
+                    last_pct = -1
                     while True:
                         chunk = resp.read(65536)
                         if not chunk:
                             break
                         out.write(chunk)
+                        received += len(chunk)
+                        if total > 0:
+                            pct = min(99, int(received * 100 / total))
+                            if pct != last_pct:
+                                last_pct = pct
+                                self.progress_changed.emit(pct)
                 if not tmp_exe.exists() or tmp_exe.stat().st_size < 1_000_000:
                     raise RuntimeError("Downloaded file is too small to be a valid EXE.")
                 with open(tmp_exe, "rb") as f:
@@ -198,6 +208,7 @@ class _DesktopUpdateWorker(QThread):
                     f'del /f /q "{tmp_exe}" >nul 2>&1\r\n',
                     encoding="utf-8",
                 )
+                self.progress_changed.emit(100)
                 self.install_ready.emit(str(cmd_path))
         except Exception as exc:  # noqa: BLE001
             self.error_occurred.emit(str(exc))
@@ -603,6 +614,24 @@ class MHDesktopWindow(QMainWindow):
         upd_row.addWidget(self.check_update_btn)
         upd_row.addWidget(self.update_now_btn)
         p_layout.addLayout(upd_row)
+
+        self.update_progress_bar = QProgressBar()
+        self.update_progress_bar.setRange(0, 100)
+        self.update_progress_bar.setValue(0)
+        self.update_progress_bar.setFormat("%p%")
+        self.update_progress_bar.setStyleSheet(
+            "QProgressBar { background:#0E0E10; border:1px solid rgba(255,255,255,0.12); border-radius:6px; height:16px; text-align:center; color:#FFF; font-size:11px; }"
+            "QProgressBar::chunk { background:#3B82F6; border-radius:5px; }"
+        )
+        self.update_progress_bar.hide()
+        p_layout.addWidget(self.update_progress_bar)
+
+        self.restart_update_btn = QPushButton("Restart to Update")
+        self.restart_update_btn.setObjectName("PrimaryBtn")
+        self.restart_update_btn.clicked.connect(self._apply_pending_update)
+        self.restart_update_btn.hide()
+        p_layout.addWidget(self.restart_update_btn)
+        self._pending_update_cmd = ""
 
         self.update_status_lbl = QLabel("Update Status: Ready")
         self.update_status_lbl.setObjectName("MutedLabel")
@@ -1221,21 +1250,39 @@ class MHDesktopWindow(QMainWindow):
     def _install_desktop_update(self) -> None:
         url = self._save_update_url()
         if not url:
-            self.update_status_lbl.setText("Enter an Update Server URL first.")
+            self.update_status_lbl.setText("Update URL unavailable.")
             return
-        self.update_status_lbl.setText("Downloading update...")
+        self._pending_update_cmd = ""
+        self.restart_update_btn.hide()
+        self.update_progress_bar.setValue(0)
+        self.update_progress_bar.show()
+        self.update_status_lbl.setText("Downloading update... 0%")
         self.update_now_btn.setEnabled(False)
         self._upd_worker = _DesktopUpdateWorker("install", url)
+        self._upd_worker.progress_changed.connect(self._on_update_progress)
         self._upd_worker.install_ready.connect(self._on_update_ready)
         self._upd_worker.error_occurred.connect(self._on_update_error)
         self._upd_worker.start()
 
+    def _on_update_progress(self, pct: int) -> None:
+        self.update_progress_bar.setValue(pct)
+        self.update_status_lbl.setText(f"Downloading update... {pct}%")
+
     def _on_update_ready(self, cmd_path: str) -> None:
-        self.update_status_lbl.setText("Installing update & restarting...")
+        self._pending_update_cmd = cmd_path
+        self.update_progress_bar.setValue(100)
+        self.update_now_btn.setEnabled(True)
+        self.update_status_lbl.setText("Update ready (100%). Click Restart to Update.")
+        self.restart_update_btn.show()
+
+    def _apply_pending_update(self) -> None:
+        if not self._pending_update_cmd:
+            return
+        self.update_status_lbl.setText("Restarting to apply update...")
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         clean_env = {k: v for k, v in os.environ.items() if not k.startswith("_PYI_")}
         subprocess.Popen(
-            ["cmd.exe", "/c", cmd_path],
+            ["cmd.exe", "/c", self._pending_update_cmd],
             env=clean_env,
             creationflags=creationflags,
         )
@@ -1244,6 +1291,7 @@ class MHDesktopWindow(QMainWindow):
     def _on_update_error(self, err: str) -> None:
         self.check_update_btn.setEnabled(True)
         self.update_now_btn.setEnabled(True)
+        self.update_progress_bar.hide()
         self.update_status_lbl.setText(f"Update failed: {err}")
 
     def _refresh_status(self) -> None:
