@@ -419,6 +419,39 @@ def build_live_host_app(
             filename="MH-Computer-Assistant-Android.apk",
         )
 
+    def _find_desktop_exe_path() -> Path | None:
+        candidates = [
+            Path(r"C:\Antigravity projects\mh-computer-assistant\dist\MH-Assistant.exe"),
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "MH-Assistant" / "MH-Assistant.exe",
+        ]
+        if getattr(sys, "frozen", False):
+            candidates.insert(0, Path(sys.executable))
+        for p in candidates:
+            if p.exists() and p.is_file():
+                return p
+        return None
+
+    @app.get("/api/desktop-version")
+    async def desktop_version() -> dict[str, object]:
+        exe = _find_desktop_exe_path()
+        return {
+            "version": "2.0.1",
+            "available": exe is not None,
+            "size_bytes": exe.stat().st_size if exe else 0,
+            "exe_path": "/api/desktop-update.exe",
+        }
+
+    @app.get("/api/desktop-update.exe")
+    async def desktop_update_exe() -> FileResponse:
+        exe = _find_desktop_exe_path()
+        if exe is None:
+            raise HTTPException(status_code=404, detail="Desktop EXE update file not found on host.")
+        return FileResponse(
+            path=str(exe),
+            media_type="application/octet-stream",
+            filename="MH-Assistant.exe",
+        )
+
     return app, pairing, service, active_payload.model_dump_json()
 
 

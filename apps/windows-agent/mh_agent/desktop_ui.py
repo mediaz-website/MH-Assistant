@@ -3,8 +3,12 @@
 import asyncio
 import contextlib
 import io
+import json
 import os
+import subprocess
 import sys
+import tempfile
+import urllib.request
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -126,6 +130,74 @@ def _apply_3d_card_shadow(widget: QWidget) -> None:
     shadow.setOffset(0, 8)
     shadow.setColor(QColor(0, 0, 0, 170))
     widget.setGraphicsEffect(shadow)
+
+
+DESKTOP_VERSION = "2.0.1"
+
+
+class _DesktopUpdateWorker(QThread):
+    status_ready = Signal(str, bool)  # message, update_available
+    install_ready = Signal(str)  # cmd_script_path
+    error_occurred = Signal(str)
+
+    def __init__(self, mode: str, base_url: str) -> None:
+        super().__init__()
+        self.mode = mode
+        self.base_url = base_url.strip().rstrip("/")
+
+    def run(self) -> None:
+        try:
+            if self.mode == "check":
+                req = urllib.request.Request(f"{self.base_url}/api/desktop-version")
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                remote_ver = str(data.get("version") or "")
+                avail = bool(data.get("available"))
+                size_mb = float(data.get("size_bytes") or 0) / (1024 * 1024)
+                if not avail:
+                    self.status_ready.emit("No desktop package hosted on server.", False)
+                    return
+                if remote_ver and remote_ver != DESKTOP_VERSION:
+                    self.status_ready.emit(
+                        f"Update available: v{remote_ver} ({size_mb:.1f} MB)", True
+                    )
+                else:
+                    self.status_ready.emit(
+                        f"Up to date (v{DESKTOP_VERSION}, {size_mb:.1f} MB)", False
+                    )
+            elif self.mode == "install":
+                tmp_dir = Path(tempfile.gettempdir())
+                tmp_exe = tmp_dir / "MH-Assistant-update.exe"
+                req = urllib.request.Request(f"{self.base_url}/api/desktop-update.exe")
+                with urllib.request.urlopen(req, timeout=120) as resp, open(tmp_exe, "wb") as out:
+                    while True:
+                        chunk = resp.read(65536)
+                        if not chunk:
+                            break
+                        out.write(chunk)
+                if not tmp_exe.exists() or tmp_exe.stat().st_size < 1_000_000:
+                    raise RuntimeError("Downloaded file is too small to be a valid EXE.")
+                with open(tmp_exe, "rb") as f:
+                    if f.read(2) != b"MZ":
+                        raise RuntimeError("Downloaded file is not a valid Windows executable.")
+                target_exe = (
+                    Path(sys.executable)
+                    if getattr(sys, "frozen", False)
+                    else Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "MH-Assistant" / "MH-Assistant.exe"
+                )
+                target_exe.parent.mkdir(parents=True, exist_ok=True)
+                cmd_path = tmp_dir / "mh_desktop_self_update.cmd"
+                cmd_path.write_text(
+                    "@echo off\r\n"
+                    "timeout /t 2 /nobreak >nul\r\n"
+                    f'copy /y "{tmp_exe}" "{target_exe}" >nul\r\n'
+                    f'start "" "{target_exe}"\r\n'
+                    f'del /f /q "{tmp_exe}" >nul 2>&1\r\n',
+                    encoding="utf-8",
+                )
+                self.install_ready.emit(str(cmd_path))
+        except Exception as exc:  # noqa: BLE001
+            self.error_occurred.emit(str(exc))
 
 
 class LiveBridgeThread(QThread):
@@ -478,6 +550,39 @@ class MHDesktopWindow(QMainWindow):
         self.disconnect_btn.clicked.connect(self._disconnect_remote)
         btn_row.addWidget(self.disconnect_btn)
         p_layout.addLayout(btn_row)
+
+        upd_hdr = QLabel(f"SOFTWARE UPDATE (CURRENT: v{DESKTOP_VERSION})")
+        upd_hdr.setObjectName("SectionHeader")
+        p_layout.addWidget(upd_hdr)
+
+        saved_url_file = Path(os.environ.get("LOCALAPPDATA", ".")) / "MH-Assistant" / "update_url.txt"
+        default_upd_url = (
+            saved_url_file.read_text(encoding="utf-8").strip()
+            if saved_url_file.exists()
+            else f"http://{get_lan_ip()}:8765"
+        )
+        self.update_url_input = QLineEdit(default_upd_url)
+        self.update_url_input.setPlaceholderText("Update Server URL (e.g. http://192.168.1.5:8765)")
+        self.update_url_input.setStyleSheet(
+            "background:#0E0E10; color:#FFF; border:1px solid rgba(255,255,255,0.14); border-radius:8px; padding:6px 8px;"
+        )
+        p_layout.addWidget(self.update_url_input)
+
+        upd_row = QHBoxLayout()
+        self.check_update_btn = QPushButton("Check for Updates")
+        self.check_update_btn.setObjectName("SecondaryBtn")
+        self.check_update_btn.clicked.connect(self._check_desktop_update)
+        self.update_now_btn = QPushButton("Update Now")
+        self.update_now_btn.setObjectName("PrimaryBtn")
+        self.update_now_btn.clicked.connect(self._install_desktop_update)
+        upd_row.addWidget(self.check_update_btn)
+        upd_row.addWidget(self.update_now_btn)
+        p_layout.addLayout(upd_row)
+
+        self.update_status_lbl = QLabel("Update Status: Ready")
+        self.update_status_lbl.setObjectName("MutedLabel")
+        p_layout.addWidget(self.update_status_lbl)
+
         p_layout.addStretch(1)
 
         mid_row.addWidget(pair_card, 1)
@@ -899,6 +1004,53 @@ class MHDesktopWindow(QMainWindow):
     def _disconnect_remote(self) -> None:
         if self._bridge_thread and self._bridge_thread.service:
             self._bridge_thread.service.set_remote_session(None)
+
+    def _save_update_url(self) -> str:
+        url = self.update_url_input.text().strip().rstrip("/")
+        if url:
+            cfg = Path(os.environ.get("LOCALAPPDATA", ".")) / "MH-Assistant" / "update_url.txt"
+            cfg.parent.mkdir(parents=True, exist_ok=True)
+            cfg.write_text(url, encoding="utf-8")
+        return url
+
+    def _check_desktop_update(self) -> None:
+        url = self._save_update_url()
+        if not url:
+            self.update_status_lbl.setText("Enter an Update Server URL first.")
+            return
+        self.update_status_lbl.setText("Checking for updates...")
+        self.check_update_btn.setEnabled(False)
+        self._upd_worker = _DesktopUpdateWorker("check", url)
+        self._upd_worker.status_ready.connect(self._on_update_checked)
+        self._upd_worker.error_occurred.connect(self._on_update_error)
+        self._upd_worker.start()
+
+    def _on_update_checked(self, msg: str, _avail: bool) -> None:
+        self.check_update_btn.setEnabled(True)
+        self.update_status_lbl.setText(msg)
+
+    def _install_desktop_update(self) -> None:
+        url = self._save_update_url()
+        if not url:
+            self.update_status_lbl.setText("Enter an Update Server URL first.")
+            return
+        self.update_status_lbl.setText("Downloading update...")
+        self.update_now_btn.setEnabled(False)
+        self._upd_worker = _DesktopUpdateWorker("install", url)
+        self._upd_worker.install_ready.connect(self._on_update_ready)
+        self._upd_worker.error_occurred.connect(self._on_update_error)
+        self._upd_worker.start()
+
+    def _on_update_ready(self, cmd_path: str) -> None:
+        self.update_status_lbl.setText("Installing update & restarting...")
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        subprocess.Popen(["cmd.exe", "/c", cmd_path], creationflags=creationflags)
+        self._quit_app()
+
+    def _on_update_error(self, err: str) -> None:
+        self.check_update_btn.setEnabled(True)
+        self.update_now_btn.setEnabled(True)
+        self.update_status_lbl.setText(f"Update failed: {err}")
             self._refresh_status()
 
     def _refresh_status(self) -> None:
