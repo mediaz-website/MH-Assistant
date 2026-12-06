@@ -95,7 +95,8 @@ class _InstallWorker(QThread):
                     winreg.SetValueEx(key, "MHComputerAssistant", 0, winreg.REG_SZ, f'"{target_exe}" --minimized')
 
             self.progress.emit(100, "Installation completed! Launching MH Assistant...")
-            subprocess.Popen([str(target_exe)], close_fds=True)
+            clean_env = {k: v for k, v in os.environ.items() if not k.startswith("_PYI_")}
+            subprocess.Popen([str(target_exe)], env=clean_env, close_fds=True)
             self.completed.emit(str(target_exe))
         except Exception as exc:  # noqa: BLE001
             self.failed.emit(str(exc))

@@ -189,6 +189,9 @@ class _DesktopUpdateWorker(QThread):
                 cmd_path = tmp_dir / "mh_desktop_self_update.cmd"
                 cmd_path.write_text(
                     "@echo off\r\n"
+                    "set _PYI_PARENT_PROCESS_LEVEL=\r\n"
+                    "set _PYI_ARCHIVE_FILE=\r\n"
+                    "set _PYI_APPLICATION_HOME_DIR=\r\n"
                     "timeout /t 2 /nobreak >nul\r\n"
                     f'copy /y "{tmp_exe}" "{target_exe}" >nul\r\n'
                     f'start "" "{target_exe}"\r\n'
@@ -1230,7 +1233,12 @@ class MHDesktopWindow(QMainWindow):
     def _on_update_ready(self, cmd_path: str) -> None:
         self.update_status_lbl.setText("Installing update & restarting...")
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        subprocess.Popen(["cmd.exe", "/c", cmd_path], creationflags=creationflags)
+        clean_env = {k: v for k, v in os.environ.items() if not k.startswith("_PYI_")}
+        subprocess.Popen(
+            ["cmd.exe", "/c", cmd_path],
+            env=clean_env,
+            creationflags=creationflags,
+        )
         self._quit_app()
 
     def _on_update_error(self, err: str) -> None:
