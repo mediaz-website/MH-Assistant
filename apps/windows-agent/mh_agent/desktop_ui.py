@@ -15,6 +15,8 @@ from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
+    QComboBox,
     QDialog,
     QFrame,
     QGraphicsDropShadowEffect,
@@ -24,6 +26,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QMainWindow,
     QMenu,
+    QMessageBox,
     QProgressBar,
     QPushButton,
     QSystemTrayIcon,
@@ -34,6 +37,7 @@ from PySide6.QtWidgets import (
 )
 
 from .apps_discovery import discover_installed_apps
+from .auth_roles import DesktopAccountStore
 from .live_host import (
     DEFAULT_CLOUDFLARE_RELAY,
     build_live_host_app,
@@ -267,6 +271,8 @@ class MHDesktopWindow(QMainWindow):
         self._pair_link = ""
         self._download_url = f"http://{get_lan_ip()}:8765/api/app-update.apk"
         self._bridge_thread: LiveBridgeThread | None = None
+        self._accounts = DesktopAccountStore()
+        self._role = "admin"
 
         self._setup_styles()
         self._build_ui()
@@ -387,6 +393,11 @@ class MHDesktopWindow(QMainWindow):
         title_col.addWidget(sub_lbl)
         h_layout.addLayout(title_col, 1)
 
+        self.role_btn = QPushButton("Account: Admin")
+        self.role_btn.setObjectName("SecondaryBtn")
+        self.role_btn.clicked.connect(self._open_login_dialog)
+        h_layout.addWidget(self.role_btn)
+
         self.autostart_btn = QPushButton(
             "Auto-Start: ON" if is_windows_autostart_enabled() else "Auto-Start: OFF"
         )
@@ -492,19 +503,174 @@ class MHDesktopWindow(QMainWindow):
 
         mid_row.addWidget(log_card, 1)
 
-        tabs = QTabWidget()
-        tabs.setStyleSheet(
+        self.tabs = QTabWidget()
+        self.tabs.setStyleSheet(
             "QTabWidget::pane { border: none; } QTabBar::tab { background: #16161A; color: #A1A1AA; padding: 8px 18px; border-radius: 8px; margin-right: 6px; } QTabBar::tab:selected { background: #FFFFFF; color: #000000; font-weight: 700; }"
         )
         dash_tab = QWidget()
         dash_tab.setLayout(mid_row)
-        tabs.addTab(dash_tab, "Dashboard")
-        tabs.addTab(self._build_computers_tab(), "Computers (PC-to-PC)")
-        tabs.addTab(self._build_apps_tab(), "Installed Apps")
+        self.tabs.addTab(dash_tab, "Dashboard")
+        self.tabs.addTab(self._build_admin_panel_tab(), "Admin Panel")
+        self.tabs.addTab(self._build_computers_tab(), "Computers (PC-to-PC)")
+        self.tabs.addTab(self._build_apps_tab(), "Installed Apps")
 
-        layout.addWidget(tabs, 1)
+        self.user_mode_card = MhCard()
+        u_layout = QVBoxLayout(self.user_mode_card)
+        u_layout.setContentsMargins(24, 24, 24, 24)
+        u_layout.setSpacing(12)
+        u_title = QLabel("User Mode Active")
+        u_title.setObjectName("TitleLabel")
+        self.user_status_lbl = QLabel(
+            "Your paired MH Assistant Mobile App can operate this PC via Touch, Voice, and Text.\n"
+            "Dashboard, Pairing QR, and Admin Settings are hidden in User Mode."
+        )
+        self.user_status_lbl.setObjectName("MutedLabel")
+        self.user_status_lbl.setWordWrap(True)
+        switch_admin_btn = QPushButton("Switch to Admin Account")
+        switch_admin_btn.setObjectName("PrimaryBtn")
+        switch_admin_btn.clicked.connect(self._open_login_dialog)
+        u_layout.addWidget(u_title)
+        u_layout.addWidget(self.user_status_lbl)
+        u_layout.addWidget(switch_admin_btn)
+        u_layout.addStretch(1)
+        self.user_mode_card.hide()
+
+        layout.addWidget(self.tabs, 1)
+        layout.addWidget(self.user_mode_card, 1)
 
         self.setCentralWidget(root)
+
+    def _build_admin_panel_tab(self) -> QWidget:
+        tab = QWidget()
+        v = QVBoxLayout(tab)
+        row = QHBoxLayout()
+        row.setSpacing(16)
+
+        # Left: Important Admin Settings & Account Passwords
+        settings_card = MhCard()
+        s_layout = QVBoxLayout(settings_card)
+        s_layout.setContentsMargins(18, 16, 18, 16)
+        s_layout.setSpacing(10)
+
+        s_hdr = QLabel("ADMIN CONTROLS & PERMISSIONS")
+        s_hdr.setObjectName("SectionHeader")
+        s_layout.addWidget(s_hdr)
+
+        self.chk_allow_input = QCheckBox("Allow Remote Touch & Mouse Control")
+        self.chk_allow_input.setChecked(True)
+        self.chk_allow_voice = QCheckBox("Allow Voice & Text Commands")
+        self.chk_allow_voice.setChecked(True)
+        self.chk_allow_apps = QCheckBox("Allow Remote App Launches")
+        self.chk_allow_apps.setChecked(True)
+        for chk in (self.chk_allow_input, self.chk_allow_voice, self.chk_allow_apps):
+            chk.setStyleSheet("color: #E5E5EA;")
+            chk.stateChanged.connect(self._sync_admin_policy)
+            s_layout.addWidget(chk)
+
+        disc_btn = QPushButton("Disconnect Active Remote User")
+        disc_btn.setObjectName("SecondaryBtn")
+        disc_btn.clicked.connect(self._disconnect_remote)
+        s_layout.addWidget(disc_btn)
+
+        pw_hdr = QLabel("CHANGE ACCOUNT PASSWORD")
+        pw_hdr.setObjectName("SectionHeader")
+        s_layout.addWidget(pw_hdr)
+        self.pw_role_combo = QComboBox()
+        self.pw_role_combo.addItems(["admin", "user"])
+        self.pw_new_input = QLineEdit()
+        self.pw_new_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self.pw_new_input.setPlaceholderText("New password (min 4 chars)")
+        self.pw_new_input.setStyleSheet(
+            "background:#0E0E10; color:#FFF; border:1px solid rgba(255,255,255,0.14); border-radius:8px; padding:8px;"
+        )
+        pw_btn = QPushButton("Update Password")
+        pw_btn.setObjectName("PrimaryBtn")
+        pw_btn.clicked.connect(self._change_account_password)
+        s_layout.addWidget(self.pw_role_combo)
+        s_layout.addWidget(self.pw_new_input)
+        s_layout.addWidget(pw_btn)
+        s_layout.addStretch(1)
+
+        # Right: Live User & Activity Tracker
+        track_card = MhCard()
+        t_layout = QVBoxLayout(track_card)
+        t_layout.setContentsMargins(18, 16, 18, 16)
+        t_layout.setSpacing(10)
+
+        t_hdr = QLabel("LIVE USER & ACTIVITY TRACKER")
+        t_hdr.setObjectName("SectionHeader")
+        t_layout.addWidget(t_hdr)
+
+        self.admin_active_lbl = QLabel("Active Controller: None")
+        self.admin_active_lbl.setObjectName("ValueLabel")
+        t_layout.addWidget(self.admin_active_lbl)
+
+        self.admin_tracker_box = QTextEdit()
+        self.admin_tracker_box.setObjectName("LogBox")
+        self.admin_tracker_box.setReadOnly(True)
+        t_layout.addWidget(self.admin_tracker_box, 1)
+
+        row.addWidget(settings_card, 1)
+        row.addWidget(track_card, 1)
+        v.addLayout(row, 1)
+        return tab
+
+    def _sync_admin_policy(self) -> None:
+        if self._bridge_thread and self._bridge_thread.app is not None:
+            self._bridge_thread.app.state.policy = {
+                "allow_remote_input": self.chk_allow_input.isChecked(),
+                "allow_voice_commands": self.chk_allow_voice.isChecked(),
+                "allow_app_launches": self.chk_allow_apps.isChecked(),
+            }
+
+    def _change_account_password(self) -> None:
+        role = self.pw_role_combo.currentText()
+        pw = self.pw_new_input.text().strip()
+        if self._accounts.update_password(role, pw):
+            self.pw_new_input.clear()
+            QMessageBox.information(self, "MH Assistant", f"Updated {role} password.")
+        else:
+            QMessageBox.warning(self, "MH Assistant", "Password must be at least 4 characters.")
+
+    def _open_login_dialog(self) -> None:
+        dlg = QDialog(self)
+        dlg.setWindowTitle("MH Assistant • Account Login")
+        dlg.setFixedSize(360, 230)
+        dlg.setStyleSheet("background-color: #141416; color: #FFFFFF;")
+        v = QVBoxLayout(dlg)
+        v.setSpacing(10)
+        user_inp = QLineEdit("admin" if self._role == "user" else "user")
+        user_inp.setPlaceholderText("Username (admin or user)")
+        pw_inp = QLineEdit()
+        pw_inp.setEchoMode(QLineEdit.EchoMode.Password)
+        pw_inp.setPlaceholderText("Password (default: admin123 / user123)")
+        for inp in (user_inp, pw_inp):
+            inp.setStyleSheet(
+                "background:#0E0E10; color:#FFF; border:1px solid rgba(255,255,255,0.14); border-radius:8px; padding:8px;"
+            )
+            v.addWidget(inp)
+        btn = QPushButton("Sign In")
+        btn.setObjectName("PrimaryBtn")
+
+        def _do_login() -> None:
+            role = self._accounts.authenticate(user_inp.text(), pw_inp.text())
+            if role is None:
+                QMessageBox.warning(dlg, "Login Failed", "Invalid username or password.")
+                return
+            self._role = role
+            self._apply_role_ui()
+            dlg.accept()
+
+        btn.clicked.connect(_do_login)
+        v.addWidget(btn)
+        dlg.exec()
+
+    def _apply_role_ui(self) -> None:
+        is_admin = self._role == "admin"
+        self.role_btn.setText(f"Account: {'Admin' if is_admin else 'User'}")
+        self.autostart_btn.setVisible(is_admin)
+        self.tabs.setVisible(is_admin)
+        self.user_mode_card.setVisible(not is_admin)
 
     def _build_computers_tab(self) -> QWidget:
         tab = QWidget()
@@ -734,6 +900,15 @@ class MHDesktopWindow(QMainWindow):
         self.log_box.setPlainText(
             "\n".join(f"{e['ts']} | {e['event']}" for e in entries)
         )
+        if hasattr(self, "admin_active_lbl"):
+            self.admin_active_lbl.setText(
+                f"Active Controller: {remote or 'None'}"
+            )
+        if hasattr(self, "admin_tracker_box"):
+            admin_entries = self._bridge_thread.service.audit.tail(40)
+            self.admin_tracker_box.setPlainText(
+                "\n".join(f"{e['ts']} | {e['event']} | {e.get('details', '')}" for e in admin_entries)
+            )
 
     def _quit_app(self) -> None:
         self.stop_bridge()

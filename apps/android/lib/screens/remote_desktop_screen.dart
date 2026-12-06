@@ -13,6 +13,7 @@ class RemoteDesktopScreen extends StatefulWidget {
   final ValueChanged<QualityPreset> onChangeQuality;
   final ValueChanged<String> onVoiceCommand;
   final VoidCallback onDisconnect;
+  final bool showOnScreenCursor;
 
   const RemoteDesktopScreen({
     super.key,
@@ -23,6 +24,7 @@ class RemoteDesktopScreen extends StatefulWidget {
     required this.onChangeQuality,
     required this.onVoiceCommand,
     required this.onDisconnect,
+    this.showOnScreenCursor = true,
   });
 
   @override
@@ -159,7 +161,7 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
   void _moveTouchpadBy(Offset delta) {
     final nx = (_cursorPos.dx + delta.dx / 320.0).clamp(0.0, 1.0);
     final ny = (_cursorPos.dy + delta.dy / 200.0).clamp(0.0, 1.0);
-    _cursorPos = Offset(nx, ny);
+    setState(() => _cursorPos = Offset(nx, ny));
     widget.onSendInput(
       RemoteInputEvent(eventType: 'pointer_move', x: nx, y: ny),
     );
@@ -196,6 +198,7 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
     if (boxSize.width <= 0 || boxSize.height <= 0) return;
     final nx = (localPos.dx / boxSize.width).clamp(0.0, 1.0);
     final ny = (localPos.dy / boxSize.height).clamp(0.0, 1.0);
+    setState(() => _cursorPos = Offset(nx, ny));
     widget.onSendInput(
       RemoteInputEvent(
         eventType: eventType,
@@ -437,10 +440,48 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                             button: 'right',
                           ),
                           child: widget.latestFrame != null
-                              ? Image.memory(
-                                  widget.latestFrame!.jpegBytes,
-                                  gaplessPlayback: true,
-                                  fit: BoxFit.contain,
+                              ? Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    Image.memory(
+                                      widget.latestFrame!.jpegBytes,
+                                      gaplessPlayback: true,
+                                      fit: BoxFit.contain,
+                                    ),
+                                    if (widget.showOnScreenCursor &&
+                                        (_touchEnabled || _touchpadEnabled))
+                                      Positioned(
+                                        left: (_cursorPos.dx * size.width - 10)
+                                            .clamp(0.0, size.width - 20),
+                                        top: (_cursorPos.dy * size.height - 10)
+                                            .clamp(0.0, size.height - 20),
+                                        child: IgnorePointer(
+                                          child: Container(
+                                            width: 20,
+                                            height: 20,
+                                            decoration: BoxDecoration(
+                                              shape: BoxShape.circle,
+                                              color: MhTheme.electricBlue
+                                                  .withValues(alpha: 0.35),
+                                              border: Border.all(
+                                                color: Colors.white,
+                                                width: 2,
+                                              ),
+                                            ),
+                                            child: Center(
+                                              child: Container(
+                                                width: 4,
+                                                height: 4,
+                                                decoration: const BoxDecoration(
+                                                  shape: BoxShape.circle,
+                                                  color: Colors.white,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
                                 )
                               : Center(
                                 child: Column(

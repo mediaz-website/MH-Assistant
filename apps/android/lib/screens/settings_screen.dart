@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:permission_handler/permission_handler.dart';
+import '../models/app_preferences.dart';
 import '../models/device.dart';
 import '../services/permission_service.dart';
 import '../services/update_service.dart';
@@ -12,6 +13,8 @@ class SettingsScreen extends StatefulWidget {
   final bool largeTargets;
   final double textScale;
   final String? suggestedUpdateUrl;
+  final AppPreferences prefs;
+  final ValueChanged<AppPreferences>? onUpdatePrefs;
   final ValueChanged<bool> onToggleDarkMode;
   final ValueChanged<bool> onToggleLargeTargets;
   final ValueChanged<double> onChangeTextScale;
@@ -25,6 +28,8 @@ class SettingsScreen extends StatefulWidget {
     required this.largeTargets,
     required this.textScale,
     this.suggestedUpdateUrl,
+    this.prefs = const AppPreferences(),
+    this.onUpdatePrefs,
     required this.onToggleDarkMode,
     required this.onToggleLargeTargets,
     required this.onChangeTextScale,
@@ -166,6 +171,170 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 divisions: 4,
                 value: widget.textScale,
                 onChanged: widget.onChangeTextScale,
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Show Quick Actions on Home'),
+                value: widget.prefs.showQuickActions,
+                onChanged: (v) => widget.onUpdatePrefs
+                    ?.call(widget.prefs.copyWith(showQuickActions: v)),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Show Recent Computers on Home'),
+                value: widget.prefs.showRecentComputers,
+                onChanged: (v) => widget.onUpdatePrefs
+                    ?.call(widget.prefs.copyWith(showRecentComputers: v)),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        MhSurfaceCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Remote & Input Controls',
+                style: Theme.of(context)
+                    .textTheme
+                    .titleSmall
+                    ?.copyWith(fontWeight: FontWeight.w700),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Show On-Screen Cursor'),
+                subtitle: const Text('Displays pointer overlay when Touch is ON'),
+                value: widget.prefs.showOnScreenCursor,
+                onChanged: (v) => widget.onUpdatePrefs
+                    ?.call(widget.prefs.copyWith(showOnScreenCursor: v)),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Default Touch Mode ON'),
+                value: widget.prefs.defaultTouchOn,
+                onChanged: (v) => widget.onUpdatePrefs
+                    ?.call(widget.prefs.copyWith(defaultTouchOn: v)),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Default Touchpad Mode ON'),
+                value: widget.prefs.defaultTouchpadOn,
+                onChanged: (v) => widget.onUpdatePrefs
+                    ?.call(widget.prefs.copyWith(defaultTouchpadOn: v)),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Default Live Keyboard ON'),
+                value: widget.prefs.defaultTypingOn,
+                onChanged: (v) => widget.onUpdatePrefs
+                    ?.call(widget.prefs.copyWith(defaultTypingOn: v)),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        MhSurfaceCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Voice, Language & Commands',
+                style: Theme.of(context)
+                    .textTheme
+                    .titleSmall
+                    ?.copyWith(fontWeight: FontWeight.w700),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Enable Voice Control'),
+                value: widget.prefs.enableVoiceControl,
+                onChanged: (v) => widget.onUpdatePrefs
+                    ?.call(widget.prefs.copyWith(enableVoiceControl: v)),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Enable Text Commands'),
+                value: widget.prefs.enableTextCommands,
+                onChanged: (v) => widget.onUpdatePrefs
+                    ?.call(widget.prefs.copyWith(enableTextCommands: v)),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Spoken Voice Reply (TTS)'),
+                value: widget.prefs.enableTtsReply,
+                onChanged: (v) => widget.onUpdatePrefs
+                    ?.call(widget.prefs.copyWith(enableTtsReply: v)),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Confirm Risky Commands'),
+                value: widget.prefs.confirmRiskyCommands,
+                onChanged: (v) => widget.onUpdatePrefs
+                    ?.call(widget.prefs.copyWith(confirmRiskyCommands: v)),
+              ),
+              const SizedBox(height: 6),
+              DropdownButtonFormField<String>(
+                initialValue: widget.prefs.voiceLanguage,
+                decoration: const InputDecoration(
+                  labelText: 'Assistant Language',
+                ),
+                items: const [
+                  DropdownMenuItem(
+                    value: 'auto',
+                    child: Text('Auto (Hindi + Hinglish + English)'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'hi-IN',
+                    child: Text('Hindi (hi-IN)'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'en-IN',
+                    child: Text('English India (en-IN)'),
+                  ),
+                ],
+                onChanged: (v) {
+                  if (v != null) {
+                    widget.onUpdatePrefs
+                        ?.call(widget.prefs.copyWith(voiceLanguage: v));
+                  }
+                },
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        MhSurfaceCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Power & Sections Visibility',
+                style: Theme.of(context)
+                    .textTheme
+                    .titleSmall
+                    ?.copyWith(fontWeight: FontWeight.w700),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Show PC Power ON/OFF Buttons'),
+                value: widget.prefs.showPowerButtons,
+                onChanged: (v) => widget.onUpdatePrefs
+                    ?.call(widget.prefs.copyWith(showPowerButtons: v)),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Show Installed Apps Shortcut'),
+                value: widget.prefs.showInstalledAppsShortcut,
+                onChanged: (v) => widget.onUpdatePrefs?.call(
+                    widget.prefs.copyWith(showInstalledAppsShortcut: v)),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Show Task Center Shortcut'),
+                value: widget.prefs.showTaskCenterShortcut,
+                onChanged: (v) => widget.onUpdatePrefs
+                    ?.call(widget.prefs.copyWith(showTaskCenterShortcut: v)),
               ),
             ],
           ),

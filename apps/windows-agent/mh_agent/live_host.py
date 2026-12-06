@@ -104,7 +104,11 @@ def build_live_host_app(
 
     async def handle_host_message(env: SignalingEnvelope) -> None:
         session.start_session(env.sender_id)
+        policy = getattr(app.state, "policy", {})
         if env.msg_type == "input":
+            if not policy.get("allow_remote_input", True):
+                service.audit.log("input_blocked_by_admin", by=env.sender_id)
+                return
             event = InputEvent.model_validate(env.payload)
             session.process_control_event(event)
         elif env.msg_type == "stream_control":
@@ -115,6 +119,9 @@ def build_live_host_app(
             p.height = int(env.payload.get("height", p.height))
             p.fps = max(1, min(30, int(env.payload.get("fps", p.fps))))
         elif env.msg_type == "voice_command":
+            if not policy.get("allow_voice_commands", True):
+                service.audit.log("voice_blocked_by_admin", by=env.sender_id)
+                return
             vreq = VoiceCommandRequest.model_validate(env.payload)
             vintent = voice_router.parse(vreq)
             if vintent.route == IntentRouteType.LOCAL_ACTION and vintent.action:
@@ -237,6 +244,9 @@ def build_live_host_app(
                 await app.state.cf_ws.send(out_env.model_dump_json())
 
         elif env.msg_type == "launch_app":
+            if not policy.get("allow_app_launches", True):
+                service.audit.log("app_launch_blocked_by_admin", by=env.sender_id)
+                return
             target = str(env.payload.get("app_id") or env.payload.get("name") or "")
             try:
                 launched = launch_discovered_app(target, app.state.installed_apps)
@@ -271,6 +281,11 @@ def build_live_host_app(
     app.state.remote_peers = set()
     app.state.cf_ws = None
     app.state.port = port
+    app.state.policy = {
+        "allow_remote_input": True,
+        "allow_voice_commands": True,
+        "allow_app_launches": True,
+    }
     app.state.power_profile = inspect_wol_capability(
         host_id=resolved_host_id,
         host_name=service.config.host_name,

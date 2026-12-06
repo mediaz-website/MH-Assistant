@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:app_links/app_links.dart';
 import 'package:material_ui/material_ui.dart';
+import 'models/app_preferences.dart';
 import 'models/device.dart';
 import 'screens/connect_screen.dart';
 import 'screens/home_dashboard_screen.dart';
@@ -45,9 +46,10 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
 
   int _tabIndex = 0;
   bool _splashDone = false;
-  bool _darkMode = true;
-  bool _largeTargets = false;
-  double _textScale = 1.0;
+  AppPreferences _prefs = const AppPreferences();
+  bool get _darkMode => _prefs.darkMode;
+  bool get _largeTargets => _prefs.largeTargets;
+  double get _textScale => _prefs.textScale;
 
   StreamSubscription? _stateSub;
   StreamSubscription? _frameSub;
@@ -239,11 +241,131 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
                               'Settings',
                             ][_tabIndex],
                           ),
-                          actions: _tabIndex == 3
-                              ? [
-                                  IconButton(
-                                    tooltip: 'Task Center',
-                                    onPressed: () {
+                          actions: [
+                            if (_tabIndex == 3 && _prefs.showTaskCenterShortcut)
+                              IconButton(
+                                tooltip: 'Task Center',
+                                onPressed: () {
+                                  Navigator.of(navContext).push(
+                                    MaterialPageRoute(
+                                      builder: (_) => Scaffold(
+                                        appBar: AppBar(
+                                          title: const Text('Task Center'),
+                                        ),
+                                        body: TaskCenterScreen(
+                                          tasks: _tasks,
+                                          onApproval: _relay.sendTaskApproval,
+                                          onCancelTask: (_) =>
+                                              _relay.sendCancelCommand(),
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                },
+                                icon: const Icon(Icons.checklist_rtl),
+                              ),
+                            Builder(
+                              builder: (menuCtx) => IconButton(
+                                tooltip: 'Menu',
+                                onPressed: () =>
+                                    Scaffold.of(menuCtx).openEndDrawer(),
+                                icon: const Icon(Icons.menu_rounded),
+                              ),
+                            ),
+                          ],
+                        ),
+                  endDrawer: isRemoteLandscape
+                      ? null
+                      : Drawer(
+                          backgroundColor: MhTheme.charcoalSurface,
+                          child: SafeArea(
+                            child: ListView(
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                              children: [
+                                const ListTile(
+                                  leading: MhLogoBadge(size: 40),
+                                  title: Text(
+                                    'MH Assistant',
+                                    style:
+                                        TextStyle(fontWeight: FontWeight.w800),
+                                  ),
+                                  subtitle: Text('All Features & Settings'),
+                                ),
+                                const Divider(),
+                                ListTile(
+                                  leading: const Icon(Icons.home_outlined),
+                                  title: const Text('Dashboard'),
+                                  onTap: () {
+                                    Navigator.pop(navContext);
+                                    setState(() => _tabIndex = 0);
+                                  },
+                                ),
+                                ListTile(
+                                  leading: const Icon(Icons.devices_outlined),
+                                  title: const Text('Devices & Power ON'),
+                                  onTap: () {
+                                    Navigator.pop(navContext);
+                                    setState(() => _tabIndex = 1);
+                                  },
+                                ),
+                                ListTile(
+                                  leading: const Icon(
+                                      Icons.desktop_windows_outlined),
+                                  title: const Text('Remote Desktop'),
+                                  onTap: () {
+                                    Navigator.pop(navContext);
+                                    setState(() => _tabIndex = 2);
+                                  },
+                                ),
+                                ListTile(
+                                  leading:
+                                      const Icon(Icons.auto_awesome_outlined),
+                                  title: const Text('Voice & Text Assistant'),
+                                  onTap: () {
+                                    Navigator.pop(navContext);
+                                    setState(() => _tabIndex = 3);
+                                  },
+                                ),
+                                if (_prefs.showInstalledAppsShortcut)
+                                  ListTile(
+                                    leading: const Icon(Icons.apps_rounded),
+                                    title: const Text('Installed Apps'),
+                                    onTap: () {
+                                      Navigator.pop(navContext);
+                                      final dev = _relay.activeDevice ??
+                                          (_devices.isNotEmpty
+                                              ? _devices.first
+                                              : null);
+                                      if (dev == null) {
+                                        setState(() => _tabIndex = 1);
+                                        return;
+                                      }
+                                      Navigator.of(navContext).push(
+                                        MaterialPageRoute(
+                                          builder: (_) => InstalledAppsScreen(
+                                            hostName: dev.hostName,
+                                            isConnected: _connState ==
+                                                    RelayConnectionState
+                                                        .connected &&
+                                                _relay.activeDevice?.hostId ==
+                                                    dev.hostId,
+                                            appsStream: _relay.appsStream,
+                                            onRefreshApps: (r) => _relay
+                                                .requestInstalledApps(
+                                                    refresh: r),
+                                            onLaunchApp:
+                                                _relay.launchInstalledApp,
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                if (_prefs.showTaskCenterShortcut)
+                                  ListTile(
+                                    leading: const Icon(Icons.checklist_rtl),
+                                    title: const Text('Task Center'),
+                                    onTap: () {
+                                      Navigator.pop(navContext);
                                       Navigator.of(navContext).push(
                                         MaterialPageRoute(
                                           builder: (_) => Scaffold(
@@ -261,10 +383,22 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
                                         ),
                                       );
                                     },
-                                    icon: const Icon(Icons.checklist_rtl),
                                   ),
-                                ]
-                              : null,
+                                const Divider(),
+                                ListTile(
+                                  leading: const Icon(Icons.tune_rounded),
+                                  title: const Text(
+                                      'Feature & Display Settings'),
+                                  subtitle: const Text(
+                                      'Voice, Font, Cursor, Language, Power'),
+                                  onTap: () {
+                                    Navigator.pop(navContext);
+                                    setState(() => _tabIndex = 4);
+                                  },
+                                ),
+                              ],
+                            ),
+                          ),
                         ),
                   body: IndexedStack(
                     index: _tabIndex,
@@ -273,6 +407,7 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
                         devices: _devices,
                         activeDevice: _relay.activeDevice,
                         connectionState: _connState,
+                        prefs: _prefs,
                         onQuickConnect: (dev) async {
                           await _relay.connect(dev);
                           if (mounted) setState(() => _tabIndex = 2);
@@ -282,6 +417,44 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
                         onOpenVoice: () => setState(() => _tabIndex = 3),
                         onOpenTextCommand: () => setState(() => _tabIndex = 3),
                         onOpenWake: () => setState(() => _tabIndex = 1),
+                        onOpenApps: () {
+                          final dev = _relay.activeDevice ??
+                              (_devices.isNotEmpty ? _devices.first : null);
+                          if (dev == null) {
+                            setState(() => _tabIndex = 1);
+                            return;
+                          }
+                          Navigator.of(navContext).push(
+                            MaterialPageRoute(
+                              builder: (_) => InstalledAppsScreen(
+                                hostName: dev.hostName,
+                                isConnected: _connState ==
+                                        RelayConnectionState.connected &&
+                                    _relay.activeDevice?.hostId == dev.hostId,
+                                appsStream: _relay.appsStream,
+                                onRefreshApps: (r) =>
+                                    _relay.requestInstalledApps(refresh: r),
+                                onLaunchApp: _relay.launchInstalledApp,
+                              ),
+                            ),
+                          );
+                        },
+                        onOpenTasks: () {
+                          Navigator.of(navContext).push(
+                            MaterialPageRoute(
+                              builder: (_) => Scaffold(
+                                appBar:
+                                    AppBar(title: const Text('Task Center')),
+                                body: TaskCenterScreen(
+                                  tasks: _tasks,
+                                  onApproval: _relay.sendTaskApproval,
+                                  onCancelTask: (_) =>
+                                      _relay.sendCancelCommand(),
+                                ),
+                              ),
+                            ),
+                          );
+                        },
                         onOpenSettings: () => setState(() => _tabIndex = 4),
                         onAddComputer: () {
                           Navigator.of(navContext).push(
@@ -290,6 +463,10 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
                                   PairingScreen(onPaired: _addPairedDevice),
                             ),
                           );
+                        },
+                        onQuickSearchCommand: (cmd) {
+                          _relay.sendVoiceCommand(cmd);
+                          setState(() => _tabIndex = 3);
                         },
                       ),
                       ConnectScreen(
@@ -336,6 +513,7 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
                         activeDevice: _relay.activeDevice,
                         connectionState: _connState,
                         latestFrame: _latestFrame,
+                        showOnScreenCursor: _prefs.showOnScreenCursor,
                         onSendInput: _relay.sendInput,
                         onChangeQuality: _relay.sendQualityPreset,
                         onVoiceCommand: _relay.sendVoiceCommand,
@@ -369,11 +547,14 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
                         largeTargets: _largeTargets,
                         textScale: _textScale,
                         suggestedUpdateUrl: _relay.latestHostLanUrl,
-                        onToggleDarkMode: (v) => setState(() => _darkMode = v),
-                        onToggleLargeTargets: (v) =>
-                            setState(() => _largeTargets = v),
-                        onChangeTextScale: (v) =>
-                            setState(() => _textScale = v),
+                        prefs: _prefs,
+                        onUpdatePrefs: (p) => setState(() => _prefs = p),
+                        onToggleDarkMode: (v) =>
+                            setState(() => _prefs = _prefs.copyWith(darkMode: v)),
+                        onToggleLargeTargets: (v) => setState(
+                            () => _prefs = _prefs.copyWith(largeTargets: v)),
+                        onChangeTextScale: (v) => setState(
+                            () => _prefs = _prefs.copyWith(textScale: v)),
                         onRevokeDevice: _revokeDevice,
                         onSignOutAll: _signOutAll,
                       ),

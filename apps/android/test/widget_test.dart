@@ -39,7 +39,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('MH Assistant'), findsWidgets);
-    expect(find.text('QUICK ACTIONS'), findsOneWidget);
+    expect(find.text('SHORTCUTS'), findsOneWidget);
+    expect(find.byTooltip('Menu'), findsOneWidget);
 
     // Switch to Devices tab and open Pairing screen
     await tester.tap(find.text('Devices'));
