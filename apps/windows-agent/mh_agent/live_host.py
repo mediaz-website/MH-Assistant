@@ -25,6 +25,7 @@ from mh_protocol import (
 )
 from mh_relay.server import create_relay_app
 from .ai_planner import CloudLLMPlannerProvider, SafePlanExecutor
+from .apps_discovery import discover_installed_apps, launch_discovered_app, serialize_apps
 from .config import AgentConfig
 from .pairing import PairingManager, SecretBackend, hash_token
 from .remote_session import RemoteSessionManager
@@ -222,6 +223,42 @@ def build_live_host_app(
             if app.state.cf_ws is not None:
                 await app.state.cf_ws.send(out_env.model_dump_json())
 
+        elif env.msg_type == "list_apps":
+            if bool(env.payload.get("refresh", False)):
+                app.state.installed_apps = await asyncio.to_thread(discover_installed_apps)
+            out_env = SignalingEnvelope(
+                msg_type="apps_list",
+                sender_id=resolved_host_id,
+                target_id=env.sender_id,
+                payload={"apps": serialize_apps(app.state.installed_apps)},
+            )
+            await app.state.relay.relay_to(env.sender_id, out_env)
+            if app.state.cf_ws is not None:
+                await app.state.cf_ws.send(out_env.model_dump_json())
+
+        elif env.msg_type == "launch_app":
+            target = str(env.payload.get("app_id") or env.payload.get("name") or "")
+            try:
+                launched = launch_discovered_app(target, app.state.installed_apps)
+                service.audit.log("app_launched_remote", app=launched.name, by=env.sender_id)
+                st, msg = "complete", f"Launched {launched.name}"
+            except Exception as exc:  # noqa: BLE001
+                st, msg = "failed", str(exc)
+            out_env = SignalingEnvelope(
+                msg_type="task_update",
+                sender_id=resolved_host_id,
+                target_id=env.sender_id,
+                payload={
+                    "task_id": f"app-{target}",
+                    "title": f"Launch {target}",
+                    "state": st,
+                    "message": msg,
+                },
+            )
+            await app.state.relay.relay_to(env.sender_id, out_env)
+            if app.state.cf_ws is not None:
+                await app.state.cf_ws.send(out_env.model_dump_json())
+
     app = create_relay_app(
         verify_token=verify_or_enroll,
         host_id=resolved_host_id,
@@ -238,6 +275,7 @@ def build_live_host_app(
         host_id=resolved_host_id,
         host_name=service.config.host_name,
     )
+    app.state.installed_apps = discover_installed_apps()
     app.state.wake_manager = WakeManager(
         is_authorized_device=lambda dev_id: any(
             d.device_id == dev_id and not d.revoked for d in pairing.list_devices()
@@ -257,6 +295,36 @@ def build_live_host_app(
         if not pairing.verify_token(device_id, token):
             raise HTTPException(status_code=403, detail="Invalid or revoked device token.")
         return device_id
+
+    class LaunchAppBody(BaseModel):
+        app_id: str = ""
+        name: str = ""
+
+    @app.get("/api/installed-apps")
+    async def get_installed_apps(
+        refresh: bool = False,
+        x_mh_device_id: str | None = Header(default=None),
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        _authenticate_http(x_mh_device_id, authorization)
+        if refresh:
+            app.state.installed_apps = await asyncio.to_thread(discover_installed_apps)
+        return {"apps": serialize_apps(app.state.installed_apps)}
+
+    @app.post("/api/installed-apps/launch")
+    async def launch_installed_app_http(
+        body: LaunchAppBody,
+        x_mh_device_id: str | None = Header(default=None),
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        caller_id = _authenticate_http(x_mh_device_id, authorization)
+        target = body.app_id or body.name
+        try:
+            launched = launch_discovered_app(target, app.state.installed_apps)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        service.audit.log("app_launched_http", app=launched.name, by=caller_id)
+        return {"status": "launched", "app": launched.name, "app_id": launched.app_id}
 
     @app.get("/api/power-profile")
     async def get_power_profile() -> dict[str, object]:
@@ -393,7 +461,16 @@ async def cloudflare_outbound_loop(app: FastAPI, relay_url: str) -> None:
                 async def _recv_loop() -> None:
                     async for raw in ws:
                         env = SignalingEnvelope.model_validate_json(raw)
-                        if env.msg_type in {"input", "stream_control", "stream_quality", "voice_command", "cancel_task", "heartbeat"}:
+                        if env.msg_type in {
+                            "input",
+                            "stream_control",
+                            "stream_quality",
+                            "voice_command",
+                            "cancel_task",
+                            "heartbeat",
+                            "list_apps",
+                            "launch_app",
+                        }:
                             remote_peers.add(env.sender_id)
                             if env.msg_type == "stream_control":
                                 lan_env = SignalingEnvelope(

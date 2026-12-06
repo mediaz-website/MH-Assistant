@@ -20,21 +20,28 @@ from PySide6.QtWidgets import (
     QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
+    QListWidget,
     QMainWindow,
     QMenu,
+    QProgressBar,
     QPushButton,
     QSystemTrayIcon,
+    QTabWidget,
     QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
+from .apps_discovery import discover_installed_apps
 from .live_host import (
+    DEFAULT_CLOUDFLARE_RELAY,
     build_live_host_app,
     cloudflare_outbound_loop,
     get_lan_ip,
     stream_loop,
 )
+from .pc_remote_dialog import RemotePcControlDialog
 
 
 _RUN_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -247,12 +254,12 @@ class MhCard(QFrame):
 
 
 class MHDesktopWindow(QMainWindow):
-    """Mediazz Hub Monochrome 3D-Style Desktop Dashboard."""
+    """MH Assistant Monochrome 3D-Style Desktop Dashboard."""
 
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("MH Computer Assistant — Mediazz Hub")
-        self.setMinimumSize(860, 620)
+        self.setWindowTitle("MH Assistant — Intelligent Remote Control")
+        self.setMinimumSize(900, 650)
         self.setWindowIcon(_create_tray_icon())
 
         self._qr_json = ""
@@ -372,9 +379,9 @@ class MHDesktopWindow(QMainWindow):
             h_layout.addWidget(badge)
 
         title_col = QVBoxLayout()
-        title_lbl = QLabel("MH Computer Assistant")
+        title_lbl = QLabel("MH Assistant")
         title_lbl.setObjectName("TitleLabel")
-        sub_lbl = QLabel("Mediazz Hub • Secure Remote Desktop & Voice Host")
+        sub_lbl = QLabel("Intelligent Remote Control • Secure Desktop & Voice Host")
         sub_lbl.setObjectName("MutedLabel")
         title_col.addWidget(title_lbl)
         title_col.addWidget(sub_lbl)
@@ -484,9 +491,113 @@ class MHDesktopWindow(QMainWindow):
         l_layout.addWidget(self.log_box, 1)
 
         mid_row.addWidget(log_card, 1)
-        layout.addLayout(mid_row, 1)
+
+        tabs = QTabWidget()
+        tabs.setStyleSheet(
+            "QTabWidget::pane { border: none; } QTabBar::tab { background: #16161A; color: #A1A1AA; padding: 8px 18px; border-radius: 8px; margin-right: 6px; } QTabBar::tab:selected { background: #FFFFFF; color: #000000; font-weight: 700; }"
+        )
+        dash_tab = QWidget()
+        dash_tab.setLayout(mid_row)
+        tabs.addTab(dash_tab, "Dashboard")
+        tabs.addTab(self._build_computers_tab(), "Computers (PC-to-PC)")
+        tabs.addTab(self._build_apps_tab(), "Installed Apps")
+
+        layout.addWidget(tabs, 1)
 
         self.setCentralWidget(root)
+
+    def _build_computers_tab(self) -> QWidget:
+        tab = QWidget()
+        v = QVBoxLayout(tab)
+        card = MhCard()
+        c_layout = QVBoxLayout(card)
+        c_layout.setContentsMargins(18, 16, 18, 16)
+        c_layout.setSpacing(10)
+
+        hdr = QLabel("CONNECT TO ANOTHER MH ASSISTANT PC")
+        hdr.setObjectName("SectionHeader")
+        c_layout.addWidget(hdr)
+
+        self.pc_relay_input = QLineEdit(DEFAULT_CLOUDFLARE_RELAY)
+        self.pc_relay_input.setPlaceholderText("Relay URL (e.g. wss://relay.mediazhub.com)")
+        self.pc_host_input = QLineEdit()
+        self.pc_host_input.setPlaceholderText("Remote PC Host ID (e.g. office-pc)")
+        self.pc_token_input = QLineEdit()
+        self.pc_token_input.setPlaceholderText("Paired Token (from remote PC)")
+        self.pc_token_input.setEchoMode(QLineEdit.EchoMode.Password)
+        for inp in (self.pc_relay_input, self.pc_host_input, self.pc_token_input):
+            inp.setStyleSheet(
+                "background:#0E0E10; color:#FFF; border:1px solid rgba(255,255,255,0.14); border-radius:8px; padding:8px;"
+            )
+            c_layout.addWidget(inp)
+
+        connect_pc_btn = QPushButton("Connect & Operate Remote PC")
+        connect_pc_btn.setObjectName("PrimaryBtn")
+        connect_pc_btn.clicked.connect(self._open_remote_pc)
+        c_layout.addWidget(connect_pc_btn)
+        c_layout.addStretch(1)
+        v.addWidget(card)
+        return tab
+
+    def _open_remote_pc(self) -> None:
+        host_id = self.pc_host_input.text().strip()
+        token = self.pc_token_input.text().strip()
+        relay = self.pc_relay_input.text().strip() or DEFAULT_CLOUDFLARE_RELAY
+        if not host_id or not token:
+            self.status_lbl.setText("Enter Remote PC Host ID and Token to connect.")
+            return
+        dlg = RemotePcControlDialog(
+            relay_url=relay,
+            target_host_id=host_id,
+            controller_device_id=f"pc-{get_lan_ip().replace('.', '-')}",
+            token=token,
+            parent=self,
+        )
+        dlg.exec()
+
+    def _build_apps_tab(self) -> QWidget:
+        tab = QWidget()
+        v = QVBoxLayout(tab)
+        card = MhCard()
+        a_layout = QVBoxLayout(card)
+        a_layout.setContentsMargins(18, 16, 18, 16)
+        a_layout.setSpacing(10)
+
+        top = QHBoxLayout()
+        self.apps_search = QLineEdit()
+        self.apps_search.setPlaceholderText("Search installed applications on this PC...")
+        self.apps_search.setStyleSheet(
+            "background:#0E0E10; color:#FFF; border:1px solid rgba(255,255,255,0.14); border-radius:8px; padding:8px;"
+        )
+        self.apps_search.textChanged.connect(self._filter_apps_list)
+        refresh_btn = QPushButton("Refresh")
+        refresh_btn.setObjectName("SecondaryBtn")
+        refresh_btn.clicked.connect(self._reload_apps_list)
+        top.addWidget(self.apps_search, 1)
+        top.addWidget(refresh_btn)
+        a_layout.addLayout(top)
+
+        self.apps_list_widget = QListWidget()
+        self.apps_list_widget.setStyleSheet(
+            "background:#0E0E10; color:#E5E5EA; border:1px solid rgba(255,255,255,0.08); border-radius:10px; padding:6px;"
+        )
+        a_layout.addWidget(self.apps_list_widget, 1)
+        v.addWidget(card)
+        self._all_apps = discover_installed_apps()
+        self._filter_apps_list("")
+        return tab
+
+    def _reload_apps_list(self) -> None:
+        self._all_apps = discover_installed_apps()
+        self._filter_apps_list(self.apps_search.text())
+
+    def _filter_apps_list(self, text: str) -> None:
+        q = text.strip().lower()
+        self.apps_list_widget.clear()
+        for app in self._all_apps:
+            if not q or q in app.name.lower() or q in app.publisher.lower():
+                label = f"{app.name}" + (f"  ({app.version})" if app.version else "")
+                self.apps_list_widget.addItem(label)
 
     def _setup_tray(self) -> None:
         self.tray = QSystemTrayIcon(_create_tray_icon(), self)
@@ -633,9 +744,46 @@ class MHDesktopWindow(QMainWindow):
         event.ignore()
         self.hide()
         self.tray.showMessage(
-            "MH Computer Assistant",
+            "MH Assistant",
             "Running in background tray. Double-click tray icon to reopen.",
         )
+
+
+def _show_desktop_splash(win: MHDesktopWindow) -> None:
+    splash = QDialog()
+    splash.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.SplashScreen)
+    splash.setFixedSize(420, 260)
+    splash.setStyleSheet(
+        "QDialog { background-color: #0E0E10; border: 1px solid rgba(255,255,255,0.16); border-radius: 18px; }"
+    )
+    v = QVBoxLayout(splash)
+    v.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    v.setSpacing(12)
+    logo_path = _resolve_logo_path()
+    if logo_path is not None:
+        svg = QSvgWidget(str(logo_path))
+        svg.setFixedSize(72, 72)
+        v.addWidget(svg, alignment=Qt.AlignmentFlag.AlignCenter)
+    t = QLabel("MH Assistant")
+    t.setStyleSheet("font-size: 24px; font-weight: 800; color: #FFFFFF;")
+    t.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    sub = QLabel("Intelligent Remote Control")
+    sub.setStyleSheet("font-size: 12px; color: #8E8E93;")
+    sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    bar = QProgressBar()
+    bar.setRange(0, 0)
+    bar.setFixedWidth(220)
+    bar.setStyleSheet("QProgressBar { background:#1C1C20; border-radius:4px; height:6px; } QProgressBar::chunk { background:#3B82F6; border-radius:4px; }")
+    v.addWidget(t)
+    v.addWidget(sub)
+    v.addWidget(bar, alignment=Qt.AlignmentFlag.AlignCenter)
+    splash.show()
+
+    def _finish() -> None:
+        splash.close()
+        win.show()
+
+    QTimer.singleShot(1100, _finish)
 
 
 def _acquire_single_instance_mutex() -> object | None:
@@ -662,7 +810,7 @@ def main() -> int:
     app.setQuitOnLastWindowClosed(False)
     win = MHDesktopWindow()
     if "--minimized" not in sys.argv:
-        win.show()
+        _show_desktop_splash(win)
     return app.exec()
 
 

@@ -59,6 +59,9 @@ class SignalingEnvelope(BaseModel):
         "disconnect",
         "wake_request",
         "wake_status",
+        "list_apps",
+        "apps_list",
+        "launch_app",
     ]
     sender_id: str
     target_id: str | None = None

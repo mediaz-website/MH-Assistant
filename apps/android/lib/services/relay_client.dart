@@ -43,6 +43,8 @@ class RelayClient {
   final _errorController = StreamController<String>.broadcast();
   final _taskController = StreamController<Map<String, dynamic>>.broadcast();
   final _voiceResponseController = StreamController<VoiceReply>.broadcast();
+  final _appsController =
+      StreamController<List<Map<String, dynamic>>>.broadcast();
 
   RelayConnectionState _state = RelayConnectionState.disconnected;
   String? _latestHostLanUrl;
@@ -55,6 +57,7 @@ class RelayClient {
   Stream<String> get errorStream => _errorController.stream;
   Stream<Map<String, dynamic>> get taskStream => _taskController.stream;
   Stream<VoiceReply> get voiceResponseStream => _voiceResponseController.stream;
+  Stream<List<Map<String, dynamic>>> get appsStream => _appsController.stream;
 
   void _setState(RelayConnectionState next) {
     _state = next;
@@ -128,6 +131,11 @@ class RelayClient {
         if (text != null && text.isNotEmpty) {
           _voiceResponseController.add(VoiceReply(text: text, lang: lang));
         }
+      } else if (msgType == 'apps_list') {
+        final rawApps = (payload['apps'] as List<dynamic>?) ?? [];
+        _appsController.add(
+          rawApps.whereType<Map<String, dynamic>>().toList(),
+        );
       } else if (msgType == 'frame') {
         final b64 = payload['data_b64'] as String?;
         final meta = (payload['meta'] as Map<String, dynamic>?) ?? {};
@@ -223,6 +231,28 @@ class RelayClient {
         'step_id': ?stepId,
         'approved': approved,
       },
+    );
+  }
+
+  void requestInstalledApps({bool refresh = false}) {
+    final dev = _activeDevice;
+    if (dev == null || _state != RelayConnectionState.connected) return;
+    _sendEnvelope(
+      msgType: 'list_apps',
+      senderId: dev.deviceId,
+      targetId: dev.hostId,
+      payload: {'refresh': refresh},
+    );
+  }
+
+  void launchInstalledApp(String appIdOrName) {
+    final dev = _activeDevice;
+    if (dev == null || _state != RelayConnectionState.connected) return;
+    _sendEnvelope(
+      msgType: 'launch_app',
+      senderId: dev.deviceId,
+      targetId: dev.hostId,
+      payload: {'app_id': appIdOrName},
     );
   }
 

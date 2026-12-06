@@ -33,13 +33,19 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
 
     final store = InMemoryTokenStore();
-    await tester.pumpWidget(MhComputerAssistantApp(tokenStore: store));
+    await tester.pumpWidget(
+      MhComputerAssistantApp(tokenStore: store, showSplash: false),
+    );
     await tester.pumpAndSettle();
 
-    expect(find.text('MH Computer Assistant'), findsOneWidget);
+    expect(find.text('MH Assistant'), findsWidgets);
+    expect(find.text('QUICK ACTIONS'), findsOneWidget);
+
+    // Switch to Devices tab and open Pairing screen
+    await tester.tap(find.text('Devices'));
+    await tester.pumpAndSettle();
     expect(find.text('PAIRED COMPUTERS (0)'), findsOneWidget);
 
-    // Open Pairing screen and add a device
     await tester.tap(find.text('Pair PC'));
     await tester.pumpAndSettle();
 

@@ -3,9 +3,12 @@ import 'package:app_links/app_links.dart';
 import 'package:material_ui/material_ui.dart';
 import 'models/device.dart';
 import 'screens/connect_screen.dart';
+import 'screens/home_dashboard_screen.dart';
+import 'screens/installed_apps_screen.dart';
 import 'screens/pairing_screen.dart';
 import 'screens/remote_desktop_screen.dart';
 import 'screens/settings_screen.dart';
+import 'screens/splash_screen.dart';
 import 'screens/task_center_screen.dart';
 import 'screens/voice_screen.dart';
 import 'services/relay_client.dart';
@@ -20,8 +23,13 @@ void main() {
 
 class MhComputerAssistantApp extends StatefulWidget {
   final TokenStore tokenStore;
+  final bool showSplash;
 
-  const MhComputerAssistantApp({super.key, required this.tokenStore});
+  const MhComputerAssistantApp({
+    super.key,
+    required this.tokenStore,
+    this.showSplash = true,
+  });
 
   @override
   State<MhComputerAssistantApp> createState() => _MhComputerAssistantAppState();
@@ -36,6 +44,7 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
   FramePacket? _latestFrame;
 
   int _tabIndex = 0;
+  bool _splashDone = false;
   bool _darkMode = true;
   bool _largeTargets = false;
   double _textScale = 1.0;
@@ -49,6 +58,7 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
   @override
   void initState() {
     super.initState();
+    _splashDone = !widget.showSplash;
     WidgetsBinding.instance.addObserver(this);
     _loadDevices();
     _initDeepLinks();
@@ -193,7 +203,7 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'MH Computer Assistant',
+      title: 'MH Assistant',
       debugShowCheckedModeBanner: false,
       theme: MhTheme.light(),
       darkTheme: MhTheme.dark(),
@@ -205,137 +215,211 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
           child: child ?? const SizedBox.shrink(),
         );
       },
-      home: Builder(
-        builder: (navContext) {
-          final isRemoteLandscape = _tabIndex == 1 &&
-              MediaQuery.of(navContext).orientation == Orientation.landscape;
-          return Scaffold(
-            appBar: isRemoteLandscape
-                ? null
-                : AppBar(
-                    title: Text(
-                      [
-                        'Connect',
-                        'Remote Desktop',
-                        'Voice Assistant',
-                        'Task Center',
-                        'Security & Settings',
-                      ][_tabIndex],
-                    ),
+      home: !_splashDone
+          ? MhSplashScreen(
+              onFinished: () {
+                if (mounted) setState(() => _splashDone = true);
+              },
+            )
+          : Builder(
+              builder: (navContext) {
+                final isRemoteLandscape = _tabIndex == 2 &&
+                    MediaQuery.of(navContext).orientation ==
+                        Orientation.landscape;
+                return Scaffold(
+                  appBar: isRemoteLandscape
+                      ? null
+                      : AppBar(
+                          title: Text(
+                            const [
+                              'MH Assistant',
+                              'Devices',
+                              'Remote Desktop',
+                              'Assistant',
+                              'Settings',
+                            ][_tabIndex],
+                          ),
+                          actions: _tabIndex == 3
+                              ? [
+                                  IconButton(
+                                    tooltip: 'Task Center',
+                                    onPressed: () {
+                                      Navigator.of(navContext).push(
+                                        MaterialPageRoute(
+                                          builder: (_) => Scaffold(
+                                            appBar: AppBar(
+                                              title: const Text('Task Center'),
+                                            ),
+                                            body: TaskCenterScreen(
+                                              tasks: _tasks,
+                                              onApproval:
+                                                  _relay.sendTaskApproval,
+                                              onCancelTask: (_) =>
+                                                  _relay.sendCancelCommand(),
+                                            ),
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                    icon: const Icon(Icons.checklist_rtl),
+                                  ),
+                                ]
+                              : null,
+                        ),
+                  body: IndexedStack(
+                    index: _tabIndex,
+                    children: [
+                      HomeDashboardScreen(
+                        devices: _devices,
+                        activeDevice: _relay.activeDevice,
+                        connectionState: _connState,
+                        onQuickConnect: (dev) async {
+                          await _relay.connect(dev);
+                          if (mounted) setState(() => _tabIndex = 2);
+                        },
+                        onDisconnect: () => _relay.disconnect(),
+                        onOpenRemote: () => setState(() => _tabIndex = 2),
+                        onOpenVoice: () => setState(() => _tabIndex = 3),
+                        onOpenTextCommand: () => setState(() => _tabIndex = 3),
+                        onOpenWake: () => setState(() => _tabIndex = 1),
+                        onOpenSettings: () => setState(() => _tabIndex = 4),
+                        onAddComputer: () {
+                          Navigator.of(navContext).push(
+                            MaterialPageRoute(
+                              builder: (_) =>
+                                  PairingScreen(onPaired: _addPairedDevice),
+                            ),
+                          );
+                        },
+                      ),
+                      ConnectScreen(
+                        devices: _devices,
+                        activeDevice: _relay.activeDevice,
+                        connectionState: _connState,
+                        largeTargets: _largeTargets,
+                        onOpenPairing: () {
+                          Navigator.of(navContext).push(
+                            MaterialPageRoute(
+                              builder: (_) =>
+                                  PairingScreen(onPaired: _addPairedDevice),
+                            ),
+                          );
+                        },
+                        onConnect: (dev) async {
+                          await _relay.connect(dev);
+                          if (mounted) setState(() => _tabIndex = 2);
+                        },
+                        onDisconnect: () => _relay.disconnect(),
+                        onLockSession: () => _relay.sendInput(
+                          const RemoteInputEvent(eventType: 'lock_session'),
+                        ),
+                        onRevokeDevice: _revokeDevice,
+                        onUpdateDevice: _addPairedDevice,
+                        onOpenApps: (dev) {
+                          Navigator.of(navContext).push(
+                            MaterialPageRoute(
+                              builder: (_) => InstalledAppsScreen(
+                                hostName: dev.hostName,
+                                isConnected: _connState ==
+                                        RelayConnectionState.connected &&
+                                    _relay.activeDevice?.hostId == dev.hostId,
+                                appsStream: _relay.appsStream,
+                                onRefreshApps: (refresh) => _relay
+                                    .requestInstalledApps(refresh: refresh),
+                                onLaunchApp: _relay.launchInstalledApp,
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                      RemoteDesktopScreen(
+                        activeDevice: _relay.activeDevice,
+                        connectionState: _connState,
+                        latestFrame: _latestFrame,
+                        onSendInput: _relay.sendInput,
+                        onChangeQuality: _relay.sendQualityPreset,
+                        onVoiceCommand: _relay.sendVoiceCommand,
+                        onDisconnect: () => _relay.disconnect(),
+                      ),
+                      VoiceScreen(
+                        isConnected:
+                            _connState == RelayConnectionState.connected,
+                        spokenResponseStream: _relay.voiceResponseStream,
+                        onSubmitCommand: (text) {
+                          _handleTaskUpdate({
+                            'task_id':
+                                'cmd-${DateTime.now().millisecondsSinceEpoch}',
+                            'title': text,
+                            'state':
+                                _connState == RelayConnectionState.connected
+                                    ? 'understanding'
+                                    : 'queued',
+                            'message':
+                                _connState == RelayConnectionState.connected
+                                    ? 'Sent to Windows agent'
+                                    : 'Waiting for connection',
+                          });
+                          _relay.sendVoiceCommand(text);
+                        },
+                        onCancelCommand: _relay.sendCancelCommand,
+                      ),
+                      SettingsScreen(
+                        devices: _devices,
+                        darkMode: _darkMode,
+                        largeTargets: _largeTargets,
+                        textScale: _textScale,
+                        suggestedUpdateUrl: _relay.latestHostLanUrl,
+                        onToggleDarkMode: (v) => setState(() => _darkMode = v),
+                        onToggleLargeTargets: (v) =>
+                            setState(() => _largeTargets = v),
+                        onChangeTextScale: (v) =>
+                            setState(() => _textScale = v),
+                        onRevokeDevice: _revokeDevice,
+                        onSignOutAll: _signOutAll,
+                      ),
+                    ],
                   ),
-          body: IndexedStack(
-            index: _tabIndex,
-            children: [
-              ConnectScreen(
-                devices: _devices,
-                activeDevice: _relay.activeDevice,
-                connectionState: _connState,
-                largeTargets: _largeTargets,
-                onOpenPairing: () {
-                  Navigator.of(navContext).push(
-                    MaterialPageRoute(
-                      builder: (_) => PairingScreen(onPaired: _addPairedDevice),
-                    ),
-                  );
-                },
-                onConnect: (dev) async {
-                  await _relay.connect(dev);
-                  if (mounted) setState(() => _tabIndex = 1);
-                },
-                onDisconnect: () => _relay.disconnect(),
-                onLockSession: () => _relay.sendInput(
-                  const RemoteInputEvent(eventType: 'lock_session'),
-                ),
-                onRevokeDevice: _revokeDevice,
-                onUpdateDevice: _addPairedDevice,
-              ),
-              RemoteDesktopScreen(
-                activeDevice: _relay.activeDevice,
-                connectionState: _connState,
-                latestFrame: _latestFrame,
-                onSendInput: _relay.sendInput,
-                onChangeQuality: _relay.sendQualityPreset,
-                onVoiceCommand: _relay.sendVoiceCommand,
-                onDisconnect: () => _relay.disconnect(),
-              ),
-              VoiceScreen(
-                isConnected: _connState == RelayConnectionState.connected,
-                spokenResponseStream: _relay.voiceResponseStream,
-                onSubmitCommand: (text) {
-                  _handleTaskUpdate({
-                    'task_id': 'cmd-${DateTime.now().millisecondsSinceEpoch}',
-                    'title': text,
-                    'state': _connState == RelayConnectionState.connected
-                        ? 'understanding'
-                        : 'queued',
-                    'message': _connState == RelayConnectionState.connected
-                        ? 'Sent to Windows agent'
-                        : 'Waiting for connection',
-                  });
-                  _relay.sendVoiceCommand(text);
-                },
-                onCancelCommand: _relay.sendCancelCommand,
-              ),
-              TaskCenterScreen(
-                tasks: _tasks,
-                onApproval: _relay.sendTaskApproval,
-                onCancelTask: (_) => _relay.sendCancelCommand(),
-              ),
-              SettingsScreen(
-                devices: _devices,
-                darkMode: _darkMode,
-                largeTargets: _largeTargets,
-                textScale: _textScale,
-                suggestedUpdateUrl: _relay.latestHostLanUrl,
-                onToggleDarkMode: (v) => setState(() => _darkMode = v),
-                onToggleLargeTargets: (v) => setState(() => _largeTargets = v),
-                onChangeTextScale: (v) => setState(() => _textScale = v),
-                onRevokeDevice: _revokeDevice,
-                onSignOutAll: _signOutAll,
-              ),
-            ],
-          ),
-          bottomNavigationBar: isRemoteLandscape
-              ? null
-              : NavigationBar(
-                  selectedIndex: _tabIndex,
-            onDestinationSelected: (idx) {
-              setState(() => _tabIndex = idx);
-              if (idx == 1) {
-                _relay.sendLifecyclePaused(false);
-              }
-            },
-            destinations: const [
-              NavigationDestination(
-                icon: Icon(Icons.devices_outlined),
-                selectedIcon: Icon(Icons.devices),
-                label: 'Connect',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.desktop_windows_outlined),
-                selectedIcon: Icon(Icons.desktop_windows),
-                label: 'Remote',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.mic_none),
-                selectedIcon: Icon(Icons.mic),
-                label: 'Voice',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.checklist_rtl),
-                selectedIcon: Icon(Icons.checklist),
-                label: 'Tasks',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.security_outlined),
-                selectedIcon: Icon(Icons.security),
-                label: 'Settings',
-              ),
-            ],
-          ),
-        );
-      },
-    ),
+                  bottomNavigationBar: isRemoteLandscape
+                      ? null
+                      : NavigationBar(
+                          selectedIndex: _tabIndex,
+                          onDestinationSelected: (idx) {
+                            setState(() => _tabIndex = idx);
+                            if (idx == 2) {
+                              _relay.sendLifecyclePaused(false);
+                            }
+                          },
+                          destinations: const [
+                            NavigationDestination(
+                              icon: Icon(Icons.home_outlined),
+                              selectedIcon: Icon(Icons.home_rounded),
+                              label: 'Home',
+                            ),
+                            NavigationDestination(
+                              icon: Icon(Icons.devices_outlined),
+                              selectedIcon: Icon(Icons.devices),
+                              label: 'Devices',
+                            ),
+                            NavigationDestination(
+                              icon: Icon(Icons.desktop_windows_outlined),
+                              selectedIcon: Icon(Icons.desktop_windows),
+                              label: 'Remote',
+                            ),
+                            NavigationDestination(
+                              icon: Icon(Icons.auto_awesome_outlined),
+                              selectedIcon: Icon(Icons.auto_awesome),
+                              label: 'Assistant',
+                            ),
+                            NavigationDestination(
+                              icon: Icon(Icons.security_outlined),
+                              selectedIcon: Icon(Icons.security),
+                              label: 'Settings',
+                            ),
+                          ],
+                        ),
+                );
+              },
+            ),
     );
   }
 }

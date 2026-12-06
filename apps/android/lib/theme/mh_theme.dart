@@ -8,6 +8,8 @@ class MhTheme {
   static const Color elevatedCharcoal = Color(0xFF1D1D21);
   static const Color mutedGrey = Color(0xFF8E8E93);
   static const Color borderDark = Color(0xFF2C2C32);
+  static const Color electricBlue = Color(0xFF3B82F6);
+  static const Color silverAccent = Color(0xFFE5E7EB);
 
   static const Color lightCanvas = Color(0xFFF4F4F6);
   static const Color lightCard = Color(0xFFFFFFFF);
@@ -130,20 +132,33 @@ class MhSurfaceCard extends StatelessWidget {
 
     final content = Container(
       decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(16),
+        gradient: isDark
+            ? const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [Color(0xFF1A1A1F), Color(0xFF111114)],
+              )
+            : null,
+        color: isDark ? null : bg,
+        borderRadius: BorderRadius.circular(18),
         border: Border.all(color: topHighlight, width: 1),
         boxShadow: [
           BoxShadow(
             color: shadowColor,
-            blurRadius: 14,
-            offset: const Offset(0, 6),
+            blurRadius: 18,
+            offset: const Offset(0, 8),
           ),
+          if (isDark)
+            BoxShadow(
+              color: Colors.white.withValues(alpha: 0.03),
+              blurRadius: 1,
+              offset: const Offset(0, -1),
+            ),
         ],
       ),
       child: Material(
         type: MaterialType.transparency,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(18),
         child: Padding(
           padding: padding,
           child: child,

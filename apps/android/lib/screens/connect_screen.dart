@@ -15,6 +15,7 @@ class ConnectScreen extends StatefulWidget {
   final VoidCallback onLockSession;
   final ValueChanged<PairedDevice> onRevokeDevice;
   final ValueChanged<PairedDevice>? onUpdateDevice;
+  final ValueChanged<PairedDevice>? onOpenApps;
   final Future<void> Function(PairedDevice)? onPowerOn;
 
   const ConnectScreen({
@@ -29,6 +30,7 @@ class ConnectScreen extends StatefulWidget {
     required this.onLockSession,
     required this.onRevokeDevice,
     this.onUpdateDevice,
+    this.onOpenApps,
     this.onPowerOn,
   });
 
@@ -89,6 +91,35 @@ class _ConnectScreenState extends State<ConnectScreen> {
         return 'WoL: Sleep-only';
       default:
         return 'WoL: Not supported';
+    }
+  }
+
+  Future<void> _renameDeviceDialog(PairedDevice dev) async {
+    final ctrl = TextEditingController(text: dev.hostName);
+    final newName = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Rename Computer'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(labelText: 'Computer Name'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (newName != null && newName.isNotEmpty) {
+      widget.onUpdateDevice?.call(dev.copyWith(hostName: newName));
     }
   }
 
@@ -235,7 +266,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'MH Computer Assistant',
+                      'MH Assistant',
                       style: Theme.of(context).textTheme.titleMedium?.copyWith(
                             fontWeight: FontWeight.w700,
                           ),
@@ -245,7 +276,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
                       activeDevice != null &&
                               connectionState == RelayConnectionState.connected
                           ? 'Connected to ${activeDevice.hostName}'
-                          : 'Mediazz Hub • Secure Remote Control',
+                          : 'Intelligent Remote Control',
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
                             color: MhTheme.mutedGrey,
                           ),
@@ -383,16 +414,25 @@ class _ConnectScreenState extends State<ConnectScreen> {
                           ),
                         ),
                         IconButton(
+                          tooltip: 'Rename computer',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => _renameDeviceDialog(dev),
+                          icon: const Icon(Icons.edit_outlined,
+                              size: 20, color: MhTheme.mutedGrey),
+                        ),
+                        IconButton(
                           tooltip: 'Power ON Setup',
+                          visualDensity: VisualDensity.compact,
                           onPressed: () => _openPowerSetupDialog(dev),
                           icon: const Icon(Icons.bolt_outlined,
-                              color: MhTheme.mutedGrey),
+                              size: 20, color: MhTheme.mutedGrey),
                         ),
                         IconButton(
                           tooltip: 'Revoke device',
+                          visualDensity: VisualDensity.compact,
                           onPressed: () => onRevokeDevice(dev),
                           icon: const Icon(Icons.delete_outline,
-                              color: MhTheme.mutedGrey),
+                              size: 20, color: MhTheme.mutedGrey),
                         ),
                       ],
                     ),
@@ -460,13 +500,31 @@ class _ConnectScreenState extends State<ConnectScreen> {
                       children: [
                         Expanded(
                           child: isConnected
-                              ? OutlinedButton.icon(
-                                  onPressed: onDisconnect,
-                                  style: OutlinedButton.styleFrom(
-                                    minimumSize: Size(0, minHeight),
-                                  ),
-                                  icon: const Icon(Icons.link_off),
-                                  label: const Text('Disconnect'),
+                              ? Row(
+                                  children: [
+                                    Expanded(
+                                      child: OutlinedButton.icon(
+                                        onPressed: onDisconnect,
+                                        style: OutlinedButton.styleFrom(
+                                          minimumSize: Size(0, minHeight),
+                                        ),
+                                        icon: const Icon(Icons.link_off),
+                                        label: const Text('Disconnect'),
+                                      ),
+                                    ),
+                                    if (widget.onOpenApps != null) ...[
+                                      const SizedBox(width: 8),
+                                      FilledButton.tonalIcon(
+                                        onPressed: () =>
+                                            widget.onOpenApps!(dev),
+                                        style: FilledButton.styleFrom(
+                                          minimumSize: Size(0, minHeight),
+                                        ),
+                                        icon: const Icon(Icons.apps_rounded),
+                                        label: const Text('Apps'),
+                                      ),
+                                    ],
+                                  ],
                                 )
                               : FilledButton.icon(
                                   onPressed: isConnecting
