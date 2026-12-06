@@ -425,7 +425,7 @@ def build_live_host_app(
             Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "MH-Assistant" / "MH-Assistant.exe",
         ]
         if getattr(sys, "frozen", False):
-            candidates.insert(0, Path(sys.executable))
+            candidates.append(Path(sys.executable))
         for p in candidates:
             if p.exists() and p.is_file():
                 return p
