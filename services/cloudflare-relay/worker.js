@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { WEB_CONSOLE_HTML } from "./web_console_html.js";
 
 export class RelayRoom extends DurableObject {
   constructor(ctx, env) {
@@ -117,6 +118,12 @@ export class RelayRoom extends DurableObject {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.pathname === "/" || url.pathname === "/web") {
+      return new Response(WEB_CONSOLE_HTML, {
+        status: 200,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    }
     if (url.pathname === "/health") {
       return Response.json({
         status: "ok",
