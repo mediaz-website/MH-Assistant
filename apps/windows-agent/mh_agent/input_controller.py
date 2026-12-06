@@ -164,7 +164,11 @@ class WindowsInputBackend:
                         )
                     ),
                 )
-                self._user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))
+                sent = self._user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))
+                if sent == 0:
+                    err = ctypes.get_last_error() or self._user32.GetLastError()
+                    print(f"[input] SendInput mouse_button({button}, {down}) failed err={err}, trying mouse_event", flush=True)
+                    self._user32.mouse_event(flag, 0, 0, 0, 0)
 
     def mouse_scroll(self, delta_y: int) -> None:
         with _active_input_desktop():
