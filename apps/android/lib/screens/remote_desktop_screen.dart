@@ -30,6 +30,8 @@ class RemoteDesktopScreen extends StatefulWidget {
 }
 
 class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
+  bool _touchEnabled = true;
+  bool _voiceEnabled = true;
   bool _showKeyboard = false;
   bool _landscape = false;
   bool _privacyBlackScreen = false;
@@ -163,6 +165,7 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
     Size boxSize, {
     String button = 'left',
   }) {
+    if (!_touchEnabled) return;
     if (boxSize.width <= 0 || boxSize.height <= 0) return;
     final nx = (localPos.dx / boxSize.width).clamp(0.0, 1.0);
     final ny = (localPos.dy / boxSize.height).clamp(0.0, 1.0);
@@ -254,6 +257,54 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
             ),
           ),
         ),
+        // Input Mode ON/OFF Bar (Touch / Voice / Typing)
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          color: MhTheme.elevatedCharcoal,
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                FilterChip(
+                  avatar: Icon(
+                    _touchEnabled ? Icons.touch_app : Icons.do_not_touch,
+                    size: 16,
+                  ),
+                  label: Text('Touch: ${_touchEnabled ? "ON" : "OFF"}'),
+                  selected: _touchEnabled,
+                  onSelected: (v) => setState(() => _touchEnabled = v),
+                ),
+                const SizedBox(width: 8),
+                FilterChip(
+                  avatar: Icon(
+                    _voiceEnabled ? Icons.mic : Icons.mic_off,
+                    size: 16,
+                  ),
+                  label: Text('Voice: ${_voiceEnabled ? "ON" : "OFF"}'),
+                  selected: _voiceEnabled,
+                  onSelected: (v) => setState(() {
+                    _voiceEnabled = v;
+                    if (!v && _holdingMic) {
+                      _holdingMic = false;
+                      _stt.stop();
+                    }
+                  }),
+                ),
+                const SizedBox(width: 8),
+                FilterChip(
+                  avatar: Icon(
+                    _showKeyboard ? Icons.keyboard : Icons.keyboard_alt_outlined,
+                    size: 16,
+                  ),
+                  label: Text('Typing: ${_showKeyboard ? "ON" : "OFF"}'),
+                  selected: _showKeyboard,
+                  onSelected: (v) => setState(() => _showKeyboard = v),
+                ),
+              ],
+            ),
+          ),
+        ),
         // Remote Screen Canvas + Floating Hold-to-Talk Mic
         Expanded(
           child: Stack(
@@ -332,7 +383,7 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                   },
                 ),
               ),
-              if (_holdingMic)
+              if (_voiceEnabled && _holdingMic)
                 Positioned(
                   left: 16,
                   right: 88,
@@ -353,9 +404,10 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                     ),
                   ),
                 ),
-              Positioned(
-                right: 16,
-                bottom: 16,
+              if (_voiceEnabled)
+                Positioned(
+                  right: 16,
+                  bottom: 16,
                 child: GestureDetector(
                   onLongPressStart: (_) => _startHoldMic(),
                   onLongPressEnd: (_) => _releaseHoldMic(),

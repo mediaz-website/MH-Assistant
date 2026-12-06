@@ -55,9 +55,15 @@ void main() {
     expect(find.text('POWER ON'), findsOneWidget);
     expect(find.textContaining('WoL:'), findsOneWidget);
 
-    // Switch to Remote tab and toggle Keyboard Overlay
+    // Switch to Remote tab and verify Touch / Voice / Typing toggles + Keyboard Overlay
     await tester.tap(find.text('Remote'));
     await tester.pumpAndSettle();
+    expect(find.text('Touch: ON'), findsOneWidget);
+    expect(find.text('Voice: ON'), findsOneWidget);
+    expect(find.text('Typing: OFF'), findsOneWidget);
+    await tester.tap(find.text('Touch: ON'));
+    await tester.pumpAndSettle();
+    expect(find.text('Touch: OFF'), findsOneWidget);
     await tester.tap(find.byTooltip('Keyboard Overlay'));
     await tester.pumpAndSettle();
     expect(find.text('ESC'), findsOneWidget);
