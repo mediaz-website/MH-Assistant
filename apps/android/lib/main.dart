@@ -514,6 +514,7 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
                         connectionState: _connState,
                         latestFrame: _latestFrame,
                         showOnScreenCursor: _prefs.showOnScreenCursor,
+                        cursorScale: _prefs.cursorScale,
                         onSendInput: _relay.sendInput,
                         onChangeQuality: _relay.sendQualityPreset,
                         onVoiceCommand: _relay.sendVoiceCommand,

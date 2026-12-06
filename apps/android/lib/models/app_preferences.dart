@@ -8,6 +8,7 @@ class AppPreferences {
 
   // Remote & Input
   final bool showOnScreenCursor;
+  final double cursorScale;
   final bool defaultTouchOn;
   final bool defaultTouchpadOn;
   final bool defaultTypingOn;
@@ -31,6 +32,7 @@ class AppPreferences {
     this.showQuickActions = true,
     this.showRecentComputers = true,
     this.showOnScreenCursor = true,
+    this.cursorScale = 1.0,
     this.defaultTouchOn = true,
     this.defaultTouchpadOn = false,
     this.defaultTypingOn = false,
@@ -51,6 +53,7 @@ class AppPreferences {
     bool? showQuickActions,
     bool? showRecentComputers,
     bool? showOnScreenCursor,
+    double? cursorScale,
     bool? defaultTouchOn,
     bool? defaultTouchpadOn,
     bool? defaultTypingOn,
@@ -70,6 +73,7 @@ class AppPreferences {
       showQuickActions: showQuickActions ?? this.showQuickActions,
       showRecentComputers: showRecentComputers ?? this.showRecentComputers,
       showOnScreenCursor: showOnScreenCursor ?? this.showOnScreenCursor,
+      cursorScale: cursorScale ?? this.cursorScale,
       defaultTouchOn: defaultTouchOn ?? this.defaultTouchOn,
       defaultTouchpadOn: defaultTouchpadOn ?? this.defaultTouchpadOn,
       defaultTypingOn: defaultTypingOn ?? this.defaultTypingOn,

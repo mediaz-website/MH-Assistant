@@ -14,6 +14,7 @@ class RemoteDesktopScreen extends StatefulWidget {
   final ValueChanged<String> onVoiceCommand;
   final VoidCallback onDisconnect;
   final bool showOnScreenCursor;
+  final double cursorScale;
 
   const RemoteDesktopScreen({
     super.key,
@@ -25,6 +26,7 @@ class RemoteDesktopScreen extends StatefulWidget {
     required this.onVoiceCommand,
     required this.onDisconnect,
     this.showOnScreenCursor = true,
+    this.cursorScale = 1.0,
   });
 
   @override
@@ -38,6 +40,7 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
   bool _showKeyboard = false;
   bool _landscape = false;
   Offset _cursorPos = const Offset(0.5, 0.5);
+  double _padMoveDist = 0.0;
   bool _privacyBlackScreen = false;
   bool _holdingMic = false;
   bool _sttReady = false;
@@ -478,16 +481,18 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                                       Builder(
                                         builder: (_) {
                                           final rect = _computeImageRect(size);
+                                          final cw = 18.0 * widget.cursorScale;
+                                          final ch = 22.0 * widget.cursorScale;
                                           return Positioned(
                                             left: (rect.left +
                                                     _cursorPos.dx * rect.width)
-                                                .clamp(0.0, size.width - 18),
+                                                .clamp(0.0, size.width - cw),
                                             top: (rect.top +
                                                     _cursorPos.dy * rect.height)
-                                                .clamp(0.0, size.height - 22),
+                                                .clamp(0.0, size.height - ch),
                                             child: IgnorePointer(
                                               child: CustomPaint(
-                                                size: const Size(18, 22),
+                                                size: Size(cw, ch),
                                                 painter: _ArrowCursorPainter(),
                                               ),
                                             ),
@@ -599,10 +604,18 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                     child: Column(
                       children: [
                         Expanded(
-                          child: GestureDetector(
+                          child: Listener(
                             behavior: HitTestBehavior.opaque,
-                            onPanUpdate: (d) => _moveTouchpadBy(d.delta),
-                            onTap: () => _clickTouchpad(button: 'left'),
+                            onPointerDown: (_) => _padMoveDist = 0.0,
+                            onPointerMove: (e) {
+                              _padMoveDist += e.delta.distance;
+                              _moveTouchpadBy(e.delta);
+                            },
+                            onPointerUp: (_) {
+                              if (_padMoveDist < 8.0) {
+                                _clickTouchpad(button: 'left');
+                              }
+                            },
                             child: const Center(
                               child: Text(
                                 'TOUCHPAD\nDrag: Move • Tap: Click',
@@ -774,14 +787,16 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
 class _ArrowCursorPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
+    final sx = size.width / 18.0;
+    final sy = size.height / 22.0;
     final path = Path()
       ..moveTo(0, 0)
-      ..lineTo(0, 17)
-      ..lineTo(4.5, 13.2)
-      ..lineTo(7.8, 20.5)
-      ..lineTo(10.5, 19.2)
-      ..lineTo(7.2, 12.0)
-      ..lineTo(13.0, 12.0)
+      ..lineTo(0, 17 * sy)
+      ..lineTo(4.5 * sx, 13.2 * sy)
+      ..lineTo(7.8 * sx, 20.5 * sy)
+      ..lineTo(10.5 * sx, 19.2 * sy)
+      ..lineTo(7.2 * sx, 12.0 * sy)
+      ..lineTo(13.0 * sx, 12.0 * sy)
       ..close();
 
     final fill = Paint()

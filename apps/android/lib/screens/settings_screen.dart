@@ -209,6 +209,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 onChanged: (v) => widget.onUpdatePrefs
                     ?.call(widget.prefs.copyWith(showOnScreenCursor: v)),
               ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text('Cursor Size'),
+                  Text('${widget.prefs.cursorScale.toStringAsFixed(1)}x'),
+                ],
+              ),
+              Slider(
+                min: 0.6,
+                max: 2.0,
+                divisions: 7,
+                value: widget.prefs.cursorScale,
+                onChanged: (v) => widget.onUpdatePrefs
+                    ?.call(widget.prefs.copyWith(cursorScale: v)),
+              ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('Default Touch Mode ON'),
