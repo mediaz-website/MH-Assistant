@@ -127,22 +127,21 @@ class WindowsInputBackend:
         w, h = self.screen_size()
         norm_x = max(0, min(65535, int(round(abs_x * 65535 / max(1, w - 1)))))
         norm_y = max(0, min(65535, int(round(abs_y * 65535 / max(1, h - 1)))))
-        with _active_input_desktop():
-            inp = _INPUT(
-                type=0,
-                union=_INPUT_UNION(
-                    mi=_MOUSEINPUT(
-                        dx=norm_x,
-                        dy=norm_y,
-                        mouseData=0,
-                        dwFlags=0x0001 | 0x8000,  # MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE
-                        time=0,
-                        dwExtraInfo=0,
-                    )
-                ),
-            )
-            self._user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))
-            self._user32.SetCursorPos(abs_x, abs_y)
+        inp = _INPUT(
+            type=0,
+            union=_INPUT_UNION(
+                mi=_MOUSEINPUT(
+                    dx=norm_x,
+                    dy=norm_y,
+                    mouseData=0,
+                    dwFlags=0x0001 | 0x8000,  # MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE
+                    time=0,
+                    dwExtraInfo=0,
+                )
+            ),
+        )
+        self._user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))
+        self._user32.SetCursorPos(abs_x, abs_y)
 
     def mouse_button(self, button: str, down: bool) -> None:
         flags = {
@@ -155,50 +154,57 @@ class WindowsInputBackend:
         }
         flag = flags.get((button.lower(), down))
         if flag is not None:
-            with _active_input_desktop():
-                inp = _INPUT(
-                    type=0,
-                    union=_INPUT_UNION(
-                        mi=_MOUSEINPUT(
-                            dx=0, dy=0, mouseData=0, dwFlags=flag, time=0, dwExtraInfo=0
-                        )
-                    ),
-                )
-                sent = self._user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))
-                if sent == 0:
-                    err = ctypes.get_last_error() or ctypes.windll.kernel32.GetLastError()
-                    print(f"[input] SendInput mouse_button({button}, {down}) failed err={err}, trying mouse_event", flush=True)
-                    self._user32.mouse_event(flag, 0, 0, 0, 0)
-
-    def mouse_scroll(self, delta_y: int) -> None:
-        with _active_input_desktop():
             inp = _INPUT(
                 type=0,
                 union=_INPUT_UNION(
                     mi=_MOUSEINPUT(
-                        dx=0,
-                        dy=0,
-                        mouseData=delta_y & 0xFFFFFFFF,
-                        dwFlags=0x0800,
-                        time=0,
-                        dwExtraInfo=0,
+                        dx=0, dy=0, mouseData=0, dwFlags=flag, time=0, dwExtraInfo=0
                     )
                 ),
             )
-            self._user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))
+            sent = self._user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))
+            if sent == 0:
+                err = ctypes.get_last_error() or ctypes.windll.kernel32.GetLastError()
+                print(
+                    f"[input] direct SendInput mouse_button({button}, {down}) failed err={err}, trying active desktop + mouse_event",
+                    flush=True,
+                )
+                with _active_input_desktop():
+                    sent2 = self._user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))
+                    if sent2 == 0:
+                        self._user32.mouse_event(flag, 0, 0, 0, 0)
+
+    def mouse_scroll(self, delta_y: int) -> None:
+        inp = _INPUT(
+            type=0,
+            union=_INPUT_UNION(
+                mi=_MOUSEINPUT(
+                    dx=0,
+                    dy=0,
+                    mouseData=delta_y & 0xFFFFFFFF,
+                    dwFlags=0x0800,
+                    time=0,
+                    dwExtraInfo=0,
+                )
+            ),
+        )
+        if self._user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT)) == 0:
+            with _active_input_desktop():
+                self._user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))
 
     def key_event(self, vk_code: int, down: bool) -> None:
         flag = 0 if down else 0x0002
-        with _active_input_desktop():
-            inp = _INPUT(
-                type=1,
-                union=_INPUT_UNION(
-                    ki=_KEYBDINPUT(
-                        wVk=vk_code, wScan=0, dwFlags=flag, time=0, dwExtraInfo=0
-                    )
-                ),
-            )
-            self._user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))
+        inp = _INPUT(
+            type=1,
+            union=_INPUT_UNION(
+                ki=_KEYBDINPUT(
+                    wVk=vk_code, wScan=0, dwFlags=flag, time=0, dwExtraInfo=0
+                )
+            ),
+        )
+        if self._user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT)) == 0:
+            with _active_input_desktop():
+                self._user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))
 
     def _send_unicode_char(self, ch: str) -> None:
         code = ord(ch)
