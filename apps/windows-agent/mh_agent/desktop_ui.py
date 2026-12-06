@@ -942,7 +942,8 @@ class MHDesktopWindow(QMainWindow):
 
 
 def _show_desktop_splash(win: MHDesktopWindow) -> None:
-    splash = QDialog()
+    splash = QDialog(win)
+    win._splash = splash
     splash.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.SplashScreen)
     splash.setFixedSize(420, 260)
     splash.setStyleSheet(
@@ -973,9 +974,12 @@ def _show_desktop_splash(win: MHDesktopWindow) -> None:
 
     def _finish() -> None:
         splash.close()
-        win.show()
+        win._splash = None
+        win.showNormal()
+        win.raise_()
+        win.activateWindow()
 
-    QTimer.singleShot(1100, _finish)
+    QTimer.singleShot(900, _finish)
 
 
 _ACTIVATE_SERVER_NAME = "MHAssistantActivate"
