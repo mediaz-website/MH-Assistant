@@ -247,6 +247,7 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
                   const RemoteInputEvent(eventType: 'lock_session'),
                 ),
                 onRevokeDevice: _revokeDevice,
+                onUpdateDevice: _addPairedDevice,
               ),
               RemoteDesktopScreen(
                 activeDevice: _relay.activeDevice,

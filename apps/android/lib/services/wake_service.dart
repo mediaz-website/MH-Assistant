@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import '../models/device.dart';
 
@@ -27,6 +28,27 @@ class WakeService {
     );
   }
 
+  /// Build SwitchBot Open API v1.1 HMAC-SHA256 signed headers.
+  static Map<String, String> buildSwitchBotHeaders({
+    required String token,
+    required String secret,
+    String? timestampMs,
+    String? nonce,
+  }) {
+    final t = timestampMs ?? DateTime.now().millisecondsSinceEpoch.toString();
+    final n = nonce ?? 'mh-$t';
+    final data = utf8.encode('$token$t$n');
+    final hmac = Hmac(sha256, utf8.encode(secret));
+    final sign = base64Encode(hmac.convert(data).bytes).toUpperCase();
+    return {
+      'Authorization': token,
+      'sign': sign,
+      't': t,
+      'nonce': n,
+      'Content-Type': 'application/json; charset=utf8',
+    };
+  }
+
   static Future<Map<String, dynamic>?> fetchPowerProfile(
     PairedDevice device,
   ) async {
@@ -43,10 +65,20 @@ class WakeService {
   }
 
   static Stream<WakeProgress> powerOnDevice(PairedDevice device) async* {
+    if (device.triggerType == 'switchbot') {
+      yield* _triggerSwitchBot(device);
+      return;
+    }
+    if (device.triggerType == 'webhook') {
+      yield* _triggerWebhook(device);
+      return;
+    }
+
     if (device.wolCapability == 'not_supported' && device.macAddress.isEmpty) {
       yield const WakeProgress(
         status: 'not_supported',
-        message: 'WoL not supported on this laptop configuration.',
+        message:
+            'WoL not supported. Tap Power Setup on card to configure SwitchBot Fingerbot or Webhook.',
         isError: true,
         isDone: true,
       );
@@ -179,6 +211,141 @@ class WakeService {
     yield const WakeProgress(
       status: 'waiting_for_host',
       message: 'Magic packet sent. Tap Connect once laptop finishes booting.',
+      isDone: true,
+    );
+  }
+
+  static Stream<WakeProgress> _triggerSwitchBot(PairedDevice device) async* {
+    if (device.switchbotToken.isEmpty ||
+        device.switchbotSecret.isEmpty ||
+        device.switchbotDeviceId.isEmpty) {
+      yield const WakeProgress(
+        status: 'failed',
+        message:
+            'SwitchBot Token, Secret & Device ID missing. Tap Power Setup on card.',
+        isError: true,
+        isDone: true,
+      );
+      return;
+    }
+
+    yield const WakeProgress(
+      status: 'sending_magic_packet',
+      message: 'Pressing laptop power button via SwitchBot Fingerbot...',
+    );
+
+    try {
+      final headers = buildSwitchBotHeaders(
+        token: device.switchbotToken.trim(),
+        secret: device.switchbotSecret.trim(),
+      );
+      final resp = await http
+          .post(
+            Uri.parse(
+              'https://api.switch-bot.com/v1.1/devices/${device.switchbotDeviceId.trim()}/commands',
+            ),
+            headers: headers,
+            body: jsonEncode({
+              'command': 'press',
+              'parameter': 'default',
+              'commandType': 'command',
+            }),
+          )
+          .timeout(const Duration(seconds: 8));
+      if (resp.statusCode != 200) {
+        yield WakeProgress(
+          status: 'failed',
+          message: 'SwitchBot API error (${resp.statusCode}). Check credentials.',
+          isError: true,
+          isDone: true,
+        );
+        return;
+      }
+      final body = jsonDecode(resp.body) as Map<String, dynamic>;
+      if ((body['statusCode'] as num?)?.toInt() != 100) {
+        yield WakeProgress(
+          status: 'failed',
+          message: 'SwitchBot error: ${body['message'] ?? body['statusCode']}',
+          isError: true,
+          isDone: true,
+        );
+        return;
+      }
+    } catch (e) {
+      yield WakeProgress(
+        status: 'failed',
+        message: 'SwitchBot request failed: $e',
+        isError: true,
+        isDone: true,
+      );
+      return;
+    }
+
+    yield const WakeProgress(
+      status: 'host_booting',
+      message: 'Fingerbot pressed power button! Laptop booting — tap Connect in ~20s.',
+      isDone: true,
+    );
+  }
+
+  static Stream<WakeProgress> _triggerWebhook(PairedDevice device) async* {
+    final rawUrl = device.webhookUrl.trim();
+    final uri = Uri.tryParse(rawUrl);
+    if (rawUrl.isEmpty ||
+        uri == null ||
+        !(uri.scheme == 'http' || uri.scheme == 'https')) {
+      yield const WakeProgress(
+        status: 'failed',
+        message: 'Invalid Webhook URL. Tap Power Setup on card.',
+        isError: true,
+        isDone: true,
+      );
+      return;
+    }
+
+    yield const WakeProgress(
+      status: 'sending_magic_packet',
+      message: 'Triggering Fingerbot webhook...',
+    );
+
+    try {
+      final headers = <String, String>{'Content-Type': 'application/json'};
+      if (device.webhookBearerToken.trim().isNotEmpty) {
+        headers['Authorization'] = 'Bearer ${device.webhookBearerToken.trim()}';
+      }
+      final resp = await http
+          .post(
+            uri,
+            headers: headers,
+            body: jsonEncode({
+              'action': 'power_on',
+              'host_id': device.hostId,
+              'device_id': device.deviceId,
+            }),
+          )
+          .timeout(const Duration(seconds: 8));
+      if (resp.statusCode >= 400) {
+        yield WakeProgress(
+          status: 'failed',
+          message: 'Webhook failed (${resp.statusCode}).',
+          isError: true,
+          isDone: true,
+        );
+        return;
+      }
+    } catch (e) {
+      yield WakeProgress(
+        status: 'failed',
+        message: 'Webhook error: $e',
+        isError: true,
+        isDone: true,
+      );
+      return;
+    }
+
+    yield const WakeProgress(
+      status: 'host_booting',
+      message: 'Fingerbot webhook triggered! Laptop booting — tap Connect in ~20s.',
       isDone: true,
     );
   }

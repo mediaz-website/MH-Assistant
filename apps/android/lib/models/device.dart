@@ -25,6 +25,12 @@ class PairedDevice {
   final String macAddress;
   final String wolCapability;
   final DateTime? lastSeen;
+  final String triggerType; // 'wol' | 'switchbot' | 'webhook'
+  final String switchbotToken;
+  final String switchbotSecret;
+  final String switchbotDeviceId;
+  final String webhookUrl;
+  final String webhookBearerToken;
 
   const PairedDevice({
     required this.hostId,
@@ -37,6 +43,12 @@ class PairedDevice {
     this.macAddress = '',
     this.wolCapability = 'sleep_only',
     this.lastSeen,
+    this.triggerType = 'wol',
+    this.switchbotToken = '',
+    this.switchbotSecret = '',
+    this.switchbotDeviceId = '',
+    this.webhookUrl = '',
+    this.webhookBearerToken = '',
   });
 
   PairedDevice copyWith({
@@ -46,6 +58,12 @@ class PairedDevice {
     String? macAddress,
     String? wolCapability,
     DateTime? lastSeen,
+    String? triggerType,
+    String? switchbotToken,
+    String? switchbotSecret,
+    String? switchbotDeviceId,
+    String? webhookUrl,
+    String? webhookBearerToken,
   }) {
     return PairedDevice(
       hostId: hostId,
@@ -58,6 +76,12 @@ class PairedDevice {
       macAddress: macAddress ?? this.macAddress,
       wolCapability: wolCapability ?? this.wolCapability,
       lastSeen: lastSeen ?? this.lastSeen,
+      triggerType: triggerType ?? this.triggerType,
+      switchbotToken: switchbotToken ?? this.switchbotToken,
+      switchbotSecret: switchbotSecret ?? this.switchbotSecret,
+      switchbotDeviceId: switchbotDeviceId ?? this.switchbotDeviceId,
+      webhookUrl: webhookUrl ?? this.webhookUrl,
+      webhookBearerToken: webhookBearerToken ?? this.webhookBearerToken,
     );
   }
 
@@ -71,6 +95,12 @@ class PairedDevice {
         'mac_address': macAddress,
         'wol_capability': wolCapability,
         if (lastSeen != null) 'last_seen': lastSeen!.toIso8601String(),
+        'trigger_type': triggerType,
+        'switchbot_token': switchbotToken,
+        'switchbot_secret': switchbotSecret,
+        'switchbot_device_id': switchbotDeviceId,
+        'webhook_url': webhookUrl,
+        'webhook_bearer_token': webhookBearerToken,
       };
 
   factory PairedDevice.fromJson(Map<String, dynamic> json) {
@@ -86,6 +116,12 @@ class PairedDevice {
       lastSeen: json['last_seen'] != null
           ? DateTime.tryParse(json['last_seen'] as String)
           : null,
+      triggerType: (json['trigger_type'] as String?) ?? 'wol',
+      switchbotToken: (json['switchbot_token'] as String?) ?? '',
+      switchbotSecret: (json['switchbot_secret'] as String?) ?? '',
+      switchbotDeviceId: (json['switchbot_device_id'] as String?) ?? '',
+      webhookUrl: (json['webhook_url'] as String?) ?? '',
+      webhookBearerToken: (json['webhook_bearer_token'] as String?) ?? '',
     );
   }
 }

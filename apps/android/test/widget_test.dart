@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mh_computer_assistant/main.dart';
 import 'package:mh_computer_assistant/models/device.dart';
 import 'package:mh_computer_assistant/services/secure_store.dart';
+import 'package:mh_computer_assistant/services/wake_service.dart';
 
 void main() {
   test('PairingPayload parses valid Windows agent QR JSON and mhpair link', () {
@@ -58,7 +59,17 @@ void main() {
     expect(find.text('PAIRED COMPUTERS (1)'), findsOneWidget);
     expect(find.text('Windows PC'), findsOneWidget);
     expect(find.text('POWER ON'), findsOneWidget);
+    expect(find.byTooltip('Power ON Setup'), findsOneWidget);
     expect(find.textContaining('WoL:'), findsOneWidget);
+
+    final sbHeaders = WakeService.buildSwitchBotHeaders(
+      token: 'tok-123',
+      secret: 'sec-456',
+      timestampMs: '1700000000000',
+      nonce: 'n1',
+    );
+    expect(sbHeaders['Authorization'], 'tok-123');
+    expect(sbHeaders['sign'], isNotEmpty);
 
     // Switch to Remote tab and verify Touch / Voice / Typing toggles + Keyboard Overlay
     await tester.tap(find.text('Remote'));

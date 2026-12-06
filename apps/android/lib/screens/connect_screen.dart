@@ -14,6 +14,7 @@ class ConnectScreen extends StatefulWidget {
   final VoidCallback onDisconnect;
   final VoidCallback onLockSession;
   final ValueChanged<PairedDevice> onRevokeDevice;
+  final ValueChanged<PairedDevice>? onUpdateDevice;
   final Future<void> Function(PairedDevice)? onPowerOn;
 
   const ConnectScreen({
@@ -27,6 +28,7 @@ class ConnectScreen extends StatefulWidget {
     required this.onDisconnect,
     required this.onLockSession,
     required this.onRevokeDevice,
+    this.onUpdateDevice,
     this.onPowerOn,
   });
 
@@ -66,6 +68,12 @@ class _ConnectScreenState extends State<ConnectScreen> {
   }
 
   String _formatWolLabel(PairedDevice dev) {
+    if (dev.triggerType == 'switchbot') {
+      return 'Power ON: SwitchBot Fingerbot';
+    }
+    if (dev.triggerType == 'webhook') {
+      return 'Power ON: Fingerbot Webhook';
+    }
     switch (dev.wolCapability) {
       case 'supported':
         return 'WoL: Supported';
@@ -73,6 +81,138 @@ class _ConnectScreenState extends State<ConnectScreen> {
         return 'WoL: Sleep-only';
       default:
         return 'WoL: Not supported';
+    }
+  }
+
+  Future<void> _openPowerSetupDialog(PairedDevice dev) async {
+    var mode = dev.triggerType;
+    final tokenCtrl = TextEditingController(text: dev.switchbotToken);
+    final secretCtrl = TextEditingController(text: dev.switchbotSecret);
+    final devIdCtrl = TextEditingController(text: dev.switchbotDeviceId);
+    final urlCtrl = TextEditingController(text: dev.webhookUrl);
+    final bearerCtrl = TextEditingController(text: dev.webhookBearerToken);
+
+    final updated = await showDialog<PairedDevice>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          title: Text('Power ON Setup • ${dev.hostName}'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                DropdownButtonFormField<String>(
+                  initialValue: mode,
+                  decoration: const InputDecoration(
+                    labelText: 'Remote Power Trigger Mode',
+                  ),
+                  items: const [
+                    DropdownMenuItem(
+                      value: 'switchbot',
+                      child: Text('SwitchBot Fingerbot (4G/5G Anywhere)'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'webhook',
+                      child: Text('Tuya / Home Assistant Webhook'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'wol',
+                      child: Text('Wake-on-LAN (LAN / Gateway)'),
+                    ),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setDlgState(() => mode = v);
+                  },
+                ),
+                const SizedBox(height: 12),
+                if (mode == 'switchbot') ...[
+                  TextField(
+                    controller: tokenCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'SwitchBot Open Token',
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: secretCtrl,
+                    obscureText: true,
+                    decoration: const InputDecoration(
+                      labelText: 'SwitchBot Secret Key',
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: devIdCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Bot Device ID',
+                    ),
+                  ),
+                ] else if (mode == 'webhook') ...[
+                  TextField(
+                    controller: urlCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Webhook POST URL',
+                      hintText: 'https://...',
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: bearerCtrl,
+                    obscureText: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Bearer Token (Optional)',
+                    ),
+                  ),
+                ] else ...[
+                  const Text(
+                    'Uses Wake-on-LAN Magic Packet (requires Ethernet + AC power + BIOS WoL).',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () {
+                Navigator.of(ctx).pop(
+                  dev.copyWith(
+                    triggerType: mode,
+                    switchbotToken: tokenCtrl.text.trim(),
+                    switchbotSecret: secretCtrl.text.trim(),
+                    switchbotDeviceId: devIdCtrl.text.trim(),
+                    webhookUrl: urlCtrl.text.trim(),
+                    webhookBearerToken: bearerCtrl.text.trim(),
+                  ),
+                );
+              },
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    tokenCtrl.dispose();
+    secretCtrl.dispose();
+    devIdCtrl.dispose();
+    urlCtrl.dispose();
+    bearerCtrl.dispose();
+
+    if (updated != null) {
+      widget.onUpdateDevice?.call(updated);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Power ON mode saved: ${updated.triggerType}'),
+          ),
+        );
+      }
     }
   }
 
@@ -247,6 +387,12 @@ class _ConnectScreenState extends State<ConnectScreen> {
                               ),
                             ],
                           ),
+                        ),
+                        IconButton(
+                          tooltip: 'Power ON Setup',
+                          onPressed: () => _openPowerSetupDialog(dev),
+                          icon: const Icon(Icons.bolt_outlined,
+                              color: MhTheme.mutedGrey),
                         ),
                         IconButton(
                           tooltip: 'Revoke device',
