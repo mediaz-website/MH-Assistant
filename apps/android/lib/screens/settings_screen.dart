@@ -45,34 +45,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
   PermissionStatus _micStatus = PermissionStatus.denied;
   bool _updating = false;
   double _updateProgress = 0.0;
-  late final TextEditingController _updateUrlController;
 
   @override
   void initState() {
     super.initState();
-    _updateUrlController = TextEditingController(
-      text: widget.suggestedUpdateUrl ?? 'http://172.20.10.2:8765',
-    );
     _refreshMic();
   }
 
-  @override
-  void didUpdateWidget(covariant SettingsScreen oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.suggestedUpdateUrl != null &&
-        widget.suggestedUpdateUrl != oldWidget.suggestedUpdateUrl) {
-      _updateUrlController.text = widget.suggestedUpdateUrl!;
-    }
-  }
-
-  @override
-  void dispose() {
-    _updateUrlController.dispose();
-    super.dispose();
-  }
-
   Future<void> _runSelfUpdate() async {
-    final url = _updateUrlController.text.trim();
+    final url = (widget.suggestedUpdateUrl ?? 'http://192.168.1.5:8765').trim();
     if (url.isEmpty) return;
     setState(() {
       _updating = true;
@@ -444,17 +425,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               const SizedBox(height: 6),
               const Text(
-                'Download and install the latest APK directly from your Windows PC without USB.',
+                'Download and install the latest APK directly from your connected PC in one tap.',
                 style: TextStyle(color: MhTheme.mutedGrey, fontSize: 12),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: _updateUrlController,
-                decoration: const InputDecoration(
-                  labelText: 'Windows PC Local URL (for APK Download)',
-                  hintText: 'http://192.168.1.5:8765',
-                  isDense: true,
-                ),
               ),
               const SizedBox(height: 10),
               if (_updating) ...[

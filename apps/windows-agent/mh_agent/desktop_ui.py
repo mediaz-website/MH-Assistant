@@ -559,19 +559,6 @@ class MHDesktopWindow(QMainWindow):
         upd_hdr.setObjectName("SectionHeader")
         p_layout.addWidget(upd_hdr)
 
-        saved_url_file = Path(os.environ.get("LOCALAPPDATA", ".")) / "MH-Assistant" / "update_url.txt"
-        default_upd_url = (
-            saved_url_file.read_text(encoding="utf-8").strip()
-            if saved_url_file.exists()
-            else f"http://{get_lan_ip()}:8765"
-        )
-        self.update_url_input = QLineEdit(default_upd_url)
-        self.update_url_input.setPlaceholderText("Update Server URL (e.g. http://192.168.1.5:8765)")
-        self.update_url_input.setStyleSheet(
-            "background:#0E0E10; color:#FFF; border:1px solid rgba(255,255,255,0.14); border-radius:8px; padding:6px 8px;"
-        )
-        p_layout.addWidget(self.update_url_input)
-
         upd_row = QHBoxLayout()
         self.check_update_btn = QPushButton("Check for Updates")
         self.check_update_btn.setObjectName("SecondaryBtn")
@@ -1162,12 +1149,12 @@ class MHDesktopWindow(QMainWindow):
             self._bridge_thread.service.set_remote_session(None)
 
     def _save_update_url(self) -> str:
-        url = self.update_url_input.text().strip().rstrip("/")
-        if url:
-            cfg = Path(os.environ.get("LOCALAPPDATA", ".")) / "MH-Assistant" / "update_url.txt"
-            cfg.parent.mkdir(parents=True, exist_ok=True)
-            cfg.write_text(url, encoding="utf-8")
-        return url
+        cfg = Path(os.environ.get("LOCALAPPDATA", ".")) / "MH-Assistant" / "update_url.txt"
+        if cfg.exists():
+            saved = cfg.read_text(encoding="utf-8").strip().rstrip("/")
+            if saved:
+                return saved
+        return f"http://{get_lan_ip()}:8765"
 
     def _check_desktop_update(self) -> None:
         url = self._save_update_url()
