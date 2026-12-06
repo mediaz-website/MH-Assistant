@@ -41,6 +41,8 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
   bool _landscape = false;
   Offset _cursorPos = const Offset(0.5, 0.5);
   double _padMoveDist = 0.0;
+  Offset? _lastDoubleTapPos;
+  bool _isZoomed = false;
   bool _privacyBlackScreen = false;
   bool _holdingMic = false;
   bool _sttReady = false;
@@ -428,12 +430,13 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                         Size(constraints.maxWidth, constraints.maxHeight);
                     return InteractiveViewer(
                       transformationController: _transformCtrl,
-                      panEnabled: true,
+                      panEnabled: _isZoomed || !_touchEnabled,
                       scaleEnabled: true,
                       minScale: 1.0,
                       maxScale: 5.0,
                       onInteractionEnd: (details) {
                         final scale = _transformCtrl.value.getMaxScaleOnAxis();
+                        setState(() => _isZoomed = scale > 1.05);
                         widget.onSendInput(
                           RemoteInputEvent(
                               eventType: 'zoom', zoomScale: scale),
@@ -444,14 +447,13 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                         height: size.height,
                         child: GestureDetector(
                           behavior: HitTestBehavior.opaque,
+                          onDoubleTapDown: (d) =>
+                              _lastDoubleTapPos = d.localPosition,
                           onDoubleTap: () {
-                            final currentScale =
-                                _transformCtrl.value.getMaxScaleOnAxis();
-                            if (currentScale > 1.2) {
-                              _transformCtrl.value = Matrix4.identity();
-                            } else {
-                              _transformCtrl.value =
-                                  Matrix4.diagonal3Values(2.5, 2.5, 1.0);
+                            final pos = _lastDoubleTapPos;
+                            if (pos != null && _touchEnabled) {
+                              _sendNormalizedPointer('mouse_click', pos, size);
+                              _sendNormalizedPointer('mouse_click', pos, size);
                             }
                           },
                           onTapUp: (d) {
@@ -467,6 +469,20 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                             size,
                             button: 'right',
                           ),
+                          onPanStart: (!_isZoomed && _touchEnabled)
+                              ? (d) => _sendNormalizedPointer(
+                                  'mouse_down', d.localPosition, size)
+                              : null,
+                          onPanUpdate: (!_isZoomed && _touchEnabled)
+                              ? (d) => _sendNormalizedPointer(
+                                  'pointer_move', d.localPosition, size)
+                              : null,
+                          onPanEnd: (!_isZoomed && _touchEnabled)
+                              ? (_) => widget.onSendInput(
+                                    const RemoteInputEvent(
+                                        eventType: 'mouse_up', button: 'left'),
+                                  )
+                              : null,
                           child: widget.latestFrame != null
                               ? Stack(
                                   fit: StackFit.expand,
