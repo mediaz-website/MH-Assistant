@@ -26,6 +26,11 @@ void main() {
 
   testWidgets('Phase 4 app navigation, pairing, keyboard overlay & settings',
       (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(412, 915);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
     final store = InMemoryTokenStore();
     await tester.pumpWidget(MhComputerAssistantApp(tokenStore: store));
     await tester.pumpAndSettle();
@@ -59,8 +64,13 @@ void main() {
     await tester.tap(find.text('Remote'));
     await tester.pumpAndSettle();
     expect(find.text('Touch: ON'), findsOneWidget);
+    expect(find.text('Touchpad: OFF'), findsOneWidget);
     expect(find.text('Voice: ON'), findsOneWidget);
     expect(find.text('Typing: OFF'), findsOneWidget);
+    await tester.tap(find.text('Touchpad: OFF'));
+    await tester.pumpAndSettle();
+    expect(find.text('Touchpad: ON'), findsOneWidget);
+    expect(find.textContaining('TOUCHPAD'), findsOneWidget);
     await tester.tap(find.text('Touch: ON'));
     await tester.pumpAndSettle();
     expect(find.text('Touch: OFF'), findsOneWidget);

@@ -206,18 +206,23 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
         );
       },
       home: Builder(
-        builder: (navContext) => Scaffold(
-          appBar: AppBar(
-            title: Text(
-              [
-                'Connect',
-                'Remote Desktop',
-                'Voice Assistant',
-                'Task Center',
-                'Security & Settings',
-              ][_tabIndex],
-            ),
-          ),
+        builder: (navContext) {
+          final isRemoteLandscape = _tabIndex == 1 &&
+              MediaQuery.of(navContext).orientation == Orientation.landscape;
+          return Scaffold(
+            appBar: isRemoteLandscape
+                ? null
+                : AppBar(
+                    title: Text(
+                      [
+                        'Connect',
+                        'Remote Desktop',
+                        'Voice Assistant',
+                        'Task Center',
+                        'Security & Settings',
+                      ][_tabIndex],
+                    ),
+                  ),
           body: IndexedStack(
             index: _tabIndex,
             children: [
@@ -288,8 +293,10 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
               ),
             ],
           ),
-          bottomNavigationBar: NavigationBar(
-            selectedIndex: _tabIndex,
+          bottomNavigationBar: isRemoteLandscape
+              ? null
+              : NavigationBar(
+                  selectedIndex: _tabIndex,
             onDestinationSelected: (idx) {
               setState(() => _tabIndex = idx);
               if (idx == 1) {
@@ -324,8 +331,9 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
               ),
             ],
           ),
-        ),
-      ),
+        );
+      },
+    ),
     );
   }
 }

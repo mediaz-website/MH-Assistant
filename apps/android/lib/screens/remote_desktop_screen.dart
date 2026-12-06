@@ -31,9 +31,11 @@ class RemoteDesktopScreen extends StatefulWidget {
 
 class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
   bool _touchEnabled = true;
+  bool _touchpadEnabled = false;
   bool _voiceEnabled = true;
   bool _showKeyboard = false;
   bool _landscape = false;
+  Offset _cursorPos = const Offset(0.5, 0.5);
   bool _privacyBlackScreen = false;
   bool _holdingMic = false;
   bool _sttReady = false;
@@ -136,17 +138,39 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
   void _toggleLandscape() {
     setState(() => _landscape = !_landscape);
     if (_landscape) {
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
       SystemChrome.setPreferredOrientations([
         DeviceOrientation.landscapeLeft,
         DeviceOrientation.landscapeRight,
       ]);
     } else {
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
       SystemChrome.setPreferredOrientations([
         DeviceOrientation.portraitUp,
         DeviceOrientation.landscapeLeft,
         DeviceOrientation.landscapeRight,
       ]);
     }
+  }
+
+  void _moveTouchpadBy(Offset delta) {
+    final nx = (_cursorPos.dx + delta.dx / 320.0).clamp(0.0, 1.0);
+    final ny = (_cursorPos.dy + delta.dy / 200.0).clamp(0.0, 1.0);
+    _cursorPos = Offset(nx, ny);
+    widget.onSendInput(
+      RemoteInputEvent(eventType: 'pointer_move', x: nx, y: ny),
+    );
+  }
+
+  void _clickTouchpad({String button = 'left'}) {
+    widget.onSendInput(
+      RemoteInputEvent(
+        eventType: 'mouse_click',
+        x: _cursorPos.dx,
+        y: _cursorPos.dy,
+        button: button,
+      ),
+    );
   }
 
   void _togglePrivacyScreen() {
@@ -188,123 +212,140 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
   Widget build(BuildContext context) {
     final isConnected =
         widget.connectionState == RelayConnectionState.connected;
+    final isLandscapeView =
+        MediaQuery.of(context).orientation == Orientation.landscape ||
+            _landscape;
 
     return Column(
       children: [
-        // Top control bar
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          color: Theme.of(context).colorScheme.surface,
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                DropdownButton<QualityPreset>(
-                  value: _quality,
-                  underline: const SizedBox.shrink(),
-                  items: QualityPreset.values
-                      .map((p) => DropdownMenuItem(
-                            value: p,
-                            child: Text(p.label),
-                          ))
-                      .toList(),
-                  onChanged: (p) {
-                    if (p == null) return;
-                    setState(() => _quality = p);
-                    widget.onChangeQuality(p);
-                  },
-                ),
-                const SizedBox(width: 8),
-                IconButton(
-                  tooltip: 'Keyboard Overlay',
-                  isSelected: _showKeyboard,
-                  onPressed: () =>
-                      setState(() => _showKeyboard = !_showKeyboard),
-                  icon: Icon(_showKeyboard
-                      ? Icons.keyboard_hide
-                      : Icons.keyboard_alt_outlined),
-                ),
-                IconButton(
-                  tooltip: 'Rotate / Landscape',
-                  onPressed: _toggleLandscape,
-                  icon: Icon(_landscape
-                      ? Icons.screen_lock_portrait
-                      : Icons.screen_rotation_outlined),
-                ),
-                IconButton(
-                  tooltip: 'Privacy Black Screen',
-                  onPressed: isConnected ? _togglePrivacyScreen : null,
-                  icon: Icon(_privacyBlackScreen
-                      ? Icons.visibility_off
-                      : Icons.visibility_outlined),
-                ),
-                IconButton(
-                  tooltip: 'Lock Host PC',
-                  onPressed: isConnected
-                      ? () => widget.onSendInput(
-                            const RemoteInputEvent(eventType: 'lock_session'),
-                          )
-                      : null,
-                  icon: const Icon(Icons.lock_outline),
-                ),
-                const SizedBox(width: 4),
-                IconButton.filledTonal(
-                  tooltip: 'Disconnect',
-                  onPressed: isConnected ? widget.onDisconnect : null,
-                  icon: const Icon(Icons.call_end, size: 18),
-                ),
-              ],
+        if (!isLandscapeView) ...[
+          // Top control bar (Portrait only)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            color: Theme.of(context).colorScheme.surface,
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  DropdownButton<QualityPreset>(
+                    value: _quality,
+                    underline: const SizedBox.shrink(),
+                    items: QualityPreset.values
+                        .map((p) => DropdownMenuItem(
+                              value: p,
+                              child: Text(p.label),
+                            ))
+                        .toList(),
+                    onChanged: (p) {
+                      if (p == null) return;
+                      setState(() => _quality = p);
+                      widget.onChangeQuality(p);
+                    },
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton(
+                    tooltip: 'Keyboard Overlay',
+                    isSelected: _showKeyboard,
+                    onPressed: () =>
+                        setState(() => _showKeyboard = !_showKeyboard),
+                    icon: Icon(_showKeyboard
+                        ? Icons.keyboard_hide
+                        : Icons.keyboard_alt_outlined),
+                  ),
+                  IconButton(
+                    tooltip: 'Rotate / Landscape',
+                    onPressed: _toggleLandscape,
+                    icon: Icon(_landscape
+                        ? Icons.screen_lock_portrait
+                        : Icons.screen_rotation_outlined),
+                  ),
+                  IconButton(
+                    tooltip: 'Privacy Black Screen',
+                    onPressed: isConnected ? _togglePrivacyScreen : null,
+                    icon: Icon(_privacyBlackScreen
+                        ? Icons.visibility_off
+                        : Icons.visibility_outlined),
+                  ),
+                  IconButton(
+                    tooltip: 'Lock Host PC',
+                    onPressed: isConnected
+                        ? () => widget.onSendInput(
+                              const RemoteInputEvent(eventType: 'lock_session'),
+                            )
+                        : null,
+                    icon: const Icon(Icons.lock_outline),
+                  ),
+                  const SizedBox(width: 4),
+                  IconButton.filledTonal(
+                    tooltip: 'Disconnect',
+                    onPressed: isConnected ? widget.onDisconnect : null,
+                    icon: const Icon(Icons.call_end, size: 18),
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
-        // Input Mode ON/OFF Bar (Touch / Voice / Typing)
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-          color: MhTheme.elevatedCharcoal,
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                FilterChip(
-                  avatar: Icon(
-                    _touchEnabled ? Icons.touch_app : Icons.do_not_touch,
-                    size: 16,
+          // Input Mode ON/OFF Bar (Touch / Touchpad / Voice / Typing)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            color: MhTheme.elevatedCharcoal,
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  FilterChip(
+                    avatar: Icon(
+                      _touchEnabled ? Icons.touch_app : Icons.do_not_touch,
+                      size: 16,
+                    ),
+                    label: Text('Touch: ${_touchEnabled ? "ON" : "OFF"}'),
+                    selected: _touchEnabled,
+                    onSelected: (v) => setState(() => _touchEnabled = v),
                   ),
-                  label: Text('Touch: ${_touchEnabled ? "ON" : "OFF"}'),
-                  selected: _touchEnabled,
-                  onSelected: (v) => setState(() => _touchEnabled = v),
-                ),
-                const SizedBox(width: 8),
-                FilterChip(
-                  avatar: Icon(
-                    _voiceEnabled ? Icons.mic : Icons.mic_off,
-                    size: 16,
+                  const SizedBox(width: 8),
+                  FilterChip(
+                    avatar: Icon(
+                      _touchpadEnabled ? Icons.mouse : Icons.mouse_outlined,
+                      size: 16,
+                    ),
+                    label: Text('Touchpad: ${_touchpadEnabled ? "ON" : "OFF"}'),
+                    selected: _touchpadEnabled,
+                    onSelected: (v) => setState(() => _touchpadEnabled = v),
                   ),
-                  label: Text('Voice: ${_voiceEnabled ? "ON" : "OFF"}'),
-                  selected: _voiceEnabled,
-                  onSelected: (v) => setState(() {
-                    _voiceEnabled = v;
-                    if (!v && _holdingMic) {
-                      _holdingMic = false;
-                      _stt.stop();
-                    }
-                  }),
-                ),
-                const SizedBox(width: 8),
-                FilterChip(
-                  avatar: Icon(
-                    _showKeyboard ? Icons.keyboard : Icons.keyboard_alt_outlined,
-                    size: 16,
+                  const SizedBox(width: 8),
+                  FilterChip(
+                    avatar: Icon(
+                      _voiceEnabled ? Icons.mic : Icons.mic_off,
+                      size: 16,
+                    ),
+                    label: Text('Voice: ${_voiceEnabled ? "ON" : "OFF"}'),
+                    selected: _voiceEnabled,
+                    onSelected: (v) => setState(() {
+                      _voiceEnabled = v;
+                      if (!v && _holdingMic) {
+                        _holdingMic = false;
+                        _stt.stop();
+                      }
+                    }),
                   ),
-                  label: Text('Typing: ${_showKeyboard ? "ON" : "OFF"}'),
-                  selected: _showKeyboard,
-                  onSelected: (v) => setState(() => _showKeyboard = v),
-                ),
-              ],
+                  const SizedBox(width: 8),
+                  FilterChip(
+                    avatar: Icon(
+                      _showKeyboard
+                          ? Icons.keyboard
+                          : Icons.keyboard_alt_outlined,
+                      size: 16,
+                    ),
+                    label: Text('Typing: ${_showKeyboard ? "ON" : "OFF"}'),
+                    selected: _showKeyboard,
+                    onSelected: (v) => setState(() => _showKeyboard = v),
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
+        ],
         // Remote Screen Canvas + Floating Hold-to-Talk Mic
         Expanded(
           child: Stack(
@@ -383,6 +424,126 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                   },
                 ),
               ),
+              if (isLandscapeView)
+                Positioned(
+                  top: 10,
+                  right: 12,
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.65),
+                      borderRadius: BorderRadius.circular(24),
+                      border: Border.all(color: Colors.white24),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: 'Voice ON/OFF',
+                          onPressed: () => setState(() {
+                            _voiceEnabled = !_voiceEnabled;
+                            if (!_voiceEnabled && _holdingMic) {
+                              _holdingMic = false;
+                              _stt.stop();
+                            }
+                          }),
+                          icon: Icon(
+                            _voiceEnabled ? Icons.mic : Icons.mic_off,
+                            color: _voiceEnabled ? Colors.white : Colors.grey,
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Touchpad ON/OFF',
+                          onPressed: () => setState(
+                              () => _touchpadEnabled = !_touchpadEnabled),
+                          icon: Icon(
+                            _touchpadEnabled
+                                ? Icons.mouse
+                                : Icons.mouse_outlined,
+                            color:
+                                _touchpadEnabled ? Colors.white : Colors.grey,
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Typing ON/OFF',
+                          onPressed: () =>
+                              setState(() => _showKeyboard = !_showKeyboard),
+                          icon: Icon(
+                            _showKeyboard
+                                ? Icons.keyboard
+                                : Icons.keyboard_alt_outlined,
+                            color: _showKeyboard ? Colors.white : Colors.grey,
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Exit Fullscreen',
+                          onPressed: _toggleLandscape,
+                          icon: const Icon(
+                            Icons.screen_lock_portrait,
+                            color: Colors.white70,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              if (_touchpadEnabled)
+                Positioned(
+                  left: 16,
+                  bottom: 16,
+                  child: Container(
+                    width: 220,
+                    height: 145,
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.72),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: Colors.white38),
+                    ),
+                    child: Column(
+                      children: [
+                        Expanded(
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onPanUpdate: (d) => _moveTouchpadBy(d.delta),
+                            onTap: () => _clickTouchpad(button: 'left'),
+                            child: const Center(
+                              child: Text(
+                                'TOUCHPAD\nDrag: Move • Tap: Click',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: Colors.white70,
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const Divider(height: 1, color: Colors.white24),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextButton(
+                                onPressed: () =>
+                                    _clickTouchpad(button: 'left'),
+                                child: const Text('Left',
+                                    style: TextStyle(fontSize: 12)),
+                              ),
+                            ),
+                            Expanded(
+                              child: TextButton(
+                                onPressed: () =>
+                                    _clickTouchpad(button: 'right'),
+                                child: const Text('Right',
+                                    style: TextStyle(fontSize: 12)),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               if (_voiceEnabled && _holdingMic)
                 Positioned(
                   left: 16,
