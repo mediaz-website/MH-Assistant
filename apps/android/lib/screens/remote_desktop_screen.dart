@@ -38,6 +38,7 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
   bool _touchpadEnabled = false;
   bool _voiceEnabled = true;
   bool _showKeyboard = false;
+  bool _showActionsBar = true;
   bool _landscape = false;
   Offset _cursorPos = const Offset(0.5, 0.5);
   double _padMoveDist = 0.0;
@@ -423,10 +424,61 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                     selected: _showKeyboard,
                     onSelected: (v) => setState(() => _showKeyboard = v),
                   ),
+                  const SizedBox(width: 8),
+                  FilterChip(
+                    avatar: const Icon(Icons.tune, size: 16),
+                    label: Text('Actions: ${_showActionsBar ? "ON" : "OFF"}'),
+                    selected: _showActionsBar,
+                    onSelected: (v) => setState(() => _showActionsBar = v),
+                  ),
                 ],
               ),
             ),
           ),
+          if (_showActionsBar)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              color: Colors.black.withValues(alpha: 0.72),
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (final action in const [
+                      ('Minimize', 'win+down', Icons.minimize_rounded),
+                      ('Maximize', 'win+up', Icons.crop_square_rounded),
+                      ('Close', 'alt+f4', Icons.close_rounded),
+                      ('Switch', 'alt+tab', Icons.swap_horiz_rounded),
+                      ('Desktop', 'win+d', Icons.desktop_windows_outlined),
+                      ('Delete', 'delete', Icons.delete_outline),
+                      ('Copy', 'ctrl+c', Icons.copy_rounded),
+                      ('Paste', 'ctrl+v', Icons.paste_rounded),
+                      ('Cut', 'ctrl+x', Icons.content_cut_rounded),
+                      ('Undo', 'ctrl+z', Icons.undo_rounded),
+                      ('Select All', 'ctrl+a', Icons.select_all_rounded),
+                      ('Save', 'ctrl+s', Icons.save_outlined),
+                      ('Find', 'ctrl+f', Icons.search_rounded),
+                      ('Refresh', 'f5', Icons.refresh_rounded),
+                      ('Explorer', 'win+e', Icons.folder_open_outlined),
+                    ])
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: ActionChip(
+                          avatar: Icon(action.$3, size: 15),
+                          label: Text(
+                            action.$1,
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                          visualDensity: VisualDensity.compact,
+                          onPressed: isConnected
+                              ? () => _sendSpecialKey(action.$2)
+                              : null,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
         ],
         // Remote Screen Canvas + Floating Hold-to-Talk Mic
         Expanded(
@@ -828,13 +880,26 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                         'tab',
                         'ctrl',
                         'alt',
+                        'shift',
                         'win',
                         'enter',
                         'backspace',
+                        'delete',
+                        'home',
+                        'end',
+                        'pgup',
+                        'pgdn',
                         'left',
                         'up',
                         'down',
                         'right',
+                        'f1',
+                        'f2',
+                        'f3',
+                        'f4',
+                        'f5',
+                        'f11',
+                        'f12',
                       ])
                         Padding(
                           padding: const EdgeInsets.only(right: 6),

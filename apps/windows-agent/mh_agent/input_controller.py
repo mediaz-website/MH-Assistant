@@ -1,6 +1,7 @@
 """Windows input injection (mouse, keyboard, scroll, zoom, session lock) (Phase 3)."""
 
 import ctypes
+import time
 from ctypes import wintypes
 from typing import Protocol
 
@@ -16,6 +17,19 @@ VK_MAP: dict[str, int] = {
     "escape": 0x1B,
     "esc": 0x1B,
     "space": 0x20,
+    "delete": 0x2E,
+    "del": 0x2E,
+    "insert": 0x2D,
+    "ins": 0x2D,
+    "home": 0x24,
+    "end": 0x23,
+    "page_up": 0x21,
+    "pgup": 0x21,
+    "page_down": 0x22,
+    "pgdn": 0x22,
+    "capslock": 0x14,
+    "printscreen": 0x2C,
+    "prtsc": 0x2C,
     "left": 0x25,
     "up": 0x26,
     "right": 0x27,
@@ -24,7 +38,23 @@ VK_MAP: dict[str, int] = {
     "shift": 0x10,
     "alt": 0x12,
     "win": 0x5B,
+    "lwin": 0x5B,
+    **{f"f{i}": 0x6F + i for i in range(1, 13)},
 }
+
+
+def _enable_dpi_awareness() -> None:
+    """Ensure GetSystemMetrics, SetCursorPos, and SendInput use physical pixels."""
+    try:
+        user32 = ctypes.windll.user32
+        if hasattr(user32, "SetProcessDpiAwarenessContext"):
+            # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+            if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+                return
+        if hasattr(user32, "SetProcessDPIAware"):
+            user32.SetProcessDPIAware()
+    except Exception:
+        pass
 
 
 class InputBackend(Protocol):
@@ -84,6 +114,7 @@ class WindowsInputBackend:
     """Native Windows user32 input injection backend."""
 
     def __init__(self) -> None:
+        _enable_dpi_awareness()
         self._user32 = ctypes.windll.user32
 
     def screen_size(self) -> tuple[int, int]:
@@ -212,6 +243,20 @@ class InputController:
         py = max(0, min(h - 1, int(round(y * (h - 1)))))
         return px, py
 
+    @staticmethod
+    def _resolve_vks(key_spec: str) -> list[int]:
+        vks: list[int] = []
+        for part in key_spec.split("+"):
+            token = part.strip().lower()
+            if not token:
+                continue
+            vk = VK_MAP.get(token)
+            if vk is None and len(token) == 1:
+                vk = ord(token.upper())
+            if vk is not None:
+                vks.append(vk)
+        return vks
+
     def handle_event(self, event: InputEvent) -> dict[str, object]:
         """Apply an InputEvent and return a summary of what was executed."""
         et = event.event_type
@@ -238,7 +283,9 @@ class InputController:
             if event.x is not None and event.y is not None:
                 px, py = self._to_pixels(event.x, event.y)
                 self.backend.move_mouse(px, py)
+                time.sleep(0.015)
             self.backend.mouse_button(event.button, True)
+            time.sleep(0.015)
             self.backend.mouse_button(event.button, False)
             return {"clicked": event.button}
 
@@ -247,18 +294,12 @@ class InputController:
             return {"scrolled": event.delta_y}
 
         if et == InputEventType.KEY_DOWN and event.key:
-            vk = VK_MAP.get(event.key.lower())
-            if vk is None and len(event.key) == 1:
-                vk = ord(event.key.upper())
-            if vk is not None:
+            for vk in self._resolve_vks(event.key):
                 self.backend.key_event(vk, True)
             return {"key_down": event.key}
 
         if et == InputEventType.KEY_UP and event.key:
-            vk = VK_MAP.get(event.key.lower())
-            if vk is None and len(event.key) == 1:
-                vk = ord(event.key.upper())
-            if vk is not None:
+            for vk in reversed(self._resolve_vks(event.key)):
                 self.backend.key_event(vk, False)
             return {"key_up": event.key}
 
