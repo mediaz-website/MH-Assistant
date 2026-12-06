@@ -11,7 +11,7 @@ from pathlib import Path
 import uvicorn
 import websockets
 from fastapi import FastAPI, Header, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 
 from mh_protocol import (
@@ -32,6 +32,7 @@ from .pairing import PairingManager, SecretBackend, hash_token
 from .remote_session import RemoteSessionManager
 from .service import AgentService
 from .voice_router import VoiceIntentRouter
+from .web_console import WEB_CONSOLE_HTML
 from .wol import WakeManager, inspect_wol_capability
 
 
@@ -452,6 +453,11 @@ def build_live_host_app(
             media_type="application/octet-stream",
             filename="MH-Assistant.exe",
         )
+
+    @app.get("/", response_class=HTMLResponse)
+    @app.get("/web", response_class=HTMLResponse)
+    async def web_console() -> HTMLResponse:
+        return HTMLResponse(WEB_CONSOLE_HTML)
 
     return app, pairing, service, active_payload.model_dump_json()
 

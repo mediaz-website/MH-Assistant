@@ -542,6 +542,11 @@ class MHDesktopWindow(QMainWindow):
         self.role_btn.clicked.connect(self._open_login_dialog)
         h_layout.addWidget(self.role_btn)
 
+        web_btn = QPushButton("Open in Browser")
+        web_btn.setObjectName("SecondaryBtn")
+        web_btn.clicked.connect(lambda: __import__("webbrowser").open("http://127.0.0.1:8765/"))
+        h_layout.addWidget(web_btn)
+
         self.autostart_btn = QPushButton(
             "Auto-Start: ON" if is_windows_autostart_enabled() else "Auto-Start: OFF"
         )
