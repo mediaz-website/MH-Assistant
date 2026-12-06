@@ -91,8 +91,8 @@ class PairingManager:
         self.secrets.set_secret(f"devices:{self.host_id}", json.dumps(serialized))
 
     def create_pairing_code(self, ttl_seconds: int = 300) -> PairingCodePayload:
-        """Generate a one-time 8-character pairing code and QR payload."""
-        code = secrets.token_hex(4).upper()
+        """Generate a one-time 6-digit pairing code and QR payload."""
+        code = f"{secrets.randbelow(900000) + 100000}"
         payload = PairingCodePayload(
             host_id=self.host_id,
             host_name=self.host_name,

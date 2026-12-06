@@ -10,11 +10,12 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 /// so another Mobile (Mobile-to-Mobile) or PC (PC-to-Mobile) can connect,
 /// view status frames, and send commands/text/clicks.
 class MobileHostService extends ChangeNotifier {
-  static const String defaultRelayUrl =
-      'wss://mh-assistant-relay.mhtech.workers.dev';
+  static const String defaultRelayUrl = 'wss://relay.mediazhub.com';
 
   WebSocketChannel? _channel;
   StreamSubscription? _sub;
+  WebSocketChannel? _codeChannel;
+  StreamSubscription? _codeSub;
   Timer? _frameTimer;
 
   bool _running = false;
@@ -95,6 +96,7 @@ class MobileHostService extends ChangeNotifier {
         const Duration(seconds: 1),
         (_) => _broadcastStatusFrame(),
       );
+      _startCodeListener();
     } catch (e) {
       _running = false;
       _lastEvent = 'Failed to start: $e';
@@ -102,11 +104,49 @@ class MobileHostService extends ChangeNotifier {
     }
   }
 
+  void _startCodeListener() {
+    final codePeerId = 'code-${_pairingCode.toLowerCase()}';
+    try {
+      final uri = Uri.parse('$_relayUrl/ws/$codePeerId');
+      _codeChannel = WebSocketChannel.connect(uri);
+      _codeChannel!.sink.add(jsonEncode({
+        'msg_type': 'auth',
+        'sender_id': codePeerId,
+        'target_id': 'relay',
+        'payload': {'token': codePeerId},
+      }));
+      _codeSub = _codeChannel!.stream.listen((raw) {
+        if (raw is! String) return;
+        try {
+          final data = jsonDecode(raw) as Map<String, dynamic>;
+          if (data['msg_type'] == 'pair_lookup') {
+            _codeChannel?.sink.add(jsonEncode({
+              'msg_type': 'pair_info',
+              'sender_id': codePeerId,
+              'target_id': data['sender_id'] ?? '',
+              'payload': {
+                'host_id': _hostId,
+                'host_name': 'Android Phone',
+                'relay_url': _relayUrl,
+                'code': _pairingCode,
+                'token': 'paired-$_pairingCode',
+              },
+            }));
+          }
+        } catch (_) {}
+      });
+    } catch (_) {}
+  }
+
   Future<void> stop() async {
     _running = false;
     _peers.clear();
     _frameTimer?.cancel();
     _frameTimer = null;
+    await _codeSub?.cancel();
+    _codeSub = null;
+    await _codeChannel?.sink.close();
+    _codeChannel = null;
     await _sub?.cancel();
     _sub = null;
     await _channel?.sink.close();
@@ -270,6 +310,8 @@ class MobileHostService extends ChangeNotifier {
   @override
   void dispose() {
     _frameTimer?.cancel();
+    _codeSub?.cancel();
+    _codeChannel?.sink.close();
     _sub?.cancel();
     _channel?.sink.close();
     super.dispose();

@@ -200,6 +200,67 @@ class _DesktopUpdateWorker(QThread):
             self.error_occurred.emit(str(exc))
 
 
+class _CodeLookupWorker(QThread):
+    resolved = Signal(str, str, str, str)  # host_id, host_name, relay_url, token
+    failed = Signal(str)
+
+    def __init__(self, code: str, relay_url: str = DEFAULT_CLOUDFLARE_RELAY) -> None:
+        super().__init__()
+        self.code = code.strip().upper()
+        self.relay_url = relay_url.rstrip("/")
+
+    def run(self) -> None:
+        try:
+            asyncio.run(self._lookup())
+        except Exception as exc:  # noqa: BLE001
+            self.failed.emit(str(exc))
+
+    async def _lookup(self) -> None:
+        import secrets
+        import websockets
+
+        sender = f"pair-{secrets.token_hex(4)}"
+        target = f"code-{self.code.lower()}"
+        ws_uri = f"{self.relay_url}/ws/{sender}"
+        async with websockets.connect(ws_uri, ping_interval=20, ping_timeout=20) as ws:
+            await ws.send(
+                json.dumps(
+                    {
+                        "msg_type": "auth",
+                        "sender_id": sender,
+                        "target_id": "relay",
+                        "payload": {"token": sender},
+                    }
+                )
+            )
+            ack = json.loads(await ws.recv())
+            if ack.get("msg_type") != "auth_ok":
+                self.failed.emit("Relay auth failed.")
+                return
+            await ws.send(
+                json.dumps(
+                    {
+                        "msg_type": "pair_lookup",
+                        "sender_id": sender,
+                        "target_id": target,
+                        "payload": {"code": self.code},
+                    }
+                )
+            )
+            raw = await asyncio.wait_for(ws.recv(), timeout=8.0)
+            msg = json.loads(raw)
+            if msg.get("msg_type") == "pair_info":
+                p = msg.get("payload") or {}
+                hid = str(p.get("host_id") or "")
+                hname = str(p.get("host_name") or hid)
+                rurl = str(p.get("relay_url") or self.relay_url)
+                tok = str(p.get("token") or f"paired-{self.code}")
+                if hid:
+                    self.resolved.emit(hid, hname, rurl, tok)
+                    return
+            self.failed.emit("Invalid or offline pairing code.")
+
+
 class LiveBridgeThread(QThread):
     """Runs the FastAPI mh_relay + screen stream loop in a background thread."""
 
@@ -818,37 +879,34 @@ class MHDesktopWindow(QMainWindow):
         c_layout.setContentsMargins(18, 16, 18, 16)
         c_layout.setSpacing(10)
 
-        hdr = QLabel("CONNECT NEW DEVICE (PC OR MOBILE)")
+        hdr = QLabel("CONNECT NEW DEVICE (6-DIGIT CODE)")
         hdr.setObjectName("SectionHeader")
         c_layout.addWidget(hdr)
 
-        self.pc_type_combo = QComboBox()
-        self.pc_type_combo.addItems(["Computer (PC)", "Mobile"])
-        self.pc_label_input = QLineEdit()
-        self.pc_label_input.setPlaceholderText("Device Label (optional, e.g. Office PC / My Phone)")
-        self.pc_relay_input = QLineEdit(DEFAULT_CLOUDFLARE_RELAY)
-        self.pc_relay_input.setPlaceholderText("Relay URL (e.g. wss://...)")
-        self.pc_host_input = QLineEdit()
-        self.pc_host_input.setPlaceholderText("Target Host ID (from remote PC or Mobile Host)")
-        self.pc_token_input = QLineEdit()
-        self.pc_token_input.setPlaceholderText("Paired Token or paired-<6-digit-code>")
-        self.pc_token_input.setEchoMode(QLineEdit.EchoMode.Password)
-        c_layout.addWidget(self.pc_type_combo)
-        for inp in (
-            self.pc_label_input,
-            self.pc_relay_input,
-            self.pc_host_input,
-            self.pc_token_input,
-        ):
-            inp.setStyleSheet(
-                "background:#0E0E10; color:#FFF; border:1px solid rgba(255,255,255,0.14); border-radius:8px; padding:8px;"
-            )
-            c_layout.addWidget(inp)
+        hint = QLabel("Enter the 6-digit Pairing Code shown on the other PC or Mobile:")
+        hint.setObjectName("MutedLabel")
+        hint.setWordWrap(True)
+        c_layout.addWidget(hint)
 
-        connect_pc_btn = QPushButton("Connect & Save Device")
-        connect_pc_btn.setObjectName("PrimaryBtn")
-        connect_pc_btn.clicked.connect(self._open_remote_pc)
-        c_layout.addWidget(connect_pc_btn)
+        self.pc_code_input = QLineEdit()
+        self.pc_code_input.setMaxLength(10)
+        self.pc_code_input.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.pc_code_input.setPlaceholderText("e.g. 482910")
+        self.pc_code_input.setStyleSheet(
+            "background:#0E0E10; color:#FFF; border:1px solid rgba(255,255,255,0.22); border-radius:10px; padding:14px; font-size:22px; font-weight:700; letter-spacing:4px;"
+        )
+        self.pc_code_input.returnPressed.connect(self._open_remote_pc)
+        c_layout.addWidget(self.pc_code_input)
+
+        self.connect_pc_btn = QPushButton("Pair & Connect")
+        self.connect_pc_btn.setObjectName("PrimaryBtn")
+        self.connect_pc_btn.clicked.connect(self._open_remote_pc)
+        c_layout.addWidget(self.connect_pc_btn)
+
+        self.pc_pair_status_lbl = QLabel("")
+        self.pc_pair_status_lbl.setObjectName("MutedLabel")
+        self.pc_pair_status_lbl.setWordWrap(True)
+        c_layout.addWidget(self.pc_pair_status_lbl)
         c_layout.addStretch(1)
 
         row.addWidget(saved_card, 1)
@@ -965,16 +1023,33 @@ class MHDesktopWindow(QMainWindow):
         self._refresh_saved_peers_list()
 
     def _open_remote_pc(self) -> None:
-        host_id = self.pc_host_input.text().strip()
-        token = self.pc_token_input.text().strip()
-        relay = self.pc_relay_input.text().strip() or DEFAULT_CLOUDFLARE_RELAY
-        label = self.pc_label_input.text().strip() or host_id
-        ptype = self.pc_type_combo.currentText()
-        if not host_id or not token:
-            self.status_lbl.setText("Enter Remote Host ID and Token to connect.")
+        code = self.pc_code_input.text().strip().upper()
+        if not code:
+            self.pc_pair_status_lbl.setText("Enter the 6-digit Pairing Code.")
             return
-        self._save_peer_entry(host_id, relay, token, label=label, peer_type=ptype)
+        self.connect_pc_btn.setEnabled(False)
+        self.pc_pair_status_lbl.setText(f"Connecting with code {code}...")
+        relay = DEFAULT_CLOUDFLARE_RELAY
+        if self._bridge_thread and self._bridge_thread.pairing:
+            relay = self._bridge_thread.pairing.relay_url or DEFAULT_CLOUDFLARE_RELAY
+        self._lookup_worker = _CodeLookupWorker(code, relay)
+        self._lookup_worker.resolved.connect(self._on_code_resolved)
+        self._lookup_worker.failed.connect(self._on_code_failed)
+        self._lookup_worker.start()
+
+    def _on_code_resolved(self, host_id: str, host_name: str, relay: str, token: str) -> None:
+        self.connect_pc_btn.setEnabled(True)
+        self.pc_code_input.clear()
+        self.pc_pair_status_lbl.setText(f"Connected to {host_name} ({host_id})")
+        ptype = "Mobile" if host_id.startswith("mobile-") else "Computer (PC)"
+        self._save_peer_entry(host_id, relay, token, label=host_name, peer_type=ptype)
         self._launch_remote_dialog(host_id, relay, token)
+
+    def _on_code_failed(self, err: str) -> None:
+        self.connect_pc_btn.setEnabled(True)
+        self.pc_pair_status_lbl.setText(
+            f"Could not connect: {err}. Ensure target PC/Mobile is online."
+        )
 
     def _build_apps_tab(self) -> QWidget:
         tab = QWidget()

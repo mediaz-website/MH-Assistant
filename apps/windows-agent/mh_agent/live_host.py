@@ -477,6 +477,62 @@ async def stream_loop(app: FastAPI) -> None:
         await asyncio.sleep(1.0 / fps)
 
 
+async def _code_lookup_loop(
+    relay_url: str,
+    pairing: PairingManager,
+    service: AgentService,
+) -> None:
+    """Listen on /ws/code-<code> so any PC or Mobile can pair using only the 6-digit code."""
+    while True:
+        active = pairing._active_code
+        if not active or not active.pairing_code:
+            await asyncio.sleep(2.0)
+            continue
+        code = active.pairing_code.strip().lower()
+        code_peer_id = f"code-{code}"
+        ws_uri = f"{relay_url.rstrip('/')}/ws/{code_peer_id}"
+        try:
+            async with websockets.connect(ws_uri, ping_interval=20, ping_timeout=20) as ws:
+                await ws.send(
+                    json.dumps(
+                        {
+                            "msg_type": "auth",
+                            "sender_id": code_peer_id,
+                            "target_id": "relay",
+                            "payload": {"token": code_peer_id},
+                        }
+                    )
+                )
+                ack = json.loads(await ws.recv())
+                if ack.get("msg_type") != "auth_ok":
+                    await asyncio.sleep(3.0)
+                    continue
+                async for raw in ws:
+                    try:
+                        env = SignalingEnvelope.model_validate_json(raw)
+                        if env.msg_type == "pair_lookup":
+                            reply = SignalingEnvelope(
+                                msg_type="pair_info",
+                                sender_id=code_peer_id,
+                                target_id=env.sender_id,
+                                payload={
+                                    "host_id": pairing.host_id,
+                                    "host_name": pairing.host_name,
+                                    "relay_url": relay_url,
+                                    "code": active.pairing_code,
+                                    "token": f"paired-{active.pairing_code}",
+                                },
+                            )
+                            await ws.send(reply.model_dump_json())
+                    except Exception:
+                        pass
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            service.audit.log("code_lookup_reconnect", error=str(exc))
+            await asyncio.sleep(3.0)
+
+
 async def cloudflare_outbound_loop(app: FastAPI, relay_url: str) -> None:
     """Maintain an outbound WebSocket to Cloudflare relay for internet/mobile-data control."""
     pairing: PairingManager = app.state.pairing
@@ -486,92 +542,98 @@ async def cloudflare_outbound_loop(app: FastAPI, relay_url: str) -> None:
     ws_uri = f"{relay_url.rstrip('/')}/ws/{pairing.host_id}"
 
     service = app.state.service
-    while True:
-        try:
-            async with websockets.connect(ws_uri, ping_interval=20, ping_timeout=20) as ws:
-                await ws.send(
-                    json.dumps(
-                        {
-                            "msg_type": "auth",
-                            "sender_id": pairing.host_id,
-                            "target_id": "relay",
-                            "payload": {"token": f"host-{pairing.host_id}"},
-                        }
+    lookup_task = asyncio.create_task(_code_lookup_loop(relay_url, pairing, service))
+    try:
+        while True:
+            try:
+                async with websockets.connect(ws_uri, ping_interval=20, ping_timeout=20) as ws:
+                    await ws.send(
+                        json.dumps(
+                            {
+                                "msg_type": "auth",
+                                "sender_id": pairing.host_id,
+                                "target_id": "relay",
+                                "payload": {"token": f"host-{pairing.host_id}"},
+                            }
+                        )
                     )
-                )
-                auth_ack = json.loads(await ws.recv())
-                if auth_ack.get("msg_type") != "auth_ok":
-                    service.audit.log("cf_auth_failed", ack=auth_ack)
-                    await asyncio.sleep(3)
-                    continue
-                app.state.cf_ws = ws
-                service.audit.log("cf_relay_connected", host_id=pairing.host_id)
+                    auth_ack = json.loads(await ws.recv())
+                    if auth_ack.get("msg_type") != "auth_ok":
+                        service.audit.log("cf_auth_failed", ack=auth_ack)
+                        await asyncio.sleep(3)
+                        continue
+                    app.state.cf_ws = ws
+                    service.audit.log("cf_relay_connected", host_id=pairing.host_id)
 
-                async def _recv_loop() -> None:
-                    async for raw in ws:
-                        env = SignalingEnvelope.model_validate_json(raw)
-                        if env.msg_type in {
-                            "input",
-                            "stream_control",
-                            "stream_quality",
-                            "voice_command",
-                            "cancel_task",
-                            "heartbeat",
-                            "list_apps",
-                            "launch_app",
-                        }:
-                            remote_peers.add(env.sender_id)
-                            if env.msg_type == "stream_control":
-                                lan_env = SignalingEnvelope(
-                                    msg_type="task_update",
-                                    sender_id=pairing.host_id,
-                                    target_id=env.sender_id,
-                                    payload={
-                                        "task_id": "host-lan-url",
-                                        "lan_url": f"http://{get_lan_ip()}:{getattr(app.state, 'port', 8765)}",
-                                    },
-                                )
-                                await ws.send(lan_env.model_dump_json())
-                            if env.msg_type != "heartbeat":
-                                try:
-                                    await handle_host_message(env)
-                                except Exception as exc:  # noqa: BLE001
-                                    service.audit.log("cf_msg_error", msg_type=env.msg_type, error=str(exc))
-                        elif env.msg_type == "disconnect":
-                            remote_peers.discard(env.sender_id)
-                            session.end_session()
+                    async def _recv_loop() -> None:
+                        async for raw in ws:
+                            env = SignalingEnvelope.model_validate_json(raw)
+                            if env.msg_type in {
+                                "input",
+                                "stream_control",
+                                "stream_quality",
+                                "voice_command",
+                                "cancel_task",
+                                "heartbeat",
+                                "list_apps",
+                                "launch_app",
+                            }:
+                                remote_peers.add(env.sender_id)
+                                if env.msg_type == "stream_control":
+                                    lan_env = SignalingEnvelope(
+                                        msg_type="task_update",
+                                        sender_id=pairing.host_id,
+                                        target_id=env.sender_id,
+                                        payload={
+                                            "task_id": "host-lan-url",
+                                            "lan_url": f"http://{get_lan_ip()}:{getattr(app.state, 'port', 8765)}",
+                                        },
+                                    )
+                                    await ws.send(lan_env.model_dump_json())
+                                if env.msg_type != "heartbeat":
+                                    try:
+                                        await handle_host_message(env)
+                                    except Exception as exc:  # noqa: BLE001
+                                        service.audit.log("cf_msg_error", msg_type=env.msg_type, error=str(exc))
+                            elif env.msg_type == "disconnect":
+                                remote_peers.discard(env.sender_id)
+                                session.end_session()
 
-                async def _send_frames_loop() -> None:
-                    while True:
-                        fps = max(1, min(15, session.capture.profile.fps))
-                        if remote_peers:
-                            for peer_id in list(remote_peers):
-                                try:
-                                    env = await asyncio.to_thread(session.build_frame_envelope, peer_id)
-                                    if env is not None:
-                                        env.sender_id = pairing.host_id
-                                        await ws.send(env.model_dump_json())
-                                except Exception as exc:  # noqa: BLE001
-                                    service.audit.log("cf_frame_error", error=str(exc))
-                        await asyncio.sleep(1.0 / fps)
+                    async def _send_frames_loop() -> None:
+                        while True:
+                            fps = max(1, min(15, session.capture.profile.fps))
+                            if remote_peers:
+                                for peer_id in list(remote_peers):
+                                    try:
+                                        env = await asyncio.to_thread(session.build_frame_envelope, peer_id)
+                                        if env is not None:
+                                            env.sender_id = pairing.host_id
+                                            await ws.send(env.model_dump_json())
+                                    except Exception as exc:  # noqa: BLE001
+                                        service.audit.log("cf_frame_error", error=str(exc))
+                            await asyncio.sleep(1.0 / fps)
 
-                recv_task = asyncio.create_task(_recv_loop())
-                send_task = asyncio.create_task(_send_frames_loop())
-                done, pending = await asyncio.wait(
-                    {recv_task, send_task}, return_when=asyncio.FIRST_COMPLETED
-                )
-                for t in pending:
-                    t.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await t
-                for t in done:
-                    with contextlib.suppress(Exception):
-                        t.result()
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            service.audit.log("cf_reconnect", error=str(exc))
-            await asyncio.sleep(2.0)
+                    recv_task = asyncio.create_task(_recv_loop())
+                    send_task = asyncio.create_task(_send_frames_loop())
+                    done, pending = await asyncio.wait(
+                        {recv_task, send_task}, return_when=asyncio.FIRST_COMPLETED
+                    )
+                    for t in pending:
+                        t.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await t
+                    for t in done:
+                        with contextlib.suppress(Exception):
+                            t.result()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                service.audit.log("cf_reconnect", error=str(exc))
+                await asyncio.sleep(2.0)
+    finally:
+        lookup_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await lookup_task
 
 
 async def run_server(host: str, port: int, host_id: str | None) -> None:

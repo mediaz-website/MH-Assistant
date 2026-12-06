@@ -1,5 +1,9 @@
+import 'dart:async';
+import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
+import 'package:web_socket_channel/web_socket_channel.dart';
 import '../models/device.dart';
+import '../services/mobile_host_service.dart';
 import '../theme/mh_theme.dart';
 import 'qr_scanner_screen.dart';
 
@@ -21,6 +25,8 @@ class _PairingScreenState extends State<PairingScreen> {
       TextEditingController(text: 'ws://10.0.2.2:8765');
   final _codeController = TextEditingController();
   final _tokenController = TextEditingController();
+  final _quickCodeController = TextEditingController();
+  bool _pairingByCode = false;
 
   @override
   void dispose() {
@@ -30,7 +36,75 @@ class _PairingScreenState extends State<PairingScreen> {
     _relayUrlController.dispose();
     _codeController.dispose();
     _tokenController.dispose();
+    _quickCodeController.dispose();
     super.dispose();
+  }
+
+  Future<void> _pairWithCode() async {
+    final code = _quickCodeController.text.trim().toUpperCase();
+    if (code.length < 4) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Enter the 6-digit Pairing Code')),
+      );
+      return;
+    }
+    setState(() => _pairingByCode = true);
+    WebSocketChannel? ch;
+    try {
+      final sender = 'pair-${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}';
+      final target = 'code-${code.toLowerCase()}';
+      final relay = MobileHostService.defaultRelayUrl;
+      ch = WebSocketChannel.connect(Uri.parse('$relay/ws/$sender'));
+      ch.sink.add(jsonEncode({
+        'msg_type': 'auth',
+        'sender_id': sender,
+        'target_id': 'relay',
+        'payload': {'token': sender},
+      }));
+
+      final completer = Completer<Map<String, dynamic>>();
+      final sub = ch.stream.listen((raw) {
+        if (raw is! String || completer.isCompleted) return;
+        final msg = jsonDecode(raw) as Map<String, dynamic>;
+        final mt = msg['msg_type'];
+        if (mt == 'auth_ok') {
+          ch?.sink.add(jsonEncode({
+            'msg_type': 'pair_lookup',
+            'sender_id': sender,
+            'target_id': target,
+            'payload': {'code': code},
+          }));
+        } else if (mt == 'pair_info') {
+          completer.complete((msg['payload'] as Map<String, dynamic>?) ?? {});
+        }
+      });
+
+      final info = await completer.future.timeout(const Duration(seconds: 8));
+      await sub.cancel();
+      final hostId = (info['host_id'] as String?) ?? '';
+      if (hostId.isEmpty) throw Exception('Invalid host info');
+      final device = PairedDevice(
+        hostId: hostId,
+        hostName: (info['host_name'] as String?) ?? hostId,
+        relayUrl: (info['relay_url'] as String?) ?? relay,
+        deviceId:
+            'android-${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}',
+        token: (info['token'] as String?) ?? 'paired-$code',
+        pairedAt: DateTime.now().toUtc(),
+      );
+      if (!mounted) return;
+      widget.onPaired(device);
+      Navigator.of(context).pop();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not pair with code $code: $e')),
+        );
+      }
+    } finally {
+      await ch?.sink.close();
+      if (mounted) setState(() => _pairingByCode = false);
+    }
   }
 
   void _parseQrJson(String raw, {bool autoSave = false}) {
@@ -95,6 +169,42 @@ class _PairingScreenState extends State<PairingScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  Text(
+                    'Quick Pair with 6-Digit Code',
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _quickCodeController,
+                    textAlign: TextAlign.center,
+                    keyboardType: TextInputType.number,
+                    maxLength: 8,
+                    style: const TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 4,
+                    ),
+                    decoration: const InputDecoration(
+                      hintText: 'e.g. 482910',
+                      counterText: '',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  FilledButton.icon(
+                    onPressed: _pairingByCode ? null : _pairWithCode,
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(double.infinity, 48),
+                    ),
+                    icon: Icon(_pairingByCode
+                        ? Icons.hourglass_top
+                        : Icons.link_rounded),
+                    label: Text(
+                      _pairingByCode ? 'Connecting...' : 'Pair & Connect',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
                   FilledButton.icon(
                     onPressed: _openQrScanner,
                     style: FilledButton.styleFrom(
