@@ -12,6 +12,7 @@ import qrcode
 import uvicorn
 from PySide6.QtCore import QByteArray, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (
     QApplication,
@@ -277,6 +278,7 @@ class MHDesktopWindow(QMainWindow):
         self._setup_styles()
         self._build_ui()
         self._setup_tray()
+        self._setup_activation_server()
 
         self._status_timer = QTimer(self)
         self._status_timer.timeout.connect(self._refresh_status)
@@ -783,6 +785,21 @@ class MHDesktopWindow(QMainWindow):
         )
         self.tray.show()
 
+    def _setup_activation_server(self) -> None:
+        QLocalServer.removeServer(_ACTIVATE_SERVER_NAME)
+        self._activation_server = QLocalServer(self)
+        self._activation_server.newConnection.connect(self._on_activation_request)
+        self._activation_server.listen(_ACTIVATE_SERVER_NAME)
+
+    def _on_activation_request(self) -> None:
+        while self._activation_server.hasPendingConnections():
+            conn = self._activation_server.nextPendingConnection()
+            if conn is not None:
+                conn.close()
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
     def start_bridge(self) -> None:
         if self._bridge_thread is not None and self._bridge_thread.isRunning():
             return
@@ -961,6 +978,22 @@ def _show_desktop_splash(win: MHDesktopWindow) -> None:
     QTimer.singleShot(1100, _finish)
 
 
+_ACTIVATE_SERVER_NAME = "MHAssistantActivate"
+
+
+def _signal_existing_instance() -> None:
+    """Ask the already-running MH-Assistant instance to show and focus its window."""
+    app = QApplication.instance() or QApplication(sys.argv)
+    sock = QLocalSocket()
+    sock.connectToServer(_ACTIVATE_SERVER_NAME)
+    if sock.waitForConnected(500):
+        sock.write(b"SHOW\n")
+        sock.flush()
+        sock.waitForBytesWritten(500)
+        sock.disconnectFromServer()
+    del app
+
+
 def _acquire_single_instance_mutex() -> object | None:
     if os.name != "nt":
         return True
@@ -980,6 +1013,7 @@ def _acquire_single_instance_mutex() -> object | None:
 def main() -> int:
     mutex = _acquire_single_instance_mutex()
     if mutex is None:
+        _signal_existing_instance()
         return 0
     app = QApplication.instance() or QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
