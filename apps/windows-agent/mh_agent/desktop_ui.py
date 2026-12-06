@@ -140,6 +140,7 @@ class LiveBridgeThread(QThread):
         self.port = port
         self._server: uvicorn.Server | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
+        self.app = None
         self.service = None
         self.pairing = None
 
@@ -157,6 +158,7 @@ class LiveBridgeThread(QThread):
     async def _serve(self) -> None:
         self._loop = asyncio.get_running_loop()
         app, pairing, service, qr_json = build_live_host_app(port=self.port)
+        self.app = app
         self.service = service
         self.pairing = pairing
         relay_url = pairing.relay_url
