@@ -12,6 +12,7 @@ import 'screens/settings_screen.dart';
 import 'screens/splash_screen.dart';
 import 'screens/task_center_screen.dart';
 import 'screens/voice_screen.dart';
+import 'services/mobile_host_service.dart';
 import 'services/relay_client.dart';
 import 'services/secure_store.dart';
 import 'services/wake_service.dart';
@@ -39,6 +40,7 @@ class MhComputerAssistantApp extends StatefulWidget {
 class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
     with WidgetsBindingObserver {
   final RelayClient _relay = RelayClient();
+  final MobileHostService _mobileHost = MobileHostService();
   List<PairedDevice> _devices = [];
   final List<TaskItem> _tasks = [];
   RelayConnectionState _connState = RelayConnectionState.disconnected;
@@ -153,12 +155,22 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
       _relay.sendLifecyclePaused(true);
     } else if (state == AppLifecycleState.resumed) {
       _relay.sendLifecyclePaused(false);
+      if (widget.showSplash &&
+          _connState == RelayConnectionState.disconnected &&
+          _devices.isNotEmpty) {
+        _relay.connect(_relay.activeDevice ?? _devices.first);
+      }
     }
   }
 
   Future<void> _loadDevices() async {
     final loaded = await widget.tokenStore.loadDevices();
     if (mounted) setState(() => _devices = loaded);
+    if (widget.showSplash &&
+        loaded.isNotEmpty &&
+        _connState == RelayConnectionState.disconnected) {
+      unawaited(_relay.connect(loaded.first));
+    }
   }
 
   Future<void> _addPairedDevice(PairedDevice device) async {
@@ -198,6 +210,7 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
     _errSub?.cancel();
     _taskSub?.cancel();
     _linkSub?.cancel();
+    _mobileHost.dispose();
     _relay.dispose();
     super.dispose();
   }
@@ -474,6 +487,7 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
                         activeDevice: _relay.activeDevice,
                         connectionState: _connState,
                         largeTargets: _largeTargets,
+                        mobileHost: _mobileHost,
                         onOpenPairing: () {
                           Navigator.of(navContext).push(
                             MaterialPageRoute(

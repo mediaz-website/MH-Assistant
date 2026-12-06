@@ -1,5 +1,7 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import '../models/device.dart';
+import '../services/mobile_host_service.dart';
 import '../services/relay_client.dart';
 import '../services/wake_service.dart';
 import '../theme/mh_theme.dart';
@@ -17,6 +19,7 @@ class ConnectScreen extends StatefulWidget {
   final ValueChanged<PairedDevice>? onUpdateDevice;
   final ValueChanged<PairedDevice>? onOpenApps;
   final Future<void> Function(PairedDevice)? onPowerOn;
+  final MobileHostService? mobileHost;
 
   const ConnectScreen({
     super.key,
@@ -32,6 +35,7 @@ class ConnectScreen extends StatefulWidget {
     this.onUpdateDevice,
     this.onOpenApps,
     this.onPowerOn,
+    this.mobileHost,
   });
 
   @override
@@ -547,6 +551,75 @@ class _ConnectScreenState extends State<ConnectScreen> {
               ),
             );
           }),
+        if (widget.mobileHost != null) ...[
+          const SizedBox(height: 16),
+          AnimatedBuilder(
+            animation: widget.mobileHost!,
+            builder: (context, _) {
+              final host = widget.mobileHost!;
+              return Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(Icons.smartphone, size: 20),
+                          const SizedBox(width: 8),
+                          const Expanded(
+                            child: Text(
+                              'Share This Phone (Mobile Host)',
+                              style: TextStyle(fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                          Switch(
+                            value: host.isRunning,
+                            onChanged: (on) {
+                              if (on) {
+                                host.start(
+                                  relayUrl: widget.activeDevice?.relayUrl,
+                                );
+                              } else {
+                                host.stop();
+                              }
+                            },
+                          ),
+                        ],
+                      ),
+                      Text(
+                        host.isRunning
+                            ? 'Host ID: ${host.hostId}\nPairing Code: ${host.pairingCode} (Token: paired-${host.pairingCode})\nPeers: ${host.connectedPeerCount} • ${host.lastEvent}'
+                            : 'Turn ON so another Mobile or PC can connect to this phone.',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: MhTheme.mutedGrey,
+                        ),
+                      ),
+                      if (host.isRunning && host.pairLink.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        OutlinedButton.icon(
+                          onPressed: () {
+                            Clipboard.setData(
+                              ClipboardData(text: host.pairLink),
+                            );
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Mobile Host pair link copied'),
+                              ),
+                            );
+                          },
+                          icon: const Icon(Icons.copy, size: 16),
+                          label: const Text('Copy Pair Link'),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ],
       ],
     );
   }

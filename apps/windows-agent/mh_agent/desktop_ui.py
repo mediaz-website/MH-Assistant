@@ -351,6 +351,10 @@ class MHDesktopWindow(QMainWindow):
         self._bridge_thread: LiveBridgeThread | None = None
         self._accounts = DesktopAccountStore()
         self._role = "admin"
+        self._remote_dialogs: dict[str, RemotePcControlDialog] = {}
+        self._saved_peers_path = (
+            Path(os.environ.get("LOCALAPPDATA", ".")) / "MH-Assistant" / "saved_peers.json"
+        )
 
         self._setup_styles()
         self._build_ui()
@@ -786,43 +790,141 @@ class MHDesktopWindow(QMainWindow):
 
     def _build_computers_tab(self) -> QWidget:
         tab = QWidget()
-        v = QVBoxLayout(tab)
-        card = MhCard()
-        c_layout = QVBoxLayout(card)
+        row = QHBoxLayout(tab)
+        row.setSpacing(14)
+
+        # Left: Paired & Saved Remote Devices (PC & Mobile) + Multi-Session Switcher
+        saved_card = MhCard()
+        s_layout = QVBoxLayout(saved_card)
+        s_layout.setContentsMargins(18, 16, 18, 16)
+        s_layout.setSpacing(10)
+
+        s_hdr = QLabel("PAIRED & SAVED DEVICES (1-CLICK SWITCH)")
+        s_hdr.setObjectName("SectionHeader")
+        s_layout.addWidget(s_hdr)
+
+        self.saved_peers_list = QListWidget()
+        self.saved_peers_list.setStyleSheet(
+            "background:#0E0E10; color:#FFF; border:1px solid rgba(255,255,255,0.14); border-radius:8px; padding:4px;"
+        )
+        self.saved_peers_list.itemDoubleClicked.connect(lambda _: self._connect_selected_peer())
+        s_layout.addWidget(self.saved_peers_list, 1)
+
+        s_btn_row = QHBoxLayout()
+        switch_btn = QPushButton("Connect / Switch")
+        switch_btn.setObjectName("PrimaryBtn")
+        switch_btn.clicked.connect(self._connect_selected_peer)
+        remove_btn = QPushButton("Remove")
+        remove_btn.setObjectName("SecondaryBtn")
+        remove_btn.clicked.connect(self._remove_selected_peer)
+        disc_all_btn = QPushButton("Disconnect All")
+        disc_all_btn.setObjectName("SecondaryBtn")
+        disc_all_btn.clicked.connect(self._disconnect_all_remote_pcs)
+        s_btn_row.addWidget(switch_btn)
+        s_btn_row.addWidget(remove_btn)
+        s_btn_row.addWidget(disc_all_btn)
+        s_layout.addLayout(s_btn_row)
+
+        # Right: Connect New Device (PC-to-PC or PC-to-Mobile)
+        new_card = MhCard()
+        c_layout = QVBoxLayout(new_card)
         c_layout.setContentsMargins(18, 16, 18, 16)
         c_layout.setSpacing(10)
 
-        hdr = QLabel("CONNECT TO ANOTHER MH ASSISTANT PC")
+        hdr = QLabel("CONNECT NEW DEVICE (PC OR MOBILE)")
         hdr.setObjectName("SectionHeader")
         c_layout.addWidget(hdr)
 
+        self.pc_type_combo = QComboBox()
+        self.pc_type_combo.addItems(["Computer (PC)", "Mobile"])
+        self.pc_label_input = QLineEdit()
+        self.pc_label_input.setPlaceholderText("Device Label (optional, e.g. Office PC / My Phone)")
         self.pc_relay_input = QLineEdit(DEFAULT_CLOUDFLARE_RELAY)
-        self.pc_relay_input.setPlaceholderText("Relay URL (e.g. wss://relay.mediazhub.com)")
+        self.pc_relay_input.setPlaceholderText("Relay URL (e.g. wss://...)")
         self.pc_host_input = QLineEdit()
-        self.pc_host_input.setPlaceholderText("Remote PC Host ID (e.g. office-pc)")
+        self.pc_host_input.setPlaceholderText("Target Host ID (from remote PC or Mobile Host)")
         self.pc_token_input = QLineEdit()
-        self.pc_token_input.setPlaceholderText("Paired Token (from remote PC)")
+        self.pc_token_input.setPlaceholderText("Paired Token or paired-<6-digit-code>")
         self.pc_token_input.setEchoMode(QLineEdit.EchoMode.Password)
-        for inp in (self.pc_relay_input, self.pc_host_input, self.pc_token_input):
+        c_layout.addWidget(self.pc_type_combo)
+        for inp in (
+            self.pc_label_input,
+            self.pc_relay_input,
+            self.pc_host_input,
+            self.pc_token_input,
+        ):
             inp.setStyleSheet(
                 "background:#0E0E10; color:#FFF; border:1px solid rgba(255,255,255,0.14); border-radius:8px; padding:8px;"
             )
             c_layout.addWidget(inp)
 
-        connect_pc_btn = QPushButton("Connect & Operate Remote PC")
+        connect_pc_btn = QPushButton("Connect & Save Device")
         connect_pc_btn.setObjectName("PrimaryBtn")
         connect_pc_btn.clicked.connect(self._open_remote_pc)
         c_layout.addWidget(connect_pc_btn)
         c_layout.addStretch(1)
-        v.addWidget(card)
+
+        row.addWidget(saved_card, 1)
+        row.addWidget(new_card, 1)
+        self._refresh_saved_peers_list()
         return tab
 
-    def _open_remote_pc(self) -> None:
-        host_id = self.pc_host_input.text().strip()
-        token = self.pc_token_input.text().strip()
-        relay = self.pc_relay_input.text().strip() or DEFAULT_CLOUDFLARE_RELAY
-        if not host_id or not token:
-            self.status_lbl.setText("Enter Remote PC Host ID and Token to connect.")
+    def _load_saved_peers(self) -> list[dict[str, str]]:
+        if not self._saved_peers_path.exists():
+            return []
+        try:
+            data = json.loads(self._saved_peers_path.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return [x for x in data if isinstance(x, dict) and x.get("host_id")]
+        except Exception:
+            pass
+        return []
+
+    def _save_peer_entry(
+        self,
+        host_id: str,
+        relay_url: str,
+        token: str,
+        label: str = "",
+        peer_type: str = "Computer (PC)",
+    ) -> None:
+        peers = [p for p in self._load_saved_peers() if p.get("host_id") != host_id]
+        peers.insert(
+            0,
+            {
+                "host_id": host_id,
+                "label": label or host_id,
+                "relay_url": relay_url,
+                "token": token,
+                "peer_type": peer_type,
+            },
+        )
+        self._saved_peers_path.parent.mkdir(parents=True, exist_ok=True)
+        self._saved_peers_path.write_text(json.dumps(peers, indent=2), encoding="utf-8")
+        self._refresh_saved_peers_list()
+
+    def _refresh_saved_peers_list(self) -> None:
+        if not hasattr(self, "saved_peers_list"):
+            return
+        self.saved_peers_list.clear()
+        for peer in self._load_saved_peers():
+            hid = str(peer.get("host_id") or "")
+            lbl = str(peer.get("label") or hid)
+            ptype = str(peer.get("peer_type") or "PC")
+            is_open = hid in self._remote_dialogs and self._remote_dialogs[hid].isVisible()
+            status = "OPEN" if is_open else "SAVED"
+            from PySide6.QtWidgets import QListWidgetItem
+
+            item = QListWidgetItem(f"[{status}] {lbl} ({ptype}) • {hid}")
+            item.setData(Qt.ItemDataRole.UserRole, peer)
+            self.saved_peers_list.addItem(item)
+
+    def _launch_remote_dialog(self, host_id: str, relay: str, token: str) -> None:
+        existing = self._remote_dialogs.get(host_id)
+        if existing is not None and existing.isVisible():
+            existing.showNormal()
+            existing.raise_()
+            existing.activateWindow()
             return
         dlg = RemotePcControlDialog(
             relay_url=relay,
@@ -831,7 +933,61 @@ class MHDesktopWindow(QMainWindow):
             token=token,
             parent=self,
         )
-        dlg.exec()
+        dlg.finished.connect(lambda _res, h=host_id: self._on_remote_dialog_closed(h))
+        self._remote_dialogs[host_id] = dlg
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+        self._refresh_saved_peers_list()
+
+    def _on_remote_dialog_closed(self, host_id: str) -> None:
+        self._remote_dialogs.pop(host_id, None)
+        self._refresh_saved_peers_list()
+
+    def _connect_selected_peer(self) -> None:
+        item = self.saved_peers_list.currentItem()
+        if item is None:
+            return
+        peer = item.data(Qt.ItemDataRole.UserRole) or {}
+        hid = str(peer.get("host_id") or "").strip()
+        relay = str(peer.get("relay_url") or DEFAULT_CLOUDFLARE_RELAY).strip()
+        token = str(peer.get("token") or "").strip()
+        if hid and token:
+            self._launch_remote_dialog(hid, relay, token)
+
+    def _remove_selected_peer(self) -> None:
+        item = self.saved_peers_list.currentItem()
+        if item is None:
+            return
+        peer = item.data(Qt.ItemDataRole.UserRole) or {}
+        hid = str(peer.get("host_id") or "").strip()
+        if not hid:
+            return
+        dlg = self._remote_dialogs.pop(hid, None)
+        if dlg is not None:
+            dlg.close()
+        peers = [p for p in self._load_saved_peers() if p.get("host_id") != hid]
+        self._saved_peers_path.parent.mkdir(parents=True, exist_ok=True)
+        self._saved_peers_path.write_text(json.dumps(peers, indent=2), encoding="utf-8")
+        self._refresh_saved_peers_list()
+
+    def _disconnect_all_remote_pcs(self) -> None:
+        for dlg in list(self._remote_dialogs.values()):
+            dlg.close()
+        self._remote_dialogs.clear()
+        self._refresh_saved_peers_list()
+
+    def _open_remote_pc(self) -> None:
+        host_id = self.pc_host_input.text().strip()
+        token = self.pc_token_input.text().strip()
+        relay = self.pc_relay_input.text().strip() or DEFAULT_CLOUDFLARE_RELAY
+        label = self.pc_label_input.text().strip() or host_id
+        ptype = self.pc_type_combo.currentText()
+        if not host_id or not token:
+            self.status_lbl.setText("Enter Remote Host ID and Token to connect.")
+            return
+        self._save_peer_entry(host_id, relay, token, label=label, peer_type=ptype)
+        self._launch_remote_dialog(host_id, relay, token)
 
     def _build_apps_tab(self) -> QWidget:
         tab = QWidget()
