@@ -11,6 +11,7 @@ class SettingsScreen extends StatefulWidget {
   final bool darkMode;
   final bool largeTargets;
   final double textScale;
+  final String? suggestedUpdateUrl;
   final ValueChanged<bool> onToggleDarkMode;
   final ValueChanged<bool> onToggleLargeTargets;
   final ValueChanged<double> onChangeTextScale;
@@ -23,6 +24,7 @@ class SettingsScreen extends StatefulWidget {
     required this.darkMode,
     required this.largeTargets,
     required this.textScale,
+    this.suggestedUpdateUrl,
     required this.onToggleDarkMode,
     required this.onToggleLargeTargets,
     required this.onChangeTextScale,
@@ -43,8 +45,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void initState() {
     super.initState();
-    _updateUrlController = TextEditingController(text: 'http://192.168.1.5:8765');
+    _updateUrlController = TextEditingController(
+      text: widget.suggestedUpdateUrl ?? 'http://172.20.10.2:8765',
+    );
     _refreshMic();
+  }
+
+  @override
+  void didUpdateWidget(covariant SettingsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.suggestedUpdateUrl != null &&
+        widget.suggestedUpdateUrl != oldWidget.suggestedUpdateUrl) {
+      _updateUrlController.text = widget.suggestedUpdateUrl!;
+    }
   }
 
   @override

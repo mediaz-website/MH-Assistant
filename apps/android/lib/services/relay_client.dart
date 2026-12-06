@@ -45,9 +45,11 @@ class RelayClient {
   final _voiceResponseController = StreamController<VoiceReply>.broadcast();
 
   RelayConnectionState _state = RelayConnectionState.disconnected;
+  String? _latestHostLanUrl;
 
   RelayConnectionState get state => _state;
   PairedDevice? get activeDevice => _activeDevice;
+  String? get latestHostLanUrl => _latestHostLanUrl;
   Stream<RelayConnectionState> get stateStream => _stateController.stream;
   Stream<FramePacket> get frameStream => _frameController.stream;
   Stream<String> get errorStream => _errorController.stream;
@@ -112,7 +114,14 @@ class RelayClient {
         _setState(RelayConnectionState.error);
         disconnect();
       } else if (msgType == 'task_update') {
-        _taskController.add(payload);
+        if (payload['task_id'] == 'host-lan-url') {
+          final lanUrl = payload['lan_url'] as String?;
+          if (lanUrl != null && lanUrl.isNotEmpty) {
+            _latestHostLanUrl = lanUrl;
+          }
+        } else {
+          _taskController.add(payload);
+        }
       } else if (msgType == 'voice_response') {
         final text = payload['spoken_response'] as String?;
         final lang = (payload['reply_lang'] as String?) ?? 'en-IN';

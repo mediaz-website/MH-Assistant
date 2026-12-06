@@ -286,6 +286,7 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
                 darkMode: _darkMode,
                 largeTargets: _largeTargets,
                 textScale: _textScale,
+                suggestedUpdateUrl: _relay.latestHostLanUrl,
                 onToggleDarkMode: (v) => setState(() => _darkMode = v),
                 onToggleLargeTargets: (v) => setState(() => _largeTargets = v),
                 onChangeTextScale: (v) => setState(() => _textScale = v),

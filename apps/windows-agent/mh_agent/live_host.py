@@ -233,6 +233,7 @@ def build_live_host_app(
     app.state.handle_host_message = handle_host_message
     app.state.remote_peers = set()
     app.state.cf_ws = None
+    app.state.port = port
     app.state.power_profile = inspect_wol_capability(
         host_id=resolved_host_id,
         host_name=service.config.host_name,
@@ -394,6 +395,17 @@ async def cloudflare_outbound_loop(app: FastAPI, relay_url: str) -> None:
                         env = SignalingEnvelope.model_validate_json(raw)
                         if env.msg_type in {"input", "stream_control", "stream_quality", "voice_command", "cancel_task", "heartbeat"}:
                             remote_peers.add(env.sender_id)
+                            if env.msg_type == "stream_control":
+                                lan_env = SignalingEnvelope(
+                                    msg_type="task_update",
+                                    sender_id=pairing.host_id,
+                                    target_id=env.sender_id,
+                                    payload={
+                                        "task_id": "host-lan-url",
+                                        "lan_url": f"http://{get_lan_ip()}:{getattr(app.state, 'port', 8765)}",
+                                    },
+                                )
+                                await ws.send(lan_env.model_dump_json())
                             if env.msg_type != "heartbeat":
                                 await handle_host_message(env)
                         elif env.msg_type == "disconnect":
