@@ -128,6 +128,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
   }
 
   Future<void> _openPowerSetupDialog(PairedDevice dev) async {
+    final macCtrl = TextEditingController(text: dev.macAddress);
     final acUrlCtrl = TextEditingController(text: dev.acWebhookUrl);
     final tokenCtrl = TextEditingController(text: dev.switchbotToken);
     final secretCtrl = TextEditingController(text: dev.switchbotSecret);
@@ -149,6 +150,14 @@ class _ConnectScreenState extends State<ConnectScreen> {
                 style: TextStyle(fontWeight: FontWeight.w700),
               ),
               const SizedBox(height: 6),
+              TextField(
+                controller: macCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'PC MAC Address (for WoL)',
+                  hintText: 'AA:BB:CC:DD:EE:FF',
+                ),
+              ),
+              const SizedBox(height: 8),
               TextField(
                 controller: acUrlCtrl,
                 decoration: const InputDecoration(
@@ -211,6 +220,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
             onPressed: () {
               Navigator.of(ctx).pop(
                 dev.copyWith(
+                  macAddress: macCtrl.text.trim().toUpperCase(),
                   acWebhookUrl: acUrlCtrl.text.trim(),
                   switchbotToken: tokenCtrl.text.trim(),
                   switchbotSecret: secretCtrl.text.trim(),
@@ -226,6 +236,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
       ),
     );
 
+    macCtrl.dispose();
     acUrlCtrl.dispose();
     tokenCtrl.dispose();
     secretCtrl.dispose();

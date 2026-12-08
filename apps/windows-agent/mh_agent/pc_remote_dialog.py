@@ -10,7 +10,7 @@ from typing import Any
 
 import websockets
 from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QGuiApplication, QPixmap
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QPushButton,
     QVBoxLayout,
+    QWidget,
 )
 
 
@@ -242,6 +243,17 @@ class _RemoteScreenCanvas(QLabel):
     def keyPressEvent(self, event) -> None:  # type: ignore[override]
         mods = event.modifiers()
         key = event.key()
+        if key == Qt.Key.Key_Escape and not (
+            mods
+            & (
+                Qt.KeyboardModifier.ControlModifier
+                | Qt.KeyboardModifier.AltModifier
+                | Qt.KeyboardModifier.ShiftModifier
+            )
+        ):
+            self._dialog._toggle_fullscreen()
+            event.accept()
+            return
         special = _QT_KEY_MAP.get(key)
         combo_mods: list[str] = []
         if mods & Qt.KeyboardModifier.ControlModifier:
@@ -280,69 +292,157 @@ class RemotePcControlDialog(QDialog):
         target_host_id: str,
         controller_device_id: str,
         token: str,
+        target_host_name: str = "",
         parent=None,
     ) -> None:
-        super().__init__(parent)
+        super().__init__(parent, Qt.WindowType.Window)
         self._controller_device_id = controller_device_id
-        self.setWindowTitle(f"MH Assistant • Remote PC: {target_host_id}")
-        self.resize(1160, 740)
-        self.setStyleSheet("background-color: #0E0E10; color: #FFFFFF;")
+        self._target_host_id = target_host_id
+        self._target_host_name = (target_host_name or target_host_id).strip()
+        self._is_fullscreen = False
+        self.setWindowTitle(f"MH Assistant • Remote PC: {self._target_host_name}")
+        self.resize(1280, 760)
+        self.setStyleSheet("background-color: #000000; color: #FFFFFF;")
 
         layout = QVBoxLayout(self)
-        top_row = QHBoxLayout()
-        self.status_lbl = QLabel("Connecting...")
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
 
-        self.cmd_input = QLineEdit()
-        self.cmd_input.setPlaceholderText("Run command on remote PC (e.g. open chrome, system status batao)...")
-        self.cmd_input.returnPressed.connect(self._send_voice_command)
-        cmd_btn = QPushButton("Run Command")
-        cmd_btn.clicked.connect(self._send_voice_command)
+        self.top_bar = QWidget(self)
+        self.top_bar.setStyleSheet("background-color: #141418; border-bottom: 1px solid #26262E;")
+        top_row = QHBoxLayout(self.top_bar)
+        top_row.setContentsMargins(12, 4, 8, 4)
+        top_row.setSpacing(6)
 
-        self.type_input = QLineEdit()
-        self.type_input.setPlaceholderText("Type text to remote PC...")
-        self.type_input.returnPressed.connect(self._send_text)
-        send_btn = QPushButton("Type")
-        send_btn.clicked.connect(self._send_text)
+        self.status_lbl = QLabel(f"Connecting to '{self._target_host_name}'...")
+        self.status_lbl.setStyleSheet("color: #D4D4D8; font-size: 12px; font-weight: 500;")
+        top_row.addWidget(self.status_lbl)
+        top_row.addStretch(1)
 
-        self.fs_btn = QPushButton("Fullscreen")
-        self.fs_btn.clicked.connect(self._toggle_fullscreen)
-
-        top_row.addWidget(self.status_lbl, 2)
-        top_row.addWidget(self.cmd_input, 2)
-        top_row.addWidget(cmd_btn)
-        top_row.addWidget(self.type_input, 1)
-        top_row.addWidget(send_btn)
-        top_row.addWidget(self.fs_btn)
-        layout.addLayout(top_row)
-
-        mid_row = QHBoxLayout()
-        self.screen_lbl = _RemoteScreenCanvas(self)
-        mid_row.addWidget(self.screen_lbl, 4)
-
-        right_col = QVBoxLayout()
-        apps_hdr = QHBoxLayout()
-        apps_hdr.addWidget(QLabel("Remote Installed Apps:"))
-        refresh_apps_btn = QPushButton("Refresh")
-        refresh_apps_btn.clicked.connect(
-            lambda: self._worker.send_command("list_apps", {"refresh": True})
+        icon_btn_style = (
+            "QPushButton { background: transparent; color: #E4E4E7; border: none; "
+            "border-radius: 6px; padding: 4px 10px; font-size: 15px; font-weight: 600; }"
+            "QPushButton:hover { background: #27272A; color: #FFFFFF; }"
         )
-        apps_hdr.addWidget(refresh_apps_btn)
-        right_col.addLayout(apps_hdr)
+        close_btn_style = (
+            "QPushButton { background: transparent; color: #E4E4E7; border: none; "
+            "border-radius: 6px; padding: 4px 10px; font-size: 15px; font-weight: 600; }"
+            "QPushButton:hover { background: #DC2626; color: #FFFFFF; }"
+        )
 
-        self.apps_list = QListWidget()
-        self.apps_list.itemDoubleClicked.connect(self._launch_selected_app)
-        right_col.addWidget(self.apps_list, 1)
-        mid_row.addLayout(right_col, 1)
-        layout.addLayout(mid_row, 1)
+        self.min_btn = QPushButton("—")
+        self.min_btn.setToolTip("Minimize")
+        self.min_btn.setStyleSheet(icon_btn_style)
+        self.min_btn.clicked.connect(self.showMinimized)
+        top_row.addWidget(self.min_btn)
+
+        self.fs_btn = QPushButton("⛶")
+        self.fs_btn.setToolTip("Fullscreen / Exit Fullscreen (Esc)")
+        self.fs_btn.setStyleSheet(icon_btn_style)
+        self.fs_btn.clicked.connect(self._toggle_fullscreen)
+        top_row.addWidget(self.fs_btn)
+
+        self.close_btn = QPushButton("✕")
+        self.close_btn.setToolTip("Close Window")
+        self.close_btn.setStyleSheet(close_btn_style)
+        self.close_btn.clicked.connect(self.close)
+        top_row.addWidget(self.close_btn)
+
+        layout.addWidget(self.top_bar)
+
+        self.screen_lbl = _RemoteScreenCanvas(self)
+        self.screen_lbl.setStyleSheet("background: #000000; border: none;")
+        layout.addWidget(self.screen_lbl, 1)
+
+        # Compact floating pill shown ONLY in fullscreen mode (so taskbar + chrome stay hidden)
+        self.fs_pill = QWidget(self)
+        self.fs_pill.setStyleSheet(
+            "background-color: rgba(20, 20, 24, 215); "
+            "border: 1px solid rgba(255, 255, 255, 40); "
+            "border-top: none; border-bottom-left-radius: 12px; border-bottom-right-radius: 12px;"
+        )
+        pill_row = QHBoxLayout(self.fs_pill)
+        pill_row.setContentsMargins(14, 4, 8, 5)
+        pill_row.setSpacing(6)
+
+        self.fs_pill_lbl = QLabel(f"Connected with '{self._target_host_name}'")
+        self.fs_pill_lbl.setStyleSheet("color: #34D399; font-size: 12px; font-weight: 600; background: transparent; border: none;")
+        pill_row.addWidget(self.fs_pill_lbl)
+
+        pill_min_btn = QPushButton("—")
+        pill_min_btn.setToolTip("Minimize")
+        pill_min_btn.setStyleSheet(icon_btn_style)
+        pill_min_btn.clicked.connect(self.showMinimized)
+        pill_row.addWidget(pill_min_btn)
+
+        pill_restore_btn = QPushButton("🗗")
+        pill_restore_btn.setToolTip("Exit Fullscreen (Esc)")
+        pill_restore_btn.setStyleSheet(icon_btn_style)
+        pill_restore_btn.clicked.connect(self._toggle_fullscreen)
+        pill_row.addWidget(pill_restore_btn)
+
+        pill_close_btn = QPushButton("✕")
+        pill_close_btn.setToolTip("Close Window")
+        pill_close_btn.setStyleSheet(close_btn_style)
+        pill_close_btn.clicked.connect(self.close)
+        pill_row.addWidget(pill_close_btn)
+        self.fs_pill.hide()
 
         self._worker = _PcRelayWorker(relay_url, target_host_id, controller_device_id, token)
-        self._worker.status_changed.connect(self.status_lbl.setText)
+        self._worker.status_changed.connect(self._on_status_changed)
         self._worker.task_update_received.connect(
             lambda msg: self.status_lbl.setText(f"Remote: {msg}")
         )
         self._worker.frame_received.connect(self._update_frame)
-        self._worker.apps_received.connect(self._update_apps)
         self._worker.start()
+        self._enter_fullscreen()
+        self.screen_lbl.setFocus()
+
+    def _on_status_changed(self, text: str) -> None:
+        if text.startswith("Connected to "):
+            display_txt = f"Connected with '{self._target_host_name}'"
+            self.status_lbl.setText(display_txt)
+            self.fs_pill_lbl.setText(display_txt)
+        else:
+            self.status_lbl.setText(text)
+            if "Disconnected" in text or "rejected" in text:
+                self.fs_pill_lbl.setText(text)
+
+    def _position_fs_pill(self) -> None:
+        if self.fs_pill.isVisible():
+            self.fs_pill.adjustSize()
+            px = max(0, (self.width() - self.fs_pill.width()) // 2)
+            self.fs_pill.move(px, 0)
+            self.fs_pill.raise_()
+
+    def resizeEvent(self, event) -> None:  # type: ignore[override]
+        super().resizeEvent(event)
+        self._position_fs_pill()
+
+    def _enter_fullscreen(self) -> None:
+        self._is_fullscreen = True
+        self.top_bar.hide()
+        self.fs_btn.setText("🗗")
+        # FramelessWindowHint + WindowStaysOnTopHint ensures Windows taskbar is completely hidden
+        self.setWindowFlags(
+            Qt.WindowType.Window
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+        )
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        if screen is not None:
+            self.setGeometry(screen.geometry())
+        self.showFullScreen()
+        self.fs_pill.show()
+        self._position_fs_pill()
+
+    def _exit_fullscreen(self) -> None:
+        self._is_fullscreen = False
+        self.fs_pill.hide()
+        self.top_bar.show()
+        self.fs_btn.setText("⛶")
+        self.setWindowFlags(Qt.WindowType.Window)
+        self.showMaximized()
 
     def send_input(self, payload: dict[str, Any]) -> None:
         self._worker.send_command("input", payload)
@@ -352,45 +452,22 @@ class RemotePcControlDialog(QDialog):
         if pix.loadFromData(jpeg_bytes, "JPEG"):
             self.screen_lbl.update_frame_pixmap(pix)
 
-    def _update_apps(self, apps: list[dict[str, Any]]) -> None:
-        self.apps_list.clear()
-        for app in apps:
-            item = QListWidgetItem(str(app.get("name") or "App"))
-            item.setData(Qt.ItemDataRole.UserRole, str(app.get("app_id") or ""))
-            self.apps_list.addItem(item)
-
-    def _send_text(self) -> None:
-        txt = self.type_input.text()
-        if txt:
-            self.send_input({"event_type": "key_text", "text": txt})
-            self.type_input.clear()
-
-    def _send_voice_command(self) -> None:
-        txt = self.cmd_input.text().strip()
-        if not txt:
-            return
-        self._worker.send_command(
-            "voice_command",
-            {
-                "request_id": f"pc-cmd-{int(time.time() * 1000)}",
-                "transcript": txt,
-                "push_to_talk_confirmed": True,
-            },
-        )
-        self.cmd_input.clear()
-
     def _toggle_fullscreen(self) -> None:
-        if self.isFullScreen():
-            self.showNormal()
-            self.fs_btn.setText("Fullscreen")
+        if self._is_fullscreen or self.isFullScreen():
+            self._exit_fullscreen()
         else:
-            self.showFullScreen()
-            self.fs_btn.setText("Exit Fullscreen")
+            self._enter_fullscreen()
 
-    def _launch_selected_app(self, item: QListWidgetItem) -> None:
-        app_id = item.data(Qt.ItemDataRole.UserRole)
-        if app_id:
-            self._worker.send_command("launch_app", {"app_id": app_id})
+    def keyPressEvent(self, event) -> None:  # type: ignore[override]
+        if event.key() == Qt.Key.Key_Escape:
+            self._toggle_fullscreen()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def reject(self) -> None:
+        # Esc toggles fullscreen instead of closing the remote session
+        self._toggle_fullscreen()
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
         self._worker.stop()

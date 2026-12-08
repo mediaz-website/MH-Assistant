@@ -49,6 +49,37 @@ def get_lan_ip() -> str:
         return "127.0.0.1"
 
 
+def _load_or_create_fixed_pair_identity(default_host_id: str) -> tuple[str, str]:
+    """Return a persistent (host_id, 6-digit pairing_code) so Pair ID stays fixed across restarts."""
+    import secrets
+
+    candidates = [
+        Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) / "MH-Assistant" / "pair_identity.json",
+        Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "MH-Assistant" / "pair_identity.json",
+    ]
+    for p in candidates:
+        if p.exists():
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+                hid = str(data.get("host_id") or "").strip().lower()
+                code = str(data.get("pairing_code") or "").strip()
+                if hid and len(code) >= 4:
+                    return hid, code
+            except Exception:
+                pass
+
+    code = f"{secrets.randbelow(900000) + 100000}"
+    payload = json.dumps({"host_id": default_host_id, "pairing_code": code}, indent=2)
+    for p in candidates:
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(payload, encoding="utf-8")
+            break
+        except Exception:
+            continue
+    return default_host_id, code
+
+
 def build_live_host_app(
     host_id: str | None = None,
     port: int = 8765,
@@ -59,6 +90,9 @@ def build_live_host_app(
     """Build a FastAPI relay app wired to the local Windows agent and screen stream."""
     cfg = AgentConfig()
     resolved_host_id = host_id or cfg.host_name.lower().replace(" ", "-")
+    fixed_code: str | None = None
+    if secret_backend is None:
+        resolved_host_id, fixed_code = _load_or_create_fixed_pair_identity(resolved_host_id)
     service = AgentService(cfg)
     service.start()
     session = session_manager or RemoteSessionManager(service)
@@ -72,7 +106,10 @@ def build_live_host_app(
         relay_url=relay_url,
         secret_backend=secret_backend,
     )
-    active_payload = pairing.create_pairing_code(ttl_seconds=3600)
+    active_payload = pairing.create_pairing_code(ttl_seconds=365 * 24 * 3600)
+    if fixed_code:
+        active_payload.pairing_code = fixed_code
+        pairing._active_code = active_payload
 
     def verify_or_enroll(peer_id: str, token: str) -> bool:
         if pairing.verify_token(peer_id, token):
@@ -162,20 +199,31 @@ def build_live_host_app(
                     if app.state.cf_ws is not None:
                         await app.state.cf_ws.send(out_env.model_dump_json())
             elif vintent.route == IntentRouteType.AI_PLANNER:
-                provider = CloudLLMPlannerProvider()
+                provider = CloudLLMPlannerProvider(model=vreq.preferred_model)
                 executor = SafePlanExecutor(service.router, service.audit)
-                plan = await provider.generate_plan(vreq.transcript, "")
-                if not plan.steps:
-                    last_status = "complete"
-                    msg = plan.spoken_reply or vintent.spoken_response
-                else:
-                    try:
+                reply_lang = "hi-IN" if vreq.preferred_language.strip().lower() == "hindi" else vintent.reply_lang
+                try:
+                    pc_ctx = f"Host PC: {pairing.host_name} ({resolved_host_id}), OS: Windows"
+                    plan = await provider.generate_plan(
+                        vreq.transcript, pc_ctx, language_mode=vreq.preferred_language
+                    )
+                    reply_lang = plan.reply_lang or reply_lang
+                    if not plan.steps:
+                        last_status = "complete"
+                        msg = plan.spoken_reply or vintent.spoken_response
+                    else:
                         results = await executor.execute_plan(plan)
                         last_status = results[-1].status.value if results else "complete"
-                        msg = plan.spoken_reply or f"Done, completed {len(results)} step(s)."
-                    except Exception as exc:  # noqa: BLE001
-                        last_status = "failed"
-                        msg = str(exc)
+                        fallback_msg = plan.spoken_reply or f"Done, completed {len(results)} step(s)."
+                        msg = await provider.summarize_tool_results(
+                            vreq.transcript,
+                            results,
+                            fallback_msg,
+                            language_mode=vreq.preferred_language,
+                        )
+                except Exception as exc:  # noqa: BLE001
+                    last_status = "failed"
+                    msg = f"AI fallback notice: {exc}"
                 for out_env in (
                     SignalingEnvelope(
                         msg_type="task_update",
@@ -194,7 +242,7 @@ def build_live_host_app(
                         target_id=env.sender_id,
                         payload={
                             "spoken_response": msg,
-                            "reply_lang": plan.reply_lang or vintent.reply_lang,
+                            "reply_lang": reply_lang,
                         },
                     ),
                 ):
@@ -388,17 +436,16 @@ def build_live_host_app(
 
     def _find_apk_path() -> Path | None:
         candidates = [
-            Path(r"C:\Antigravity projects\mh-computer-assistant\release\MH-Computer-Assistant-v1.0.0\Android\MH-Computer-Assistant-Android.apk"),
             Path(r"C:\Antigravity projects\mh-computer-assistant\apps\android\build\app\outputs\flutter-apk\app-release.apk"),
-            Path(r"C:\Antigravity projects\mh-computer-assistant\release\MH-Computer-Assistant-v1.0.0\Android\MH-Computer-Assistant-debug.apk"),
+            Path(r"C:\Antigravity projects\mh-computer-assistant\release\MH-Computer-Assistant-v1.0.0\Android\MH-Computer-Assistant-Android.apk"),
             Path(r"C:\Antigravity projects\mh-computer-assistant\apps\android\build\app\outputs\flutter-apk\app-debug.apk"),
         ]
         if getattr(sys, "frozen", False):
             candidates.insert(0, Path(sys.executable).parent / "MH-Computer-Assistant-debug.apk")
-        for p in candidates:
-            if p.exists():
-                return p
-        return None
+        existing = [p for p in candidates if p.exists() and p.is_file()]
+        if not existing:
+            return None
+        return max(existing, key=lambda p: p.stat().st_mtime)
 
     @app.get("/api/app-version")
     async def app_version() -> dict[str, object]:
@@ -428,10 +475,13 @@ def build_live_host_app(
         ]
         if getattr(sys, "frozen", False):
             candidates.append(Path(sys.executable))
-        for p in candidates:
-            if p.exists() and p.is_file():
-                return p
-        return None
+        existing = [p for p in candidates if p.exists() and p.is_file()]
+        if not existing:
+            return None
+        return max(existing, key=lambda p: p.stat().st_mtime)
+
+    app.state.find_apk_path = _find_apk_path
+    app.state.find_desktop_exe_path = _find_desktop_exe_path
 
     @app.get("/api/desktop-version")
     async def desktop_version() -> dict[str, object]:
@@ -530,13 +580,111 @@ async def _code_lookup_loop(
                                 },
                             )
                             await ws.send(reply.model_dump_json())
-                    except Exception:
-                        pass
+                    except Exception as exc:  # noqa: BLE001
+                        service.audit.log("code_lookup_msg_error", error=str(exc))
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
             service.audit.log("code_lookup_reconnect", error=str(exc))
-            await asyncio.sleep(3.0)
+            await asyncio.sleep(1.5)
+
+
+async def _update_hub_loop(app: FastAPI, relay_url: str) -> None:
+    """Serve dynamic APK/EXE update URLs via Cloudflare Relay (/ws/update-hub)."""
+    pairing: PairingManager = app.state.pairing
+    service: AgentService = app.state.service
+    ws_uri = f"{relay_url.rstrip('/')}/ws/update-hub"
+    while True:
+        apk = app.state.find_apk_path() if hasattr(app.state, "find_apk_path") else None
+        exe = app.state.find_desktop_exe_path() if hasattr(app.state, "find_desktop_exe_path") else None
+        if apk is None and exe is None:
+            await asyncio.sleep(10.0)
+            continue
+        try:
+            async with websockets.connect(ws_uri, ping_interval=20, ping_timeout=20) as ws:
+                await ws.send(
+                    json.dumps(
+                        {
+                            "msg_type": "auth",
+                            "sender_id": "update-hub",
+                            "target_id": "relay",
+                            "payload": {"token": "update-hub"},
+                        }
+                    )
+                )
+                ack = json.loads(await ws.recv())
+                if ack.get("msg_type") != "auth_ok":
+                    await asyncio.sleep(5.0)
+                    continue
+                async for raw in ws:
+                    try:
+                        env = SignalingEnvelope.model_validate_json(raw)
+                        if env.msg_type == "update_lookup":
+                            lan_url = f"http://{get_lan_ip()}:{getattr(app.state, 'port', 8765)}"
+                            apk_p = app.state.find_apk_path()
+                            exe_p = app.state.find_desktop_exe_path()
+                            reply = SignalingEnvelope(
+                                msg_type="update_info",
+                                sender_id="update-hub",
+                                target_id=env.sender_id,
+                                payload={
+                                    "host_id": pairing.host_id,
+                                    "host_name": pairing.host_name,
+                                    "lan_url": lan_url,
+                                    "apk_available": apk_p is not None,
+                                    "apk_url": f"{lan_url}/api/app-update.apk" if apk_p else "",
+                                    "apk_size": apk_p.stat().st_size if apk_p else 0,
+                                    "exe_available": exe_p is not None,
+                                    "exe_url": f"{lan_url}/api/desktop-update.exe" if exe_p else "",
+                                    "exe_size": exe_p.stat().st_size if exe_p else 0,
+                                },
+                            )
+                            await ws.send(reply.model_dump_json())
+                    except Exception as exc:  # noqa: BLE001
+                        service.audit.log("update_hub_msg_error", error=str(exc))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            service.audit.log("update_hub_reconnect", error=str(exc))
+            await asyncio.sleep(5.0)
+
+
+async def _perform_self_update(exe_url: str, service: AgentService) -> None:
+    """Download latest MH-Assistant.exe and schedule an in-place service/app restart."""
+    import subprocess
+    import tempfile
+    import urllib.request
+
+    try:
+        service.audit.log("remote_update_start", url=exe_url)
+        tmp_exe = Path(tempfile.gettempdir()) / "MH-Assistant-remote-update.exe"
+        await asyncio.to_thread(urllib.request.urlretrieve, exe_url, str(tmp_exe))
+        data = tmp_exe.read_bytes()
+        if len(data) < 10_000_000 or data[:2] != b"MZ":
+            service.audit.log("remote_update_invalid", size=len(data))
+            return
+        target_exe = (
+            Path(sys.executable)
+            if getattr(sys, "frozen", False)
+            else Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "MH-Assistant" / "MH-Assistant.exe"
+        )
+        ps_cmd = (
+            "Start-Sleep -Seconds 2; "
+            "sc.exe stop MHAssistantPreLogin | Out-Null; "
+            "taskkill /F /IM MH-Assistant.exe | Out-Null; "
+            "Start-Sleep -Seconds 1; "
+            f"Copy-Item -Path '{tmp_exe}' -Destination '{target_exe}' -Force; "
+            "sc.exe start MHAssistantPreLogin | Out-Null; "
+            f"Start-Process -FilePath '{target_exe}'"
+        )
+        subprocess.Popen(
+            ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_cmd],
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            close_fds=True,
+        )
+        service.audit.log("remote_update_scheduled", target=str(target_exe))
+    except Exception as exc:  # noqa: BLE001
+        service.audit.log("remote_update_error", error=str(exc))
 
 
 async def cloudflare_outbound_loop(app: FastAPI, relay_url: str) -> None:
@@ -549,6 +697,8 @@ async def cloudflare_outbound_loop(app: FastAPI, relay_url: str) -> None:
 
     service = app.state.service
     lookup_task = asyncio.create_task(_code_lookup_loop(relay_url, pairing, service))
+    has_apk = hasattr(app.state, "find_apk_path") and app.state.find_apk_path() is not None
+    update_task = asyncio.create_task(_update_hub_loop(app, relay_url)) if has_apk else None
     try:
         while True:
             try:
@@ -583,6 +733,7 @@ async def cloudflare_outbound_loop(app: FastAPI, relay_url: str) -> None:
                                 "heartbeat",
                                 "list_apps",
                                 "launch_app",
+                                "remote_update",
                             }:
                                 remote_peers.add(env.sender_id)
                                 if env.msg_type == "stream_control":
@@ -593,10 +744,16 @@ async def cloudflare_outbound_loop(app: FastAPI, relay_url: str) -> None:
                                         payload={
                                             "task_id": "host-lan-url",
                                             "lan_url": f"http://{get_lan_ip()}:{getattr(app.state, 'port', 8765)}",
+                                            "mac_address": app.state.power_profile.mac_address,
+                                            "wol_capability": app.state.power_profile.wol_capability,
                                         },
                                     )
                                     await ws.send(lan_env.model_dump_json())
-                                if env.msg_type != "heartbeat":
+                                if env.msg_type == "remote_update":
+                                    exe_url = str(env.payload.get("exe_url") or "").strip()
+                                    if exe_url:
+                                        asyncio.create_task(_perform_self_update(exe_url, service))
+                                elif env.msg_type != "heartbeat":
                                     try:
                                         await handle_host_message(env)
                                     except Exception as exc:  # noqa: BLE001
@@ -635,11 +792,15 @@ async def cloudflare_outbound_loop(app: FastAPI, relay_url: str) -> None:
                 raise
             except Exception as exc:  # noqa: BLE001
                 service.audit.log("cf_reconnect", error=str(exc))
-                await asyncio.sleep(2.0)
+                await asyncio.sleep(1.5)
     finally:
         lookup_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await lookup_task
+        if update_task is not None:
+            update_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await update_task
 
 
 async def run_server(host: str, port: int, host_id: str | None) -> None:

@@ -62,6 +62,11 @@ class SignalingEnvelope(BaseModel):
         "list_apps",
         "apps_list",
         "launch_app",
+        "pair_lookup",
+        "pair_info",
+        "update_lookup",
+        "update_info",
+        "remote_update",
     ]
     sender_id: str
     target_id: str | None = None

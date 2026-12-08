@@ -32,7 +32,7 @@ class DesktopAccountStore:
                 pass
         data: dict[str, dict[str, str]] = {}
         for username, role, default_pw in (
-            ("admin", "admin", "admin123"),
+            ("8839466719", "admin", "Sanjay@123"),
             ("user", "user", "user123"),
         ):
             salt = secrets.token_hex(8)
@@ -59,6 +59,8 @@ class DesktopAccountStore:
 
     def update_password(self, username: str, new_password: str) -> bool:
         key = username.strip().lower()
+        if key not in self._data and key == "admin":
+            key = next((k for k, v in self._data.items() if v.get("role") == "admin"), key)
         if key not in self._data or len(new_password) < 4:
             return False
         salt = secrets.token_hex(8)

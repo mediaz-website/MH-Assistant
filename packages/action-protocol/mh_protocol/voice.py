@@ -16,6 +16,8 @@ class VoiceCommandRequest(BaseModel):
     request_id: str
     transcript: str
     language_hint: str = "en-IN"
+    preferred_language: str = "Hinglish"
+    preferred_model: str | None = None
     push_to_talk_confirmed: bool = True
 
 

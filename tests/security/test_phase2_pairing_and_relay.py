@@ -143,3 +143,19 @@ def test_authenticated_relay_signaling_and_rejection() -> None:
         relayed = SignalingEnvelope.model_validate_json(ws_host.receive_text())
         assert relayed.msg_type == "offer"
         assert relayed.payload["sdp"] == "v=0..."
+
+
+def test_pair_lookup_and_pair_info_envelope() -> None:
+    lookup = SignalingEnvelope.model_validate_json(
+        '{"msg_type":"pair_lookup","sender_id":"pair-1","target_id":"code-652694","payload":{"code":"652694"}}'
+    )
+    assert lookup.msg_type == "pair_lookup"
+    assert lookup.payload["code"] == "652694"
+
+    info = SignalingEnvelope(
+        msg_type="pair_info",
+        sender_id="code-652694",
+        target_id="pair-1",
+        payload={"host_id": "laptop", "token": "paired-652694"},
+    )
+    assert SignalingEnvelope.model_validate_json(info.model_dump_json()).msg_type == "pair_info"

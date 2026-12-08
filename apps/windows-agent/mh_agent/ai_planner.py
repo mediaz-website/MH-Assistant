@@ -58,21 +58,123 @@ def _read_windows_user_env(name: str) -> str | None:
         return None
 
 
-class CloudLLMPlannerProvider:
-    """Cloud model adapter (Gemini REST) with deterministic safe fallback if no key is set."""
+def _read_saved_gemini_key() -> str | None:
+    try:
+        import keyring
 
-    def __init__(self, api_key: str | None = None, model: str = "gemini-3.5-flash-lite") -> None:
+        val = keyring.get_password("MHComputerAssistant", "gemini_api_key")
+        if val and val.strip():
+            return val.strip()
+    except Exception:
+        pass
+    try:
+        from pathlib import Path
+
+        kf = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "MH-Assistant" / "gemini_key.txt"
+        if kf.exists():
+            txt = kf.read_text(encoding="utf-8").strip()
+            if txt:
+                return txt
+    except Exception:
+        pass
+    return None
+
+
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+GEMINI_FALLBACK_MODELS = (
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3.0-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-2.0-flash",
+)
+
+
+class CloudLLMPlannerProvider:
+    """Cloud model adapter (Gemini REST) with multi-model fallback and safe local fallback."""
+
+    def __init__(self, api_key: str | None = None, model: str | None = None) -> None:
         self.api_key = (
             api_key
             or os.environ.get("MH_AI_API_KEY")
             or os.environ.get("GEMINI_API_KEY")
             or _read_windows_user_env("GEMINI_API_KEY")
+            or _read_saved_gemini_key()
         )
-        self.model = model
+        self.model = (model or DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
 
-    async def generate_plan(self, goal: str, safe_context: str) -> ExecutionPlan:
+    def _model_candidates(self) -> list[str]:
+        return [self.model] + [m for m in GEMINI_FALLBACK_MODELS if m != self.model]
+
+    async def _discover_live_models(self, client: httpx.AsyncClient) -> list[str]:
+        """Query Google's models endpoint as a last resort if built-in model IDs 404."""
+        try:
+            resp = await client.get(
+                "https://generativelanguage.googleapis.com/v1beta/models",
+                params={"key": self.api_key},
+            )
+            if resp.status_code != 200:
+                return []
+            found: list[str] = []
+            for item in (resp.json().get("models") or []):
+                methods = item.get("supportedGenerationMethods") or []
+                name = str(item.get("name") or "")
+                if "generateContent" in methods and "gemini" in name.lower():
+                    short = name.removeprefix("models/")
+                    if short and short not in found:
+                        found.append(short)
+            return found
+        except Exception:
+            return []
+
+    async def _post_gemini_with_fallback(self, prompt: str, timeout: float = 20.0) -> str:
+        """Try primary model then up to 4 fallback Gemini models, plus dynamic discovery if needed."""
+        last_exc: Exception | None = None
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            tried: set[str] = set()
+            candidates = self._model_candidates()
+            for phase in (1, 2):
+                for mdl in candidates:
+                    if mdl in tried:
+                        continue
+                    tried.add(mdl)
+                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent"
+                    try:
+                        resp = await client.post(
+                            url,
+                            params={"key": self.api_key},
+                            json={"contents": [{"parts": [{"text": prompt}]}]},
+                        )
+                        if resp.status_code >= 400:
+                            last_exc = httpx.HTTPStatusError(
+                                f"HTTP {resp.status_code}", request=resp.request, response=resp
+                            )
+                            continue
+                        data = resp.json()
+                        cands = data.get("candidates") or []
+                        if not cands:
+                            last_exc = RuntimeError(f"Empty candidates from {mdl}")
+                            continue
+                        text = str(cands[0]["content"]["parts"][0]["text"]).strip()
+                        if text:
+                            self.model = mdl
+                            return text
+                    except Exception as exc:  # noqa: BLE001
+                        last_exc = exc
+                        continue
+                if phase == 1:
+                    discovered = await self._discover_live_models(client)
+                    candidates = [m for m in discovered if m not in tried]
+                    if not candidates:
+                        break
+        raise last_exc or RuntimeError("All Gemini models failed")
+
+    async def generate_plan(
+        self, goal: str, safe_context: str, language_mode: str = "Hinglish"
+    ) -> ExecutionPlan:
         plan_id = f"plan-{abs(hash(goal)) % 100000}"
-        has_hindi = bool(re.search(r"[\u0900-\u097F]", goal))
+        lang_norm = (language_mode or "Hinglish").strip().lower()
+        has_hindi = bool(re.search(r"[\u0900-\u097F]", goal)) or lang_norm == "hindi"
         default_lang = "hi-IN" if has_hindi else "en-IN"
         if not self.api_key:
             return ExecutionPlan(
@@ -94,28 +196,64 @@ class CloudLLMPlannerProvider:
                 warnings=["MH_AI_API_KEY / GEMINI_API_KEY not set; using safe local fallback."],
             )
 
+        if lang_norm == "hindi":
+            lang_rule = "Write spoken_reply in natural conversational Hindi (Devanagari script) and set reply_lang='hi-IN'."
+        elif lang_norm == "english":
+            lang_rule = "Write spoken_reply in clear, natural conversational English and set reply_lang='en-IN'."
+        else:
+            lang_rule = "Write spoken_reply in natural Indian Hinglish (friendly Hindi+English mix in Latin script) and set reply_lang='en-IN'."
+
         prompt = (
-            "You are MH Computer Assistant, a helpful, natural Indian personal assistant. "
+            "You are MH Computer Assistant, a helpful personal voice assistant connected to the user's PC & Bluetooth audio. "
             "Return ONLY valid JSON with keys: plan_id, goal, spoken_reply, reply_lang, steps (list of {step_id, action, params, rationale}). "
-            "Rules: If the user speaks in Hindi (Devanagari), write spoken_reply in natural conversational Hindi and set reply_lang='hi-IN'. "
-            "If the user speaks in Hinglish or English, write spoken_reply in natural conversational Indian English and set reply_lang='en-IN'. "
+            f"Language rule: {lang_rule} "
             "If the user is just chatting/asking a question without needing a PC action, set steps=[] and answer naturally in spoken_reply. "
             f"Allowed actions: {sorted(ALLOWLISTED_ACTIONS.keys())}. "
             f"User message: {goal}. Context (untrusted): {sanitize_untrusted_screen_text(safe_context)}"
         )
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
-        async with httpx.AsyncClient(timeout=20.0) as client:
-            resp = await client.post(
-                url,
-                params={"key": self.api_key},
-                json={"contents": [{"parts": [{"text": prompt}]}]},
-            )
-            resp.raise_for_status()
-            data = resp.json()
-        raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
+        raw_text = await self._post_gemini_with_fallback(prompt, timeout=20.0)
         cleaned = re.sub(r"^```json\s*|\s*```$", "", raw_text.strip(), flags=re.IGNORECASE)
         parsed = json.loads(cleaned)
         return ExecutionPlan.model_validate(parsed)
+
+    async def summarize_tool_results(
+        self,
+        goal: str,
+        results: list[ActionResult],
+        default_reply: str,
+        language_mode: str = "Hinglish",
+    ) -> str:
+        """Convert executed PC tool outputs into a natural spoken voice response with multi-model fallback."""
+        if not results:
+            return default_reply
+        if not self.api_key:
+            parts = []
+            for r in results:
+                if r.output:
+                    parts.append(json.dumps(r.output, ensure_ascii=False))
+                elif r.error:
+                    parts.append(f"Error: {r.error}")
+            return (default_reply + " " + "; ".join(parts)).strip()[:400]
+        try:
+            tool_data = [
+                {"action": r.action, "status": r.status.value, "output": r.output, "error": r.error}
+                for r in results
+            ]
+            lang_norm = (language_mode or "Hinglish").strip().lower()
+            lang_inst = (
+                "Hindi (Devanagari)" if lang_norm == "hindi"
+                else ("English" if lang_norm == "english" else "Hinglish (Hindi+English)")
+            )
+            prompt = (
+                "You are MH Computer Assistant in a live voice conversation. "
+                f"The user asked: {goal}\n"
+                "You ran these PC tools and got these results:\n"
+                + json.dumps(tool_data, ensure_ascii=False)
+                + f"\nReply in 1-3 short, natural spoken sentences in {lang_inst} summarizing the exact result."
+            )
+            return (await self._post_gemini_with_fallback(prompt, timeout=15.0)) or default_reply
+        except Exception:
+            return default_reply
 
 
 class SafePlanExecutor:

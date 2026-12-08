@@ -2,8 +2,10 @@
 
 import contextlib
 import ctypes
+from ctypes import wintypes
 import io
 import os
+import threading
 import time
 from typing import Any, Protocol
 
@@ -20,30 +22,73 @@ class CaptureBackend(Protocol):
     def grab_monitor(self, monitor_index: int) -> tuple[int, Image.Image]: ...
 
 
+_LAST_DESKTOP_ACCESS_DENIED = False
+
+
+def _wake_display() -> None:
+    """Wake the Windows display from sleep/standby (e.g. after AC power-on or Wake-on-LAN)."""
+    if os.name != "nt":
+        return
+    try:
+        kernel32 = ctypes.windll.kernel32
+        user32 = ctypes.windll.user32
+        # ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
+        kernel32.SetThreadExecutionState(0x80000003)
+        # WM_SYSCOMMAND (0x0112), SC_MONITORPOWER (0xF170), -1 = Power On
+        user32.SendMessageTimeoutW(0xFFFF, 0x0112, 0xF170, -1, 0x0002, 250, None)
+        # 0-delta mouse move wakes display without moving cursor
+        user32.mouse_event(0x0001, 0, 0, 0, 0)
+    except Exception:
+        pass
+
+
 @contextlib.contextmanager
 def _active_input_desktop():
     """Attach current worker thread to the active Windows input desktop (handles Lock/Unlock & background launch)."""
+    global _LAST_DESKTOP_ACCESS_DENIED
     if os.name != "nt":
         yield
         return
     user32 = ctypes.windll.user32
     kernel32 = ctypes.windll.kernel32
+    kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+    kernel32.GetLastError.restype = wintypes.DWORD
+    user32.GetThreadDesktop.argtypes = [wintypes.DWORD]
+    user32.GetThreadDesktop.restype = wintypes.HANDLE
+    user32.OpenInputDesktop.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    user32.OpenInputDesktop.restype = wintypes.HANDLE
+    user32.OpenDesktopW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    user32.OpenDesktopW.restype = wintypes.HANDLE
+    user32.SetThreadDesktop.argtypes = [wintypes.HANDLE]
+    user32.SetThreadDesktop.restype = wintypes.BOOL
+    user32.CloseDesktop.argtypes = [wintypes.HANDLE]
+    user32.CloseDesktop.restype = wintypes.BOOL
+
     prev_desk = user32.GetThreadDesktop(kernel32.GetCurrentThreadId())
     hdesk = user32.OpenInputDesktop(0, False, 0x01FF)
+    if not hdesk:
+        err = kernel32.GetLastError()
+        # Retry with minimal read/switch rights
+        hdesk = user32.OpenInputDesktop(0, False, 0x0101)
+        if not hdesk:
+            hdesk = user32.OpenDesktopW("Winlogon", 0, False, 0x01FF)
+        if not hdesk and err == 5:
+            _LAST_DESKTOP_ACCESS_DENIED = True
     if hdesk:
+        _LAST_DESKTOP_ACCESS_DENIED = False
+        switched = bool(user32.SetThreadDesktop(hdesk))
         try:
-            user32.SetThreadDesktop(hdesk)
-            yield
+            yield switched
         finally:
-            if prev_desk:
+            if switched and prev_desk:
                 user32.SetThreadDesktop(prev_desk)
             user32.CloseDesktop(hdesk)
     else:
-        yield
+        yield False
 
 
 class MssCaptureBackend:
-    """Windows desktop capture using mss.MSS with active-desktop binding and ImageGrab fallback."""
+    """Windows desktop capture using mss.MSS with active-desktop binding and fresh-thread fallback."""
 
     def list_monitors(self) -> list[dict[str, Any]]:
         with _active_input_desktop(), mss.MSS() as sct:
@@ -58,7 +103,7 @@ class MssCaptureBackend:
                 for idx, mon in enumerate(sct.monitors[1:], start=1)
             ]
 
-    def grab_monitor(self, monitor_index: int) -> tuple[int, Image.Image]:
+    def _grab_once(self, monitor_index: int) -> tuple[int, Image.Image]:
         with _active_input_desktop():
             try:
                 with mss.MSS() as sct:
@@ -68,19 +113,45 @@ class MssCaptureBackend:
                     raw = sct.grab(mon)
                     return idx, Image.frombytes("RGB", raw.size, raw.rgb)
             except Exception:
+                img = ImageGrab.grab(all_screens=False)
+                return 1, img.convert("RGB")
+
+    def grab_monitor(self, monitor_index: int) -> tuple[int, Image.Image]:
+        try:
+            return self._grab_once(monitor_index)
+        except Exception:
+            # Wake display (AC / WoL) and retry on a fresh thread so SetThreadDesktop
+            # cannot fail with ERROR_BUSY from reused ThreadPoolExecutor GDI state.
+            _wake_display()
+            result: list[tuple[int, Image.Image]] = []
+
+            def _fresh_thread_grab() -> None:
                 try:
-                    img = ImageGrab.grab(all_screens=False)
-                    return 1, img.convert("RGB")
+                    result.append(self._grab_once(monitor_index))
                 except Exception:
-                    # Fallback status frame only when Windows is locked, on UAC, or display is asleep
-                    placeholder = Image.new("RGB", (1280, 720), color=(14, 14, 16))
-                    draw = ImageDraw.Draw(placeholder)
-                    draw.text(
-                        (340, 330),
-                        "Windows screen locked or display asleep.\nUnlock PC to view live desktop.",
-                        fill=(235, 235, 240),
-                    )
-                    return 1, placeholder
+                    pass
+
+            t = threading.Thread(target=_fresh_thread_grab, daemon=True)
+            t.start()
+            t.join(timeout=2.5)
+            if result:
+                return result[0]
+
+            placeholder = Image.new("RGB", (1280, 720), color=(14, 14, 16))
+            draw = ImageDraw.Draw(placeholder)
+            if _LAST_DESKTOP_ACCESS_DENIED:
+                msg = (
+                    "Windows Lock Screen active (Pre-Login Service required).\n"
+                    "Open MH-Assistant on PC and allow Admin Pre-Login Service\n"
+                    "to view & unlock the lock screen remotely."
+                )
+            else:
+                msg = (
+                    "Windows screen locked or display asleep.\n"
+                    "Unlock PC to view live desktop."
+                )
+            draw.text((280, 320), msg, fill=(235, 235, 240))
+            return 1, placeholder
 
 
 class ScreenCaptureManager:

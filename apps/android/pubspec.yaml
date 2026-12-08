@@ -68,6 +68,7 @@ flutter:
   # the material Icons class.
   uses-material-design: true
   assets:
+    - assets/brand/mh_logo.png
     - assets/brand/mh_logo.svg
 
   # To add assets to your application, add an assets section, like this:

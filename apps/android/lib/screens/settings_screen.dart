@@ -53,15 +53,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _runSelfUpdate() async {
-    final url = (widget.suggestedUpdateUrl ?? 'http://192.168.1.5:8765').trim();
-    if (url.isEmpty) return;
     setState(() {
       _updating = true;
       _updateProgress = 0.0;
     });
     try {
       await AppUpdateService.downloadAndInstallUpdate(
-        url,
+        null,
+        fallbackUrl: widget.suggestedUpdateUrl,
         onProgress: (p) {
           if (mounted) setState(() => _updateProgress = p);
         },

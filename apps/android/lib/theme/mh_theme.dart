@@ -188,8 +188,8 @@ class MhLogoBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ClipOval(
-      child: SvgPicture.asset(
-        'assets/brand/mh_logo.svg',
+      child: Image.asset(
+        'assets/brand/mh_logo.png',
         width: size,
         height: size,
         fit: BoxFit.cover,

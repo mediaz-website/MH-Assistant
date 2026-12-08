@@ -1,7 +1,18 @@
 """Windows agent configuration and export/import helpers."""
 
+import socket
 from pathlib import Path
 from pydantic import BaseModel, Field
+
+
+def _default_host_name() -> str:
+    try:
+        name = socket.gethostname().strip()
+        if name:
+            return name
+    except Exception:
+        pass
+    return Path.home().name + "-PC"
 
 
 DEFAULT_ALLOWED_APPS: dict[str, list[str]] = {
@@ -16,7 +27,7 @@ DEFAULT_ALLOWED_APPS: dict[str, list[str]] = {
 class AgentConfig(BaseModel):
     """Portable configuration for the Windows desktop agent."""
 
-    host_name: str = Field(default_factory=lambda: Path.home().name + "-PC")
+    host_name: str = Field(default_factory=_default_host_name)
     relay_url: str = "ws://127.0.0.1:8765/ws"
     allowed_apps: dict[str, list[str]] = Field(
         default_factory=lambda: dict(DEFAULT_ALLOWED_APPS)

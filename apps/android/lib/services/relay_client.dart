@@ -122,9 +122,24 @@ class RelayClient {
           if (lanUrl != null && lanUrl.isNotEmpty) {
             _latestHostLanUrl = lanUrl;
           }
+          final mac = payload['mac_address'] as String?;
+          final wol = payload['wol_capability'] as String?;
+          if ((mac != null && mac.isNotEmpty) || (wol != null && wol.isNotEmpty)) {
+            _taskController.add({
+              'task_id': 'host-power-profile',
+              'mac_address': mac ?? '',
+              'wol_capability': wol ?? '',
+            });
+          }
         } else {
           _taskController.add(payload);
         }
+      } else if (msgType == 'remote_update') {
+        final apkUrl = (payload['apk_url'] as String?) ?? '';
+        _taskController.add({
+          'task_id': 'mobile-remote-update',
+          'apk_url': apkUrl,
+        });
       } else if (msgType == 'voice_response') {
         final text = payload['spoken_response'] as String?;
         final lang = (payload['reply_lang'] as String?) ?? 'en-IN';
@@ -193,7 +208,11 @@ class RelayClient {
     );
   }
 
-  void sendVoiceCommand(String transcript) {
+  void sendVoiceCommand(
+    String transcript, {
+    String? preferredModel,
+    String? preferredLanguage,
+  }) {
     final dev = _activeDevice;
     if (dev == null || _state != RelayConnectionState.connected) return;
     _sendEnvelope(
@@ -203,6 +222,11 @@ class RelayClient {
       payload: {
         'request_id': 'voice-${DateTime.now().millisecondsSinceEpoch}',
         'transcript': transcript,
+        if (preferredModel != null && preferredModel.isNotEmpty)
+          'preferred_model': preferredModel,
+        if (preferredLanguage != null && preferredLanguage.isNotEmpty)
+          'preferred_language': preferredLanguage,
+        'language_hint': preferredLanguage == 'Hindi' ? 'hi-IN' : 'en-IN',
         'push_to_talk_confirmed': true,
       },
     );

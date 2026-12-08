@@ -93,6 +93,17 @@ class _InstallWorker(QThread):
                     winreg.KEY_SET_VALUE,
                 ) as key:
                     winreg.SetValueEx(key, "MHComputerAssistant", 0, winreg.REG_SZ, f'"{target_exe}" --minimized')
+                try:
+                    from mh_agent.config import AgentConfig
+                    from mh_agent.live_host import DEFAULT_CLOUDFLARE_RELAY
+                    from mh_agent.win_service import install_prelogin_service, save_prelogin_config
+
+                    cfg = AgentConfig()
+                    hid = cfg.host_name.lower().replace(" ", "-")
+                    save_prelogin_config(hid, cfg.host_name, DEFAULT_CLOUDFLARE_RELAY)
+                    install_prelogin_service(target_exe, start_now=True)
+                except Exception:
+                    pass
 
             self.progress.emit(100, "Installation completed! Launching MH Assistant...")
             clean_env = {k: v for k, v in os.environ.items() if not k.startswith("_PYI_")}

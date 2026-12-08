@@ -15,6 +15,7 @@ import 'screens/voice_screen.dart';
 import 'services/mobile_host_service.dart';
 import 'services/relay_client.dart';
 import 'services/secure_store.dart';
+import 'services/update_service.dart';
 import 'services/wake_service.dart';
 import 'theme/mh_theme.dart';
 
@@ -82,6 +83,35 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
 
   void _handleTaskUpdate(Map<String, dynamic> data) {
     final taskId = (data['task_id'] as String?) ?? 'task';
+    if (taskId == 'mobile-remote-update') {
+      final apkUrl = (data['apk_url'] as String?) ?? '';
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          const SnackBar(content: Text('Admin initiated update — downloading latest APK...')),
+        );
+      }
+      AppUpdateService.downloadAndInstallUpdate(
+        apkUrl.isNotEmpty ? apkUrl : null,
+        fallbackUrl: _relay.latestHostLanUrl,
+      ).catchError((_) => '');
+      return;
+    }
+    if (taskId == 'host-power-profile') {
+      final active = _relay.activeDevice;
+      if (active != null) {
+        final mac = (data['mac_address'] as String?) ?? '';
+        final wol = (data['wol_capability'] as String?) ?? '';
+        final idx = _devices.indexWhere((d) => d.hostId == active.hostId);
+        final base = idx >= 0 ? _devices[idx] : active;
+        final updated = base.copyWith(
+          macAddress: mac.isNotEmpty ? mac : base.macAddress,
+          wolCapability: wol.isNotEmpty ? wol : base.wolCapability,
+          lastSeen: DateTime.now().toUtc(),
+        );
+        _addPairedDevice(updated);
+      }
+      return;
+    }
     final state = (data['state'] as String?) ?? 'executing';
     final msg = (data['message'] as String?) ?? '';
     final title = (data['title'] as String?) ?? taskId;
@@ -537,6 +567,8 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
                       VoiceScreen(
                         isConnected:
                             _connState == RelayConnectionState.connected,
+                        connectedHostName: _relay.activeDevice?.hostName,
+                        userName: 'You',
                         spokenResponseStream: _relay.voiceResponseStream,
                         onSubmitCommand: (text) {
                           _handleTaskUpdate({
@@ -553,6 +585,26 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
                                     : 'Waiting for connection',
                           });
                           _relay.sendVoiceCommand(text);
+                        },
+                        onSubmitVoiceOptions: (text, model, lang) {
+                          _handleTaskUpdate({
+                            'task_id':
+                                'cmd-${DateTime.now().millisecondsSinceEpoch}',
+                            'title': text,
+                            'state':
+                                _connState == RelayConnectionState.connected
+                                    ? 'understanding'
+                                    : 'queued',
+                            'message':
+                                _connState == RelayConnectionState.connected
+                                    ? 'Sent to Windows agent ($model • $lang)'
+                                    : 'Waiting for connection',
+                          });
+                          _relay.sendVoiceCommand(
+                            text,
+                            preferredModel: model,
+                            preferredLanguage: lang,
+                          );
                         },
                         onCancelCommand: _relay.sendCancelCommand,
                       ),

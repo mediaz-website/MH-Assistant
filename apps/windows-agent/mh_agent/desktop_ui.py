@@ -41,14 +41,28 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .admin_panel import AdminPanelWindow, load_cms_config
 from .apps_discovery import discover_installed_apps
 from .auth_roles import DesktopAccountStore
+from .bluetooth_audio import (
+    list_windows_bluetooth_devices,
+    open_windows_bluetooth_settings,
+    toggle_windows_bluetooth_device,
+)
 from .live_host import (
     DEFAULT_CLOUDFLARE_RELAY,
     build_live_host_app,
     cloudflare_outbound_loop,
     get_lan_ip,
     stream_loop,
+)
+from .win_service import (
+    install_prelogin_service,
+    is_prelogin_service_installed,
+    is_prelogin_service_running,
+    load_prelogin_status,
+    save_prelogin_config,
+    uninstall_prelogin_service,
 )
 from .pc_remote_dialog import RemotePcControlDialog
 
@@ -97,12 +111,13 @@ def set_windows_autostart(enabled: bool) -> bool:
 
 
 def _resolve_logo_path() -> Path | None:
-    """Locate mh_logo.svg both in source tree and PyInstaller bundle."""
+    """Locate mh_logo.png (or fallback mh_logo.svg) in source tree and PyInstaller bundle."""
     candidates: list[Path] = []
-    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
-        candidates.append(Path(sys._MEIPASS) / "assets" / "brand" / "mh_logo.svg")
-    here = Path(__file__).resolve()
-    candidates.append(here.parents[3] / "assets" / "brand" / "mh_logo.svg")
+    for fname in ("mh_logo.png", "mh_logo.svg"):
+        if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+            candidates.append(Path(sys._MEIPASS) / "assets" / "brand" / fname)
+        here = Path(__file__).resolve()
+        candidates.append(here.parents[3] / "assets" / "brand" / fname)
     for p in candidates:
         if p.exists():
             return p
@@ -110,6 +125,9 @@ def _resolve_logo_path() -> Path | None:
 
 
 def _create_tray_icon() -> QIcon:
+    logo = _resolve_logo_path()
+    if logo is not None and logo.suffix.lower() == ".png":
+        return QIcon(str(logo))
     pixmap = QPixmap(64, 64)
     pixmap.fill(QColor("#0E0E10"))
     painter = QPainter(pixmap)
@@ -304,11 +322,33 @@ class LiveBridgeThread(QThread):
 
     async def _serve(self) -> None:
         self._loop = asyncio.get_running_loop()
+        if is_prelogin_service_running():
+            st = load_prelogin_status()
+            for _ in range(10):
+                if st.get("running") and st.get("host_id"):
+                    break
+                await asyncio.sleep(0.5)
+                st = load_prelogin_status()
+            if st.get("running") and st.get("host_id"):
+                qr_json = str(st.get("qr_json") or "")
+                qr_png = _render_qr_bytes(qr_json) if qr_json else b""
+                self.bridge_ready.emit(
+                    str(st["host_id"]),
+                    str(st.get("relay_url") or DEFAULT_CLOUDFLARE_RELAY),
+                    str(st.get("pairing_code") or ""),
+                    qr_json,
+                    qr_png,
+                )
+                self._stop_event = asyncio.Event()
+                await self._stop_event.wait()
+                return
+
         app, pairing, service, qr_json = build_live_host_app(port=self.port)
         self.app = app
         self.service = service
         self.pairing = pairing
         relay_url = pairing.relay_url
+        save_prelogin_config(pairing.host_id, pairing.host_name, relay_url)
         code = pairing._active_code.pairing_code if pairing._active_code else ""
         qr_png = pairing.render_qr_png(pairing._active_code) if pairing._active_code else b""
         self.bridge_ready.emit(pairing.host_id, relay_url, code, qr_json, qr_png)
@@ -327,6 +367,8 @@ class LiveBridgeThread(QThread):
             service.stop()
 
     def stop_bridge(self) -> None:
+        if getattr(self, "_stop_event", None) is not None and self._loop is not None:
+            self._loop.call_soon_threadsafe(self._stop_event.set)
         if self._server is not None:
             self._server.should_exit = True
 
@@ -425,11 +467,41 @@ class MHDesktopWindow(QMainWindow):
         self._download_url = f"http://{get_lan_ip()}:8765/api/app-update.apk"
         self._bridge_thread: LiveBridgeThread | None = None
         self._accounts = DesktopAccountStore()
-        self._role = "admin"
+        self._role = "user"
+        self._logo_clicks = 0
+        self._logo_last_click = 0.0
+        self._admin_panel: AdminPanelWindow | None = None
         self._remote_dialogs: dict[str, RemotePcControlDialog] = {}
+        self._connected_peers: dict[str, dict[str, str]] = {}
         self._saved_peers_path = (
             Path(os.environ.get("LOCALAPPDATA", ".")) / "MH-Assistant" / "saved_peers.json"
         )
+        self._user_chat_history_path = (
+            Path(os.environ.get("LOCALAPPDATA", ".")) / "MH-Assistant" / "voice_chat_history.json"
+        )
+        self._user_chat_history: list[dict[str, str]] = []
+        if not is_windows_autostart_enabled():
+            set_windows_autostart(True)
+        try:
+            import ctypes as _ct
+
+            if _ct.windll.shell32.IsUserAnAdmin():
+                if not is_prelogin_service_running():
+                    install_prelogin_service(start_now=True)
+            elif not is_prelogin_service_installed():
+                flag_file = Path(os.environ.get("LOCALAPPDATA", ".")) / "MH-Assistant" / "prelogin_uac_prompted.flag"
+                if not flag_file.exists():
+                    flag_file.parent.mkdir(parents=True, exist_ok=True)
+                    flag_file.write_text("1", encoding="utf-8")
+                    if getattr(sys, "frozen", False):
+                        _ct.windll.shell32.ShellExecuteW(None, "runas", sys.executable, "--install-service", None, 0)
+                    else:
+                        _launcher = str(Path(__file__).resolve().parents[1] / "launch_desktop.py")
+                        _ct.windll.shell32.ShellExecuteW(
+                            None, "runas", sys.executable, f'"{_launcher}" --install-service', None, 0
+                        )
+        except Exception:
+            pass
 
         self._setup_styles()
         self._build_ui()
@@ -529,10 +601,18 @@ class MHDesktopWindow(QMainWindow):
         h_layout.setSpacing(14)
 
         logo_path = _resolve_logo_path()
-        if logo_path is not None:
-            svg = QSvgWidget(str(logo_path))
-            svg.setFixedSize(52, 52)
-            h_layout.addWidget(svg)
+        if logo_path is not None and logo_path.suffix.lower() == ".png":
+            lbl_logo = QLabel()
+            lbl_logo.setFixedSize(52, 52)
+            lbl_logo.setPixmap(
+                QPixmap(str(logo_path)).scaled(
+                    52, 52, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+                )
+            )
+            logo_widget: QWidget = lbl_logo
+        elif logo_path is not None:
+            logo_widget = QSvgWidget(str(logo_path))
+            logo_widget.setFixedSize(52, 52)
         else:
             badge = QLabel("MH")
             badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -540,37 +620,54 @@ class MHDesktopWindow(QMainWindow):
             badge.setStyleSheet(
                 "background:#111; border:2px solid #fff; border-radius:26px; font-weight:700; font-size:18px;"
             )
-            h_layout.addWidget(badge)
+            logo_widget = badge
+        logo_widget.setCursor(Qt.CursorShape.PointingHandCursor)
+        logo_widget.mousePressEvent = self._on_logo_clicked  # type: ignore[method-assign]
+        h_layout.addWidget(logo_widget)
 
+        cms_cfg = load_cms_config()
         title_col = QVBoxLayout()
-        title_lbl = QLabel("MH Assistant")
-        title_lbl.setObjectName("TitleLabel")
-        sub_lbl = QLabel("Intelligent Remote Control • Secure Desktop & Voice Host")
-        sub_lbl.setObjectName("MutedLabel")
-        title_col.addWidget(title_lbl)
-        title_col.addWidget(sub_lbl)
+        self.title_lbl = QLabel(str(cms_cfg.get("app_title") or "MH Assistant"))
+        self.title_lbl.setObjectName("TitleLabel")
+        sub_text = str(cms_cfg.get("announcement") or "").strip() or str(
+            cms_cfg.get("app_subtitle") or "Intelligent Remote Control • Secure Desktop & Voice Host"
+        )
+        self.sub_lbl = QLabel(sub_text)
+        self.sub_lbl.setObjectName("MutedLabel")
+        title_col.addWidget(self.title_lbl)
+        title_col.addWidget(self.sub_lbl)
         h_layout.addLayout(title_col, 1)
 
-        self.role_btn = QPushButton("Account: Admin")
+        self.role_btn = QPushButton("Account: User")
         self.role_btn.setObjectName("SecondaryBtn")
         self.role_btn.clicked.connect(self._open_login_dialog)
+        self.role_btn.setVisible(False)
         h_layout.addWidget(self.role_btn)
 
-        web_btn = QPushButton("Open in Browser")
-        web_btn.setObjectName("SecondaryBtn")
-        web_btn.clicked.connect(lambda: __import__("webbrowser").open("https://relay.mediazhub.com/"))
-        h_layout.addWidget(web_btn)
+        self.web_btn = QPushButton("Open in Browser")
+        self.web_btn.setObjectName("SecondaryBtn")
+        self.web_btn.clicked.connect(lambda: __import__("webbrowser").open("https://relay.mediazhub.com/"))
+        self.web_btn.setVisible(False)
+        h_layout.addWidget(self.web_btn)
 
         self.autostart_btn = QPushButton(
             "Auto-Start: ON" if is_windows_autostart_enabled() else "Auto-Start: OFF"
         )
         self.autostart_btn.setObjectName("SecondaryBtn")
         self.autostart_btn.clicked.connect(self._toggle_autostart)
+        self.autostart_btn.setVisible(False)
         h_layout.addWidget(self.autostart_btn)
+
+        self.update_app_btn = QPushButton("Update App")
+        self.update_app_btn.setObjectName("SecondaryBtn")
+        self.update_app_btn.setToolTip("Download and install latest MH-Assistant via Cloudflare Relay")
+        self.update_app_btn.clicked.connect(self._run_desktop_update)
+        h_layout.addWidget(self.update_app_btn)
 
         self.toggle_btn = QPushButton("Stop Bridge")
         self.toggle_btn.setObjectName("PrimaryBtn")
         self.toggle_btn.clicked.connect(self._toggle_bridge)
+        self.toggle_btn.setVisible(False)
         h_layout.addWidget(self.toggle_btn)
 
         layout.addWidget(header)
@@ -724,29 +821,220 @@ class MHDesktopWindow(QMainWindow):
         self.tabs.addTab(self._build_computers_tab(), "Computers (PC-to-PC)")
         self.tabs.addTab(self._build_apps_tab(), "Installed Apps")
 
-        self.user_mode_card = MhCard()
-        u_layout = QVBoxLayout(self.user_mode_card)
-        u_layout.setContentsMargins(24, 24, 24, 24)
-        u_layout.setSpacing(12)
-        u_title = QLabel("User Mode Active")
-        u_title.setObjectName("TitleLabel")
-        self.user_status_lbl = QLabel(
-            "Your paired MH Assistant Mobile App can operate this PC via Touch, Voice, and Text.\n"
-            "Dashboard, Pairing QR, and Admin Settings are hidden in User Mode."
+        self.user_mode_card = QWidget()
+        u_row = QHBoxLayout(self.user_mode_card)
+        u_row.setContentsMargins(0, 0, 0, 0)
+        u_row.setSpacing(16)
+
+        u_left = MhCard()
+        ul = QVBoxLayout(u_left)
+        ul.setContentsMargins(18, 16, 18, 16)
+        ul.setSpacing(10)
+
+        u_sec1 = QLabel("YOUR FIXED PAIR ID & QR")
+        u_sec1.setObjectName("SectionHeader")
+        ul.addWidget(u_sec1)
+
+        pair_top = QHBoxLayout()
+        self.user_code_lbl = QLabel("Pair ID: —")
+        self.user_code_lbl.setFont(QFont("Consolas", 20, QFont.Weight.Bold))
+        self.user_code_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        pair_top.addWidget(self.user_code_lbl, 1)
+
+        u_qr_btn = QPushButton("Show QR")
+        u_qr_btn.setObjectName("SecondaryBtn")
+        u_qr_btn.clicked.connect(self._open_pair_qr_dialog)
+        pair_top.addWidget(u_qr_btn)
+        ul.addLayout(pair_top)
+
+        u_sec2 = QLabel("CONNECT TO ANOTHER PC / MOBILE")
+        u_sec2.setObjectName("SectionHeader")
+        ul.addWidget(u_sec2)
+
+        u_conn_row = QHBoxLayout()
+        self.user_code_input = QLineEdit()
+        self.user_code_input.setPlaceholderText("Enter Fixed Pair ID (6 digits)")
+        self.user_code_input.setMaxLength(10)
+        self.user_code_input.returnPressed.connect(lambda: self._start_remote_connect(self.user_code_input.text()))
+        u_conn_row.addWidget(self.user_code_input, 1)
+
+        self.user_connect_btn = QPushButton("Connect")
+        self.user_connect_btn.setObjectName("PrimaryBtn")
+        self.user_connect_btn.clicked.connect(lambda: self._start_remote_connect(self.user_code_input.text()))
+        u_conn_row.addWidget(self.user_connect_btn)
+        ul.addLayout(u_conn_row)
+
+        u_sec3 = QLabel("PAIRED DEVICES (CONNECT / VIEW WINDOW / DISCONNECT)")
+        u_sec3.setObjectName("SectionHeader")
+        ul.addWidget(u_sec3)
+
+        self.user_peers_list = QListWidget()
+        self.user_peers_list.setStyleSheet(
+            "background:#0E0E10; border:1px solid rgba(255,255,255,0.1); border-radius:10px; padding:4px;"
         )
-        self.user_status_lbl.setObjectName("MutedLabel")
-        self.user_status_lbl.setWordWrap(True)
-        switch_admin_btn = QPushButton("Switch to Admin Account")
-        switch_admin_btn.setObjectName("PrimaryBtn")
-        switch_admin_btn.clicked.connect(self._open_login_dialog)
-        u_layout.addWidget(u_title)
-        u_layout.addWidget(self.user_status_lbl)
-        u_layout.addWidget(switch_admin_btn)
-        u_layout.addStretch(1)
+        self.user_peers_list.itemDoubleClicked.connect(lambda _: self._reconnect_user_peer())
+        ul.addWidget(self.user_peers_list, 1)
+
+        u_peer_btns = QHBoxLayout()
+        u_reconn_btn = QPushButton("Connect / View")
+        u_reconn_btn.setObjectName("PrimaryBtn")
+        u_reconn_btn.clicked.connect(self._reconnect_user_peer)
+        u_peer_btns.addWidget(u_reconn_btn)
+
+        u_disc_btn = QPushButton("Disconnect")
+        u_disc_btn.setObjectName("SecondaryBtn")
+        u_disc_btn.clicked.connect(self._disconnect_selected_user_peer)
+        u_peer_btns.addWidget(u_disc_btn)
+
+        u_wol_btn = QPushButton("AC / WoL ON")
+        u_wol_btn.setObjectName("SecondaryBtn")
+        u_wol_btn.clicked.connect(self._wake_user_peer)
+        u_peer_btns.addWidget(u_wol_btn)
+        ul.addLayout(u_peer_btns)
+
+        u_bt_hdr = QHBoxLayout()
+        u_bt_sec = QLabel("BLUETOOTH (EARBUDS / WATCH / AUDIO)")
+        u_bt_sec.setObjectName("SectionHeader")
+        u_bt_hdr.addWidget(u_bt_sec, 1)
+        u_bt_ref = QPushButton("↻")
+        u_bt_ref.setObjectName("SecondaryBtn")
+        u_bt_ref.setFixedWidth(34)
+        u_bt_ref.setToolTip("Refresh Bluetooth Devices")
+        u_bt_ref.clicked.connect(self._refresh_bt_devices)
+        u_bt_hdr.addWidget(u_bt_ref)
+        u_bt_set = QPushButton("BT Settings")
+        u_bt_set.setObjectName("SecondaryBtn")
+        u_bt_set.clicked.connect(open_windows_bluetooth_settings)
+        u_bt_hdr.addWidget(u_bt_set)
+        ul.addLayout(u_bt_hdr)
+
+        self.user_bt_list = QListWidget()
+        self.user_bt_list.setMaximumHeight(130)
+        self.user_bt_list.setStyleSheet(
+            "background:#0E0E10; border:1px solid rgba(255,255,255,0.1); border-radius:10px; padding:4px;"
+        )
+        ul.addWidget(self.user_bt_list)
+
+        u_right = MhCard()
+        ur = QVBoxLayout(u_right)
+        ur.setContentsMargins(18, 16, 18, 16)
+        ur.setSpacing(10)
+
+        viewer_hdr = QHBoxLayout()
+        self.user_pulse_dot = QLabel("●")
+        self.user_pulse_dot.setStyleSheet("color: #34D399; font-size: 16px;")
+        from PySide6.QtCore import QPropertyAnimation
+        from PySide6.QtWidgets import QGraphicsOpacityEffect
+
+        self._pulse_fx = QGraphicsOpacityEffect(self.user_pulse_dot)
+        self.user_pulse_dot.setGraphicsEffect(self._pulse_fx)
+        self._pulse_anim = QPropertyAnimation(self._pulse_fx, b"opacity", self)
+        self._pulse_anim.setDuration(1400)
+        self._pulse_anim.setStartValue(0.35)
+        self._pulse_anim.setEndValue(1.0)
+        self._pulse_anim.setLoopCount(-1)
+        self._pulse_anim.start()
+        viewer_hdr.addWidget(self.user_pulse_dot)
+
+        self.user_viewer_lbl = QLabel("Who's Viewing Your Screen: None")
+        self.user_viewer_lbl.setStyleSheet("font-size: 14px; font-weight: 600;")
+        viewer_hdr.addWidget(self.user_viewer_lbl, 1)
+        ur.addLayout(viewer_hdr)
+
+        u_ai_hdr = QHBoxLayout()
+        u_ai_sec = QLabel("AI ASSISTANT (VOICE & TEXT)")
+        u_ai_sec.setObjectName("SectionHeader")
+        u_ai_hdr.addWidget(u_ai_sec, 1)
+        u_new_chat_btn = QPushButton("New Chat")
+        u_new_chat_btn.setObjectName("SecondaryBtn")
+        u_new_chat_btn.clicked.connect(self._new_user_ai_chat)
+        u_ai_hdr.addWidget(u_new_chat_btn)
+        ur.addLayout(u_ai_hdr)
+
+        self.user_ai_welcome = QFrame()
+        self.user_ai_welcome.setStyleSheet(
+            "background: rgba(59,130,246,0.08); border: 1px solid rgba(59,130,246,0.3); border-radius: 12px;"
+        )
+        wl = QVBoxLayout(self.user_ai_welcome)
+        wl.setContentsMargins(14, 12, 14, 12)
+        wl.setSpacing(8)
+        w_appreciate = QLabel("Great choice! Your smart AI voice assistant is ready to help you.")
+        w_appreciate.setWordWrap(True)
+        w_appreciate.setStyleSheet("color: #60A5FA; font-size: 13px; font-weight: 700; border: none; background: transparent;")
+        wl.addWidget(w_appreciate)
+        w_inst = QLabel(
+            "How to use Voice Chat:\n"
+            "1. Connect your earbuds, headphones, smartwatch, or PC mic via Bluetooth.\n"
+            "2. Select your Primary Model & Language (Hindi, English, or Hinglish) beside the mic.\n"
+            "3. Tap below or click Mic to speak — AI operates your paired device and replies in voice."
+        )
+        w_inst.setWordWrap(True)
+        w_inst.setStyleSheet("color: #D4D4D8; font-size: 12px; border: none; background: transparent;")
+        wl.addWidget(w_inst)
+        w_cta = QPushButton("🎙 Let's operate your device through voice")
+        w_cta.setObjectName("PrimaryBtn")
+        w_cta.clicked.connect(self._voice_user_ai)
+        wl.addWidget(w_cta)
+        ur.addWidget(self.user_ai_welcome)
+
+        self.user_ai_chat = QTextEdit()
+        self.user_ai_chat.setReadOnly(True)
+        self.user_ai_chat.setObjectName("LogBox")
+        self.user_ai_chat.setPlaceholderText("Your saved voice & text chat history appears here...")
+        ur.addWidget(self.user_ai_chat, 1)
+
+        ai_opts_row = QHBoxLayout()
+        ai_opts_row.setSpacing(6)
+        self.user_ai_model = QComboBox()
+        self.user_ai_model.addItems(
+            [
+                "gemini-3.5-flash-lite",
+                "gemini-3.5-flash",
+                "gemini-3.0-flash",
+                "gemini-2.5-flash-lite",
+                "gemini-2.5-pro",
+                "gemini-2.0-flash",
+            ]
+        )
+        self.user_ai_model.setToolTip("Primary Gemini Model (auto-fallbacks through 4 models)")
+        ai_opts_row.addWidget(QLabel("Model:"))
+        ai_opts_row.addWidget(self.user_ai_model, 1)
+
+        self.user_ai_lang = QComboBox()
+        self.user_ai_lang.addItems(["Hinglish", "Hindi", "English"])
+        self.user_ai_lang.setToolTip("Primary Voice & Reply Language")
+        ai_opts_row.addWidget(QLabel("Lang:"))
+        ai_opts_row.addWidget(self.user_ai_lang)
+        ur.addLayout(ai_opts_row)
+
+        ai_row = QHBoxLayout()
+        self.user_ai_input = QLineEdit()
+        self.user_ai_input.setPlaceholderText("Ask AI or tap Mic (e.g. Open Chrome, check status)...")
+        self.user_ai_input.returnPressed.connect(lambda: self._ask_user_ai(speak_reply=False))
+        ai_row.addWidget(self.user_ai_input, 1)
+
+        ai_btn = QPushButton("Ask AI")
+        ai_btn.setObjectName("PrimaryBtn")
+        ai_btn.clicked.connect(lambda: self._ask_user_ai(speak_reply=False))
+        ai_row.addWidget(ai_btn)
+
+        self.user_voice_btn = QPushButton("🎙 Mic")
+        self.user_voice_btn.setObjectName("SecondaryBtn")
+        self.user_voice_btn.setToolTip("Speak command — AI runs tools and speaks the answer back")
+        self.user_voice_btn.clicked.connect(self._voice_user_ai)
+        ai_row.addWidget(self.user_voice_btn)
+        ur.addLayout(ai_row)
+
+        self._load_user_chat_history()
+        self._refresh_bt_devices()
+
+        u_row.addWidget(u_left, 1)
+        u_row.addWidget(u_right, 1)
         self.user_mode_card.hide()
 
         layout.addWidget(self.tabs, 1)
         layout.addWidget(self.user_mode_card, 1)
+        self._apply_role_ui()
 
         self.setCentralWidget(root)
 
@@ -877,8 +1165,10 @@ class MHDesktopWindow(QMainWindow):
 
     def _apply_role_ui(self) -> None:
         is_admin = self._role == "admin"
-        self.role_btn.setText(f"Account: {'Admin' if is_admin else 'User'}")
-        self.autostart_btn.setVisible(is_admin)
+        self.role_btn.setVisible(False)
+        self.autostart_btn.setVisible(False)
+        self.web_btn.setVisible(False)
+        self.toggle_btn.setVisible(False)
         self.tabs.setVisible(is_admin)
         self.user_mode_card.setVisible(not is_admin)
 
@@ -995,33 +1285,455 @@ class MHDesktopWindow(QMainWindow):
         self._refresh_saved_peers_list()
 
     def _refresh_saved_peers_list(self) -> None:
-        if not hasattr(self, "saved_peers_list"):
+        from PySide6.QtCore import QSize
+        from PySide6.QtWidgets import QHBoxLayout, QLabel, QListWidgetItem, QPushButton, QWidget
+
+        peers = self._load_saved_peers()
+        lw_legacy = getattr(self, "saved_peers_list", None)
+        if lw_legacy is not None:
+            lw_legacy.clear()
+            for peer in peers:
+                hid = str(peer.get("host_id") or "")
+                lbl = str(peer.get("label") or hid)
+                ptype = str(peer.get("peer_type") or "PC")
+                status = "CONNECTED" if hid in self._connected_peers else "SAVED"
+                item = QListWidgetItem(f"[{status}] {lbl} ({ptype}) • {hid}")
+                item.setData(Qt.ItemDataRole.UserRole, peer)
+                lw_legacy.addItem(item)
+
+        lw_user = getattr(self, "user_peers_list", None)
+        if lw_user is not None:
+            lw_user.clear()
+            for peer in peers:
+                hid = str(peer.get("host_id") or "")
+                lbl = str(peer.get("label") or hid)
+                ptype = str(peer.get("peer_type") or "PC")
+                relay = str(peer.get("relay_url") or DEFAULT_CLOUDFLARE_RELAY).strip()
+                token = str(peer.get("token") or "").strip()
+                is_connected = hid in self._connected_peers
+
+                item = QListWidgetItem()
+                item.setData(Qt.ItemDataRole.UserRole, peer)
+                item.setSizeHint(QSize(0, 48))
+
+                row_w = QWidget()
+                row_l = QHBoxLayout(row_w)
+                row_l.setContentsMargins(8, 4, 8, 4)
+                row_l.setSpacing(6)
+
+                dot = QLabel("●" if is_connected else "○")
+                dot.setStyleSheet(
+                    f"color: {'#34D399' if is_connected else '#71717A'}; font-size: 13px; background: transparent;"
+                )
+                row_l.addWidget(dot)
+
+                title_lbl = QLabel(f"{lbl}  •  {'Connected' if is_connected else ptype}")
+                title_lbl.setStyleSheet(
+                    "color: #F4F4F5; font-size: 12px; font-weight: 600; background: transparent;"
+                )
+                row_l.addWidget(title_lbl, 1)
+
+                if is_connected:
+                    view_btn = QPushButton("View Window")
+                    view_btn.setStyleSheet(
+                        "QPushButton { background: #10B981; color: #052E16; border: none; border-radius: 6px; "
+                        "padding: 4px 10px; font-size: 11px; font-weight: 700; }"
+                        "QPushButton:hover { background: #34D399; }"
+                    )
+                    view_btn.clicked.connect(
+                        lambda _=False, h=hid, r=relay, t=token, n=lbl: self._launch_remote_dialog(h, r, t, host_name=n)
+                    )
+                    row_l.addWidget(view_btn)
+
+                    disc_btn = QPushButton("Disconnect")
+                    disc_btn.setStyleSheet(
+                        "QPushButton { background: rgba(239,68,68,0.16); color: #FCA5A5; "
+                        "border: 1px solid rgba(239,68,68,0.45); border-radius: 6px; "
+                        "padding: 4px 9px; font-size: 11px; font-weight: 600; }"
+                        "QPushButton:hover { background: #DC2626; color: #FFFFFF; }"
+                    )
+                    disc_btn.clicked.connect(lambda _=False, h=hid: self._disconnect_peer(h))
+                    row_l.addWidget(disc_btn)
+                else:
+                    conn_btn = QPushButton("Connect")
+                    conn_btn.setStyleSheet(
+                        "QPushButton { background: #2563EB; color: #FFFFFF; border: none; border-radius: 6px; "
+                        "padding: 4px 12px; font-size: 11px; font-weight: 700; }"
+                        "QPushButton:hover { background: #3B82F6; }"
+                    )
+                    conn_btn.clicked.connect(lambda _=False, p=dict(peer): self._connect_peer(p))
+                    row_l.addWidget(conn_btn)
+
+                lw_user.addItem(item)
+                lw_user.setItemWidget(item, row_w)
+
+    def _connect_peer(self, peer: dict[str, str]) -> None:
+        hid = str(peer.get("host_id") or "").strip()
+        lbl = str(peer.get("label") or hid).strip()
+        if not hid:
             return
-        self.saved_peers_list.clear()
-        for peer in self._load_saved_peers():
-            hid = str(peer.get("host_id") or "")
-            lbl = str(peer.get("label") or hid)
-            ptype = str(peer.get("peer_type") or "PC")
-            is_open = hid in self._remote_dialogs and self._remote_dialogs[hid].isVisible()
-            status = "OPEN" if is_open else "SAVED"
-            from PySide6.QtWidgets import QListWidgetItem
+        self._connected_peers[hid] = peer
+        self._set_remote_connect_state(
+            True, f"Connected to {lbl} — click 'View Window' to open screen."
+        )
+        self._refresh_saved_peers_list()
 
-            item = QListWidgetItem(f"[{status}] {lbl} ({ptype}) • {hid}")
-            item.setData(Qt.ItemDataRole.UserRole, peer)
-            self.saved_peers_list.addItem(item)
+    def _disconnect_peer(self, host_id: str) -> None:
+        dlg = self._remote_dialogs.pop(host_id, None)
+        if dlg is not None:
+            dlg.close()
+        self._connected_peers.pop(host_id, None)
+        self._set_remote_connect_state(True, f"Disconnected from {host_id}.")
+        self._refresh_saved_peers_list()
 
-    def _launch_remote_dialog(self, host_id: str, relay: str, token: str) -> None:
+    def _disconnect_selected_user_peer(self) -> None:
+        item = self.user_peers_list.currentItem()
+        if item is None and self.user_peers_list.count() > 0:
+            item = self.user_peers_list.item(0)
+        if item is None:
+            return
+        peer = item.data(Qt.ItemDataRole.UserRole) or {}
+        hid = str(peer.get("host_id") or "").strip()
+        if hid:
+            self._disconnect_peer(hid)
+
+    def _reconnect_user_peer(self) -> None:
+        item = self.user_peers_list.currentItem()
+        if item is None and self.user_peers_list.count() > 0:
+            item = self.user_peers_list.item(0)
+        if item is None:
+            return
+        peer = dict(item.data(Qt.ItemDataRole.UserRole) or {})
+        hid = str(peer.get("host_id") or "").strip()
+        lbl = str(peer.get("label") or hid).strip()
+        relay = str(peer.get("relay_url") or DEFAULT_CLOUDFLARE_RELAY).strip()
+        token = str(peer.get("token") or "").strip()
+        if not (hid and token):
+            return
+        if hid in self._connected_peers:
+            self._launch_remote_dialog(hid, relay, token, host_name=lbl)
+        else:
+            self._connect_peer(peer)
+
+    def _wake_user_peer(self) -> None:
+        from PySide6.QtWidgets import QInputDialog
+        from .wol import send_magic_packet
+
+        item = self.user_peers_list.currentItem()
+        if item is None and self.user_peers_list.count() > 0:
+            item = self.user_peers_list.item(0)
+        if item is None:
+            QMessageBox.information(self, "AC / WoL ON", "Select a saved PC first.")
+            return
+        peer = dict(item.data(Qt.ItemDataRole.UserRole) or {})
+        mac = str(peer.get("mac_address") or "").strip()
+        if not mac:
+            entered, ok = QInputDialog.getText(
+                self, "PC MAC Address", f"Enter MAC address for {peer.get('label', 'PC')} (e.g. AA:BB:CC:DD:EE:FF):"
+            )
+            if not ok or not entered.strip():
+                return
+            mac = entered.strip().upper()
+            peers = self._load_saved_peers()
+            for p in peers:
+                if p.get("host_id") == peer.get("host_id"):
+                    p["mac_address"] = mac
+            self._saved_peers_path.write_text(json.dumps(peers, indent=2), encoding="utf-8")
+            self._refresh_saved_peers_list()
+        try:
+            send_magic_packet(mac)
+            QMessageBox.information(self, "AC / WoL ON", f"Wake-on-LAN Magic Packet sent to {mac}!")
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "AC / WoL ON", f"Failed to send WoL: {exc}")
+
+    def _refresh_bt_devices(self) -> None:
+        from PySide6.QtCore import QSize
+        from PySide6.QtWidgets import QHBoxLayout, QLabel, QListWidgetItem, QPushButton, QWidget
+
+        lw = getattr(self, "user_bt_list", None)
+        if lw is None:
+            return
+        lw.clear()
+        devices = list_windows_bluetooth_devices()
+        if not devices:
+            lw.addItem("No paired Bluetooth earbuds/watch found. Click 'BT Settings' to pair.")
+            return
+        for dev in devices:
+            name = str(dev.get("name") or "")
+            cat = str(dev.get("category") or "Bluetooth")
+            conn = bool(dev.get("connected"))
+            inst_id = str(dev.get("instance_id") or "")
+            item = QListWidgetItem()
+            item.setSizeHint(QSize(0, 38))
+            rw = QWidget()
+            rl = QHBoxLayout(rw)
+            rl.setContentsMargins(6, 2, 6, 2)
+            rl.setSpacing(6)
+            dot = QLabel("●" if conn else "○")
+            dot.setStyleSheet(f"color: {'#34D399' if conn else '#71717A'}; font-size: 12px; background: transparent;")
+            rl.addWidget(dot)
+            lbl = QLabel(f"{name} ({cat})")
+            lbl.setStyleSheet("color: #E4E4E7; font-size: 11px; background: transparent;")
+            rl.addWidget(lbl, 1)
+            btn = QPushButton("Disconnect" if conn else "Connect")
+            btn.setStyleSheet(
+                "QPushButton { background: "
+                + ("rgba(239,68,68,0.18)" if conn else "#2563EB")
+                + "; color: #FFFFFF; border: none; border-radius: 5px; padding: 3px 8px; font-size: 10px; font-weight: 600; }"
+            )
+            btn.clicked.connect(
+                lambda _=False, iid=inst_id, en=(not conn): (
+                    toggle_windows_bluetooth_device(iid, enable=en),
+                    self._refresh_bt_devices(),
+                )
+            )
+            rl.addWidget(btn)
+            lw.addItem(item)
+            lw.setItemWidget(item, rw)
+
+    def _render_user_chat_bubble(self, role: str, text: str) -> str:
+        import html as _html
+        import socket as _sock
+        from datetime import datetime as _dt
+
+        safe = _html.escape(text).replace("\n", "<br>")
+        ts = _dt.now().strftime("%H:%M")
+        pc_name = _sock.gethostname()
+        if role == "user":
+            return (
+                "<table width='100%' cellspacing='0' cellpadding='2'><tr>"
+                "<td width='20%'></td>"
+                "<td align='right'>"
+                "<div style='background:#005C4B; color:#FFFFFF; padding:8px 12px; "
+                "border-radius:10px; display:inline-block; text-align:left;'>"
+                f"<div style='font-size:10px; color:#A7F3D0; font-weight:700;'>You • {ts}</div>"
+                f"<div style='font-size:12px; margin-top:2px;'>{safe}</div>"
+                "</div></td></tr></table>"
+            )
+        return (
+            "<table width='100%' cellspacing='0' cellpadding='2'><tr>"
+            "<td align='left'>"
+            "<div style='background:#1F2C34; color:#F4F4F5; padding:8px 12px; "
+            "border-radius:10px; display:inline-block; text-align:left;'>"
+            f"<div style='font-size:10px; color:#60A5FA; font-weight:700;'>{pc_name} (MH AI) • {ts}</div>"
+            f"<div style='font-size:12px; margin-top:2px;'>{safe}</div>"
+            "</div></td>"
+            "<td width='20%'></td></tr></table>"
+        )
+
+    def _load_user_chat_history(self) -> None:
+        self._user_chat_history = []
+        if self._user_chat_history_path.exists():
+            try:
+                raw = json.loads(self._user_chat_history_path.read_text(encoding="utf-8"))
+                if isinstance(raw, list):
+                    self._user_chat_history = [
+                        {"role": str(x.get("role") or "user"), "text": str(x.get("text") or "")}
+                        for x in raw
+                        if isinstance(x, dict) and x.get("text")
+                    ]
+            except Exception:
+                self._user_chat_history = []
+        self.user_ai_chat.clear()
+        for entry in self._user_chat_history:
+            self.user_ai_chat.append(self._render_user_chat_bubble(entry["role"], entry["text"]))
+        has_chat = len(self._user_chat_history) > 0
+        self.user_ai_welcome.setVisible(not has_chat)
+
+    def _save_user_chat_history(self) -> None:
+        try:
+            self._user_chat_history_path.parent.mkdir(parents=True, exist_ok=True)
+            self._user_chat_history_path.write_text(
+                json.dumps(self._user_chat_history[-100:], indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    def _new_user_ai_chat(self) -> None:
+        self._user_chat_history.clear()
+        self._save_user_chat_history()
+        self.user_ai_chat.clear()
+        self.user_ai_welcome.setVisible(True)
+
+    def _append_user_chat_msg(self, role: str, text: str) -> None:
+        self.user_ai_welcome.setVisible(False)
+        self.user_ai_chat.append(self._render_user_chat_bubble(role, text))
+        sb = self.user_ai_chat.verticalScrollBar()
+        sb.setValue(sb.maximum())
+        self._user_chat_history.append({"role": role, "text": text})
+        self._save_user_chat_history()
+
+    def _speak_text(self, text: str) -> None:
+        cleaned = text.replace('"', "'").replace("\n", " ")[:400]
+        if not cleaned.strip():
+            return
+        ps = (
+            "Add-Type -AssemblyName System.Speech; "
+            "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+            "$inVoice = $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -match 'en-IN|hi-IN' -or $_.VoiceInfo.Name -match 'Heera|Ravi|Neerja|Prabhat|India' } | Select-Object -First 1; "
+            "if ($inVoice) { $s.SelectVoice($inVoice.VoiceInfo.Name) }; "
+            "$s.SetOutputToDefaultAudioDevice(); "
+            f'$s.Speak("{cleaned}")'
+        )
+        subprocess.Popen(
+            ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            close_fds=True,
+        )
+
+    def _voice_user_ai(self) -> None:
+        self.user_voice_btn.setEnabled(False)
+        self.user_voice_btn.setText("Listening...")
+
+        class _ListenWorker(QThread):
+            heard = Signal(str)
+
+            def run(self) -> None:
+                ps = (
+                    "Add-Type -AssemblyName System.Speech; "
+                    "$r = New-Object System.Speech.Recognition.SpeechRecognitionEngine; "
+                    "$r.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar)); "
+                    "$r.SetInputToDefaultAudioDevice(); "
+                    "$res = $r.Recognize([TimeSpan]::FromSeconds(7)); "
+                    "if ($res) { Write-Output $res.Text }"
+                )
+                try:
+                    out = subprocess.check_output(
+                        ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
+                        text=True,
+                        timeout=12,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    ).strip()
+                except Exception:
+                    out = ""
+                self.heard.emit(out)
+
+        self._listen_worker = _ListenWorker(self)
+
+        def _on_heard(txt: str) -> None:
+            self.user_voice_btn.setEnabled(True)
+            self.user_voice_btn.setText("🎙 Mic")
+            if not txt:
+                self.user_ai_chat.append("<i>Didn't catch that — please try again or type below.</i><br>")
+                return
+            self.user_ai_input.setText(txt)
+            self._ask_user_ai(speak_reply=True)
+
+        self._listen_worker.heard.connect(_on_heard)
+        self._listen_worker.start()
+
+    def _ask_user_ai(self, speak_reply: bool = False) -> None:
+        q = self.user_ai_input.text().strip()
+        if not q:
+            return
+        self.user_ai_input.clear()
+        self._append_user_chat_msg("user", q)
+
+        selected_model = self.user_ai_model.currentText().strip() if hasattr(self, "user_ai_model") else "gemini-3.5-flash-lite"
+        selected_lang = self.user_ai_lang.currentText().strip() if hasattr(self, "user_ai_lang") else "Hinglish"
+        service = self._bridge_thread.service if self._bridge_thread else None
+        connected_names = ", ".join(str(p.get("label") or k) for k, p in self._connected_peers.items()) or "None"
+        pc_ctx = f"Host PC: {socket.gethostname()}, Connected Paired Devices: {connected_names}"
+
+        wait_timer = QTimer(self)
+        wait_timer.setSingleShot(True)
+
+        def _on_slow() -> None:
+            self.user_ai_chat.append("<i>⏳ Thoda time lag raha hai, please wait...</i><br>")
+            if speak_reply:
+                self._speak_text("Thoda time lag raha hai, please wait.")
+
+        wait_timer.timeout.connect(_on_slow)
+        wait_timer.start(2500)
+
+        class _AiWorker(QThread):
+            done = Signal(str)
+
+            def run(self) -> None:
+                import asyncio as _aio
+                from mh_protocol import ActionRequest, VoiceCommandRequest
+                from .ai_planner import CloudLLMPlannerProvider, SafePlanExecutor
+                from .voice_router import IntentRouteType, VoiceIntentRouter
+
+                async def _exec() -> str:
+                    low = q.lower()
+                    if "bluetooth" in low and any(k in low for k in ("list", "show", "check", "connect", "device")):
+                        devs = list_windows_bluetooth_devices()
+                        if "open" in low or "pair" in low or "setting" in low:
+                            open_windows_bluetooth_settings()
+                        if devs:
+                            names = ", ".join(f"{d['name']} ({d['status']})" for d in devs[:6])
+                            return f"Bluetooth devices: {names}."
+                        open_windows_bluetooth_settings()
+                        return "Opened Windows Bluetooth Settings so you can pair your earbuds or smartwatch."
+
+                    router = VoiceIntentRouter()
+                    vreq = VoiceCommandRequest(
+                        request_id=f"ui-{int(__import__('time').time() * 1000)}",
+                        transcript=q,
+                        preferred_language=selected_lang,
+                        preferred_model=selected_model,
+                        push_to_talk_confirmed=True,
+                    )
+                    vintent = router.parse(vreq)
+                    if vintent.route == IntentRouteType.LOCAL_ACTION and vintent.action and service:
+                        res = await service.execute_action(
+                            ActionRequest(
+                                request_id=vreq.request_id,
+                                action=vintent.action,
+                                params=vintent.params,
+                                approved=True,
+                            )
+                        )
+                        return res.error or vintent.spoken_response
+
+                    provider = CloudLLMPlannerProvider(model=selected_model)
+                    plan = await provider.generate_plan(q, pc_ctx, language_mode=selected_lang)
+                    if plan.steps and service:
+                        executor = SafePlanExecutor(service.router, service.audit)
+                        results = await executor.execute_plan(plan)
+                        fallback = plan.spoken_reply or f"Done, completed {len(results)} step(s)."
+                        return await provider.summarize_tool_results(
+                            q, results, fallback, language_mode=selected_lang
+                        )
+                    return plan.spoken_reply or vintent.spoken_response
+
+                try:
+                    reply = _aio.run(_exec())
+                except Exception as exc:  # noqa: BLE001
+                    reply = f"Error: {exc}"
+                self.done.emit(reply)
+
+        self._user_ai_worker = _AiWorker(self)
+
+        def _on_reply(reply: str) -> None:
+            wait_timer.stop()
+            self._append_user_chat_msg("ai", reply)
+            if speak_reply:
+                self._speak_text(reply)
+
+        self._user_ai_worker.done.connect(_on_reply)
+        self._user_ai_worker.start()
+
+    def _launch_remote_dialog(
+        self, host_id: str, relay: str, token: str, host_name: str = ""
+    ) -> None:
         existing = self._remote_dialogs.get(host_id)
         if existing is not None and existing.isVisible():
-            existing.showNormal()
+            existing.showFullScreen()
             existing.raise_()
             existing.activateWindow()
             return
+        resolved_name = host_name.strip() or str(
+            (self._connected_peers.get(host_id) or {}).get("label") or host_id
+        )
         dlg = RemotePcControlDialog(
             relay_url=relay,
             target_host_id=host_id,
             controller_device_id=f"pc-{get_lan_ip().replace('.', '-')}",
             token=token,
+            target_host_name=resolved_name,
             parent=self,
         )
         dlg.finished.connect(lambda _res, h=host_id: self._on_remote_dialog_closed(h))
@@ -1102,11 +1814,18 @@ class MHDesktopWindow(QMainWindow):
 
     def _on_code_resolved(self, host_id: str, host_name: str, relay: str, token: str) -> None:
         self._set_remote_connect_state(
-            True, f"Connected to {host_name} ({host_id})", clear_inputs=True
+            True, f"Connected to {host_name} ({host_id}) — click 'View Window' to open screen.", clear_inputs=True
         )
         ptype = "Mobile" if host_id.startswith("mobile-") else "Computer (PC)"
         self._save_peer_entry(host_id, relay, token, label=host_name, peer_type=ptype)
-        self._launch_remote_dialog(host_id, relay, token)
+        self._connected_peers[host_id] = {
+            "host_id": host_id,
+            "label": host_name,
+            "peer_type": ptype,
+            "relay_url": relay,
+            "token": token,
+        }
+        self._refresh_saved_peers_list()
 
     def _on_code_failed(self, err: str) -> None:
         self._set_remote_connect_state(
@@ -1213,6 +1932,160 @@ class MHDesktopWindow(QMainWindow):
         actual = set_windows_autostart(new_state)
         self.autostart_btn.setText("Auto-Start: ON" if actual else "Auto-Start: OFF")
 
+    def _on_logo_clicked(self, event) -> None:
+        import time as _t
+
+        now = _t.monotonic()
+        if now - self._logo_last_click <= 2.0:
+            self._logo_clicks += 1
+        else:
+            self._logo_clicks = 1
+        self._logo_last_click = now
+        if self._logo_clicks >= 3:
+            self._logo_clicks = 0
+            self._open_admin_panel_login()
+
+    def _open_admin_panel_login(self) -> None:
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Admin Panel Login")
+        dlg.setFixedWidth(360)
+        dlg.setStyleSheet("background-color: #141418; color: #FFFFFF;")
+        v = QVBoxLayout(dlg)
+        v.setSpacing(10)
+        v.addWidget(QLabel("Enter Admin ID & Password to open Admin Studio:"))
+
+        id_inp = QLineEdit()
+        id_inp.setPlaceholderText("Admin ID")
+        pw_inp = QLineEdit()
+        pw_inp.setEchoMode(QLineEdit.EchoMode.Password)
+        pw_inp.setPlaceholderText("Admin Password")
+        v.addWidget(id_inp)
+        v.addWidget(pw_inp)
+
+        btn = QPushButton("Open Admin Panel")
+        btn.setStyleSheet("background:#fff; color:#000; padding:8px; border-radius:8px; font-weight:700;")
+
+        def _auth() -> None:
+            role = self._accounts.authenticate(id_inp.text(), pw_inp.text())
+            if role != "admin":
+                QMessageBox.warning(dlg, "Access Denied", "Invalid Admin ID or Password.")
+                return
+            dlg.accept()
+            if self._admin_panel is None:
+                self._admin_panel = AdminPanelWindow(self)
+                self._admin_panel.cms_applied.connect(self._apply_cms_config)
+                self._admin_panel.peers_changed.connect(self._refresh_saved_peers_list)
+            self._admin_panel.show()
+            self._admin_panel.raise_()
+            self._admin_panel.activateWindow()
+
+        pw_inp.returnPressed.connect(_auth)
+        btn.clicked.connect(_auth)
+        v.addWidget(btn)
+        dlg.exec()
+
+    def _apply_cms_config(self, cfg: dict) -> None:
+        self.title_lbl.setText(str(cfg.get("app_title") or "MH Assistant"))
+        sub_text = str(cfg.get("announcement") or "").strip() or str(
+            cfg.get("app_subtitle") or "Intelligent Remote Control • Secure Desktop & Voice Host"
+        )
+        self.sub_lbl.setText(sub_text)
+        if self._bridge_thread and self._bridge_thread.app:
+            self._bridge_thread.app.state.policy = {
+                "allow_remote_input": bool(cfg.get("allow_remote_input", True)),
+                "allow_voice_commands": bool(cfg.get("allow_voice_commands", True)),
+                "allow_app_launch": bool(cfg.get("allow_app_launch", True)),
+                "allow_file_access": bool(cfg.get("allow_file_access", True)),
+            }
+
+    def _run_desktop_update(self) -> None:
+        self.update_app_btn.setEnabled(False)
+        self.update_app_btn.setText("Updating...")
+
+        class _UpdateWorker(QThread):
+            done = Signal(bool, str)
+
+            def run(self) -> None:
+                try:
+                    import time as _t
+                    import websockets.sync.client as ws_sync
+
+                    sender = f"upd-pc-{int(_t.time())}"
+                    ws_uri = f"{DEFAULT_CLOUDFLARE_RELAY.rstrip('/')}/ws/{sender}"
+                    exe_url = ""
+                    with ws_sync.connect(ws_uri, open_timeout=6, close_timeout=2) as ws:
+                        ws.send(json.dumps({
+                            "msg_type": "auth",
+                            "sender_id": sender,
+                            "target_id": "relay",
+                            "payload": {"token": sender},
+                        }))
+                        ack = json.loads(ws.recv(timeout=5))
+                        if ack.get("msg_type") == "auth_ok":
+                            ws.send(json.dumps({
+                                "msg_type": "update_lookup",
+                                "sender_id": sender,
+                                "target_id": "update-hub",
+                                "payload": {},
+                            }))
+                            for _ in range(5):
+                                msg = json.loads(ws.recv(timeout=6))
+                                if msg.get("msg_type") == "update_info":
+                                    p = msg.get("payload") or {}
+                                    exe_url = str(p.get("exe_url") or "")
+                                    break
+                    if not exe_url:
+                        self.done.emit(False, "No live Update Server found on Cloudflare Relay.")
+                        return
+
+                    tmp_exe = Path(tempfile.gettempdir()) / "MH-Assistant-update.exe"
+                    urllib.request.urlretrieve(exe_url, str(tmp_exe))
+                    data = tmp_exe.read_bytes()
+                    if len(data) < 10_000_000 or data[:2] != b"MZ":
+                        self.done.emit(False, f"Downloaded file is not a valid EXE ({len(data)} bytes).")
+                        return
+
+                    target_exe = (
+                        Path(sys.executable)
+                        if getattr(sys, "frozen", False)
+                        else Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "MH-Assistant" / "MH-Assistant.exe"
+                    )
+                    ps_cmd = (
+                        "Start-Sleep -Seconds 2; "
+                        "sc.exe stop MHAssistantPreLogin | Out-Null; "
+                        "taskkill /F /IM MH-Assistant.exe | Out-Null; "
+                        "Start-Sleep -Seconds 1; "
+                        f"Copy-Item -Path '{tmp_exe}' -Destination '{target_exe}' -Force; "
+                        "sc.exe start MHAssistantPreLogin | Out-Null; "
+                        f"Start-Process -FilePath '{target_exe}'"
+                    )
+                    subprocess.Popen(
+                        ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_cmd],
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                        close_fds=True,
+                    )
+                    self.done.emit(True, str(target_exe))
+                except Exception as exc:  # noqa: BLE001
+                    self.done.emit(False, str(exc))
+
+        self._upd_worker = _UpdateWorker(self)
+
+        def _on_done(ok: bool, info: str) -> None:
+            self.update_app_btn.setEnabled(True)
+            self.update_app_btn.setText("Update App")
+            if ok:
+                QMessageBox.information(
+                    self,
+                    "Update Downloaded",
+                    f"Latest MH-Assistant downloaded and installing to:\n{info}\nApp will restart automatically.",
+                )
+                QApplication.quit()
+            else:
+                QMessageBox.warning(self, "Update Failed", info)
+
+        self._upd_worker.done.connect(_on_done)
+        self._upd_worker.start()
+
     def _toggle_bridge(self) -> None:
         if self._bridge_thread is not None and self._bridge_thread.isRunning():
             self.stop_bridge()
@@ -1235,6 +2108,8 @@ class MHDesktopWindow(QMainWindow):
         )
         self._pair_link = f"mhpair://pair?{query}"
         self.code_lbl.setText(f"Pairing Code: {code}")
+        if hasattr(self, "user_code_lbl"):
+            self.user_code_lbl.setText(f"Pair ID: {code}")
         self.status_lbl.setText("Bridge: Connected to Cloudflare Relay (wss://)")
 
     def _open_pair_qr_dialog(self) -> None:
@@ -1361,8 +2236,12 @@ class MHDesktopWindow(QMainWindow):
         remote = st.get("active_remote_device")
         if remote:
             self.remote_lbl.setText(f"Live Screen Viewer: {remote} (Streaming)")
+            if hasattr(self, "user_viewer_lbl"):
+                self.user_viewer_lbl.setText(f"Who's Viewing Your Screen: {remote} (LIVE)")
         else:
             self.remote_lbl.setText("Live Screen Viewer: None")
+            if hasattr(self, "user_viewer_lbl"):
+                self.user_viewer_lbl.setText("Who's Viewing Your Screen: None")
 
         if self._bridge_thread.pairing:
             devs = self._bridge_thread.pairing.list_devices()
