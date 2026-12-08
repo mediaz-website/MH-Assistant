@@ -118,12 +118,14 @@ class _InstallWorker(QThread):
                     f"Remove-Item -Force '{desktop_lnk}','{start_lnk}' -ErrorAction SilentlyContinue; "
                     "Remove-Item -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MH-Assistant' -Force -ErrorAction SilentlyContinue\""
                 )
+                from mh_agent.config import APP_VERSION
+
                 with winreg.CreateKey(
                     winreg.HKEY_CURRENT_USER,
                     r"Software\Microsoft\Windows\CurrentVersion\Uninstall\MH-Assistant",
                 ) as ukey:
                     winreg.SetValueEx(ukey, "DisplayName", 0, winreg.REG_SZ, "MH Assistant")
-                    winreg.SetValueEx(ukey, "DisplayVersion", 0, winreg.REG_SZ, "2.0.0")
+                    winreg.SetValueEx(ukey, "DisplayVersion", 0, winreg.REG_SZ, APP_VERSION)
                     winreg.SetValueEx(ukey, "Publisher", 0, winreg.REG_SZ, "Mediazz Hub")
                     winreg.SetValueEx(ukey, "DisplayIcon", 0, winreg.REG_SZ, str(target_exe))
                     winreg.SetValueEx(ukey, "InstallLocation", 0, winreg.REG_SZ, str(install_dir))

@@ -324,14 +324,29 @@ class CloudLLMPlannerProvider:
         )
 
         prompt = (
-            "You are MH Computer Assistant in ChatGPT-like Advanced Voice Mode, connected to the user's Windows PC & Bluetooth audio. "
+            "You are MH Assistant AI Computer Operator on the owner's Windows PC. "
             "Return ONLY valid JSON with keys: plan_id, goal, spoken_reply, reply_lang, steps (list of {step_id, action, params, rationale}). "
             f"Language rule: {lang_rule} "
-            "Rules: (1) Be concise, warm, and conversational (1-3 sentences for voice). "
-            "(2) Never claim a PC action succeeded before verification. "
-            "(3) If a live screenshot image is attached or Live PC Stats / Active Window are provided, use them directly to answer what is on screen or PC status. "
-            "(4) If the user is chatting or asking a question (coding, general knowledge, screen question, follow-up), set steps=[] and answer directly in spoken_reply. "
-            f"Allowed actions: {sorted(ALLOWLISTED_ACTIONS.keys())}. "
+            "Action parameter schemas:\n"
+            "- launch_app: {\"app\": \"<app name e.g. photoshop, chrome, notepad, code>\"}\n"
+            "- close_app: {\"app\": \"<process/app name>\"}\n"
+            "- create_folder: {\"path\": \"Desktop/<FolderName>\"}\n"
+            "- file_list: {\"path\": \"Desktop\"}\n"
+            "- file_read: {\"path\": \"Desktop/<file>\"}\n"
+            "- file_write: {\"path\": \"Desktop/<file>\", \"content\": \"...\", \"append\": false}\n"
+            "- file_rename: {\"path\": \"Desktop/<old>\", \"new_name\": \"<new>\"}\n"
+            "- file_move: {\"src\": \"Desktop/<file>\", \"dst\": \"Documents/<file>\"}\n"
+            "- file_delete: {\"path\": \"Desktop/<file>\"}\n"
+            "- search_files: {\"query\": \"<filename keyword>\"}\n"
+            "- focus_window: {\"title\": \"<window title>\"}\n"
+            "- gui_input: {\"event_type\": \"key_text|mouse_click|key_down\", \"text\": \"...\", \"x\": 0.5, \"y\": 0.5}\n"
+            "- run_terminal: {\"shell\": \"powershell|cmd|python\", \"command\": \"...\"}\n"
+            "- system_status / list_windows / read_screen: {}\n"
+            "Rules:\n"
+            "1. If the user asks to perform ANY PC task (open/close app, create/edit/move/search files, run command/script, operate GUI), plan concrete steps.\n"
+            "2. Keep spoken_reply VERY SHORT (1-2 natural conversational sentences, no jargon, do not repeat user's full sentence).\n"
+            "3. Never claim a task succeeded before verification.\n"
+            "4. If it's a pure chat/screen/status question, set steps=[] and answer naturally.\n"
             f"User message: {goal}\nContext (untrusted): {sanitize_untrusted_screen_text(combined_ctx)}"
         )
         raw_text = await self._post_gemini_with_fallback(
@@ -340,13 +355,31 @@ class CloudLLMPlannerProvider:
         cleaned = re.sub(r"^```json\s*|\s*```$", "", raw_text.strip(), flags=re.IGNORECASE)
         try:
             parsed = json.loads(cleaned)
+            if isinstance(parsed, dict):
+                if "plan_id" in parsed:
+                    parsed["plan_id"] = str(parsed["plan_id"])
+                if "goal" in parsed:
+                    parsed["goal"] = str(parsed["goal"])
+                if isinstance(parsed.get("steps"), list):
+                    for idx, st in enumerate(parsed["steps"]):
+                        if isinstance(st, dict) and "step_id" in st:
+                            st["step_id"] = str(st["step_id"])
+                        elif isinstance(st, dict):
+                            st["step_id"] = str(idx + 1)
             plan = ExecutionPlan.model_validate(parsed)
         except Exception:
+            m_spoken = re.search(r'"spoken_reply"\s*:\s*"((?:\\.|[^"\\])*)"', cleaned)
+            if m_spoken:
+                human_reply = m_spoken.group(1).encode("utf-8").decode("unicode_escape", errors="ignore")
+            elif cleaned.lstrip().startswith("{"):
+                human_reply = "Ek second, main check karke batata hoon."
+            else:
+                human_reply = cleaned[:400] or "Done."
             plan = ExecutionPlan(
                 plan_id=plan_id,
                 goal=goal,
                 steps=[],
-                spoken_reply=cleaned[:500] or "Done.",
+                spoken_reply=human_reply,
                 reply_lang=default_lang,
             )
         if conversation_id:
@@ -394,12 +427,13 @@ class CloudLLMPlannerProvider:
                 else ("Indian English" if lang_norm == "english" else "Hinglish (Hindi+English)")
             )
             prompt = (
-                "You are MH Computer Assistant in a live voice conversation. "
-                f"The user asked: {goal}\n"
-                "Verified PC tool execution results:\n"
+                "You are MH Assistant AI Computer Operator replying in voice to the user on mobile/desktop. "
+                f"User asked: {goal}\n"
+                "Verified PC execution results:\n"
                 + json.dumps(verified_summary, ensure_ascii=False)
-                + f"\nReply in 1-3 short, natural spoken sentences in {lang_inst}. "
-                "Report ONLY verified results — if any step failed, denied, or requires approval, clearly state that and ask permission if needed."
+                + f"\nReply in 1-2 VERY SHORT, natural conversational sentences in {lang_inst} (e.g. 'Photoshop open ho gaya hai, remote screen par dekh lo.' or 'Client Projects folder ban gaya hai.'). "
+                "Do NOT repeat the full instruction. Do NOT use technical words. "
+                "Report ONLY verified outcomes; if failed, denied by access mode, or waiting approval, say so clearly in simple words."
             )
             reply = (await self._post_gemini_with_fallback(prompt, timeout=15.0)) or default_reply
             if conversation_id:

@@ -150,7 +150,9 @@ def _apply_3d_card_shadow(widget: QWidget) -> None:
     widget.setGraphicsEffect(shadow)
 
 
-DESKTOP_VERSION = "2.0.1"
+from .config import APP_VERSION
+
+DESKTOP_VERSION = APP_VERSION
 
 
 class _DesktopUpdateWorker(QThread):
@@ -549,6 +551,7 @@ class MHDesktopWindow(QMainWindow):
         self._user_live_voice = False
         self._user_mic_muted = False
         self._user_tts_rate = 0
+        self._seen_operator_ids: set[str] = set()
         if not is_windows_autostart_enabled():
             set_windows_autostart(True)
         try:
@@ -727,7 +730,15 @@ class MHDesktopWindow(QMainWindow):
         self.autostart_btn.setVisible(False)
         h_layout.addWidget(self.autostart_btn)
 
-        self.update_app_btn = QPushButton("Update App")
+        self.installed_ver_lbl = QLabel(f"v{DESKTOP_VERSION}")
+        self.installed_ver_lbl.setStyleSheet(
+            "background: rgba(59,130,246,0.16); color: #93C5FD; border: 1px solid rgba(59,130,246,0.35); "
+            "border-radius: 8px; padding: 4px 10px; font-size: 11px; font-weight: 700;"
+        )
+        self.installed_ver_lbl.setToolTip("Currently Installed Version")
+        h_layout.addWidget(self.installed_ver_lbl)
+
+        self.update_app_btn = QPushButton(f"Update App (v{DESKTOP_VERSION})")
         self.update_app_btn.setObjectName("SecondaryBtn")
         self.update_app_btn.setToolTip("Download and install latest MH-Assistant via Cloudflare Relay")
         self.update_app_btn.clicked.connect(self._run_desktop_update)
@@ -983,6 +994,29 @@ class MHDesktopWindow(QMainWindow):
             "background:#0E0E10; border:1px solid rgba(255,255,255,0.1); border-radius:10px; padding:4px;"
         )
         ul.addWidget(self.user_bt_list)
+
+        from mh_protocol import ACCESS_MODE_LABELS, AccessMode
+        from .command_router import load_access_mode
+
+        acc_hdr = QLabel("OWNER ACCESS MODE (6 LEVELS)")
+        acc_hdr.setObjectName("SectionHeader")
+        ul.addWidget(acc_hdr)
+        acc_row = QHBoxLayout()
+        self.user_access_combo = QComboBox()
+        for m in AccessMode:
+            self.user_access_combo.addItem(ACCESS_MODE_LABELS[m], m.value)
+        cur_mode = load_access_mode()
+        idx_mode = self.user_access_combo.findData(cur_mode.value)
+        if idx_mode >= 0:
+            self.user_access_combo.setCurrentIndex(idx_mode)
+        self.user_access_combo.currentIndexChanged.connect(self._on_access_mode_changed)
+        acc_row.addWidget(self.user_access_combo, 1)
+        rev_btn = QPushButton("Revoke")
+        rev_btn.setObjectName("SecondaryBtn")
+        rev_btn.setToolTip("Restrict immediately to Observer (Read-Only)")
+        rev_btn.clicked.connect(self._revoke_access_mode)
+        acc_row.addWidget(rev_btn)
+        ul.addLayout(acc_row)
 
         u_right = MhCard()
         ur = QVBoxLayout(u_right)
@@ -2270,7 +2304,7 @@ class MHDesktopWindow(QMainWindow):
 
         def _on_done(ok: bool, info: str) -> None:
             self.update_app_btn.setEnabled(True)
-            self.update_app_btn.setText("Update App")
+            self.update_app_btn.setText(f"Update App (v{DESKTOP_VERSION})")
             if ok:
                 QMessageBox.information(
                     self,
@@ -2427,7 +2461,61 @@ class MHDesktopWindow(QMainWindow):
         self.update_progress_bar.hide()
         self.update_status_lbl.setText(f"Update failed: {err}")
 
+    def _on_access_mode_changed(self) -> None:
+        from mh_protocol import AccessMode
+        from .command_router import save_access_mode
+
+        val = str(self.user_access_combo.currentData() or "full_owner")
+        mode = AccessMode(val)
+        save_access_mode(mode)
+        if self._bridge_thread and self._bridge_thread.service:
+            self._bridge_thread.service.router.set_access_mode(mode)
+        if hasattr(self, "user_voice_sub_lbl"):
+            self.user_voice_sub_lbl.setText(f"Access Mode: {self.user_access_combo.currentText()}")
+
+    def _revoke_access_mode(self) -> None:
+        from mh_protocol import AccessMode
+
+        idx = self.user_access_combo.findData(AccessMode.OBSERVER.value)
+        if idx >= 0:
+            self.user_access_combo.setCurrentIndex(idx)
+
+    def _sync_operator_feed(self) -> None:
+        from .live_host import _operator_feed_paths
+
+        for p in _operator_feed_paths():
+            if not p.exists():
+                continue
+            try:
+                items = json.loads(p.read_text(encoding="utf-8"))
+                if not isinstance(items, list):
+                    continue
+                for ev in items[-25:]:
+                    eid = str(ev.get("id") or "")
+                    if not eid or eid in self._seen_operator_ids:
+                        continue
+                    self._seen_operator_ids.add(eid)
+                    kind = str(ev.get("kind") or "")
+                    text = str(ev.get("text") or "")
+                    stage = str(ev.get("stage") or "")
+                    if kind == "user_msg" and text:
+                        self._append_user_chat_msg("user", f"[Mobile] {text}")
+                        if hasattr(self, "user_voice_orb"):
+                            self.user_voice_orb.set_state("thinking")
+                    elif kind == "progress" and hasattr(self, "user_voice_state_lbl"):
+                        self.user_voice_state_lbl.setText(stage or text)
+                    elif kind == "ai_reply" and text:
+                        self._append_user_chat_msg("ai", text)
+                        if hasattr(self, "user_voice_orb"):
+                            self.user_voice_orb.set_state("idle")
+                        if hasattr(self, "user_voice_state_lbl"):
+                            self.user_voice_state_lbl.setText(stage or "Completed")
+                break
+            except Exception:
+                continue
+
     def _refresh_status(self) -> None:
+        self._sync_operator_feed()
         if not self._bridge_thread or not self._bridge_thread.service:
             return
         st = self._bridge_thread.service.status()

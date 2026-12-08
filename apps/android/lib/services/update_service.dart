@@ -9,6 +9,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 /// Downloads the latest APK with streaming % progress, validates it, and launches installer.
 class AppUpdateService {
+  static const String appVersion = '2.02';
   static const String defaultRelayUrl = 'wss://relay.mediazhub.com';
 
   static String relayToHttpBase(String relayUrl) {

@@ -2,6 +2,8 @@
 
 import asyncio
 import ctypes
+import json
+import os
 import shutil
 import subprocess
 import time
@@ -12,22 +14,96 @@ import psutil
 
 from mh_protocol import (
     ALLOWLISTED_ACTIONS,
+    AccessMode,
     ActionRequest,
     ActionResult,
     ActionStatus,
+    InputEvent,
+    InputEventType,
     RiskLevel,
 )
 from .audit_log import AuditLogger
 from .config import AgentConfig
 
 
+_MODE_ACTIONS: dict[AccessMode, set[str]] = {
+    AccessMode.OBSERVER: {"system_status", "list_windows", "read_screen"},
+    AccessMode.BASIC: {
+        "system_status", "list_windows", "read_screen",
+        "file_list", "file_read", "search_files", "launch_app",
+    },
+    AccessMode.STANDARD: {
+        "system_status", "list_windows", "read_screen",
+        "file_list", "file_read", "search_files", "launch_app",
+        "create_folder", "file_write", "file_rename", "file_move", "file_delete",
+        "close_app", "focus_window", "gui_input",
+    },
+    AccessMode.ADVANCED: set(ALLOWLISTED_ACTIONS.keys()),
+    AccessMode.FULL_OWNER: set(ALLOWLISTED_ACTIONS.keys()),
+    AccessMode.REMOTE_CONTROL: {"system_status", "list_windows", "read_screen", "gui_input"},
+}
+
+
+def _access_mode_paths() -> list[Path]:
+    return [
+        Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) / "MH-Assistant" / "access_mode.json",
+        Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "MH-Assistant" / "access_mode.json",
+    ]
+
+
+def load_access_mode() -> AccessMode:
+    for p in _access_mode_paths():
+        try:
+            if p.exists():
+                val = str(json.loads(p.read_text(encoding="utf-8")).get("access_mode") or "")
+                return AccessMode(val)
+        except Exception:
+            continue
+    return AccessMode.FULL_OWNER
+
+
+def save_access_mode(mode: AccessMode) -> None:
+    payload = json.dumps({"access_mode": mode.value}, indent=2)
+    for p in _access_mode_paths():
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(payload, encoding="utf-8")
+        except Exception:
+            continue
+
+
 class CommandRouter:
-    """Executes only explicitly allowlisted local actions with permission checks."""
+    """Executes allowlisted local actions with 6 owner-controlled access modes & verification."""
 
     def __init__(self, config: AgentConfig, audit: AuditLogger) -> None:
         self.config = config
         self.audit = audit
         self._running_tasks: dict[str, asyncio.Task[ActionResult]] = {}
+        self.access_mode: AccessMode = load_access_mode()
+
+    def set_access_mode(self, mode: AccessMode) -> None:
+        self.access_mode = mode
+        save_access_mode(mode)
+        self.audit.log("access_mode_changed", mode=mode.value)
+
+    def _resolve_user_path(self, raw_path: str) -> Path:
+        """Resolve friendly aliases like 'Desktop/foo' or full paths inside approved directories."""
+        cleaned = raw_path.strip().strip('"').strip("'")
+        low = cleaned.lower()
+        for alias, folder in (
+            ("desktop", Path.home() / "Desktop"),
+            ("documents", Path.home() / "Documents"),
+            ("downloads", Path.home() / "Downloads"),
+        ):
+            if low == alias:
+                cleaned = str(folder)
+                break
+            if low.startswith(f"{alias}/") or low.startswith(f"{alias}\\"):
+                cleaned = str(folder / cleaned[len(alias) + 1:])
+                break
+        if not os.path.isabs(cleaned):
+            cleaned = str(Path.home() / "Desktop" / cleaned)
+        return self._is_approved_path(cleaned)
 
     def _is_approved_path(self, raw_path: str) -> Path:
         """Resolve a path and ensure it stays inside an approved directory."""
@@ -49,6 +125,25 @@ class CommandRouter:
                 action=req.action,
                 status=ActionStatus.DENIED,
                 error=f"Action '{req.action}' is not in the local allowlist.",
+            )
+
+        if self.access_mode in {AccessMode.ADVANCED, AccessMode.FULL_OWNER}:
+            permitted = set(ALLOWLISTED_ACTIONS.keys())
+        else:
+            permitted = _MODE_ACTIONS.get(self.access_mode, set())
+        if req.action not in permitted:
+            self.audit.log(
+                "action_blocked_by_access_mode",
+                request_id=req.request_id,
+                action=req.action,
+                mode=self.access_mode.value,
+            )
+            return ActionResult(
+                request_id=req.request_id,
+                action=req.action,
+                status=ActionStatus.DENIED,
+                risk_level=defn.risk_level,
+                error=f"Blocked by current Access Mode ({self.access_mode.value}). Owner can enable higher access on Desktop.",
             )
 
         if defn.requires_approval and not req.approved:
@@ -195,15 +290,75 @@ class CommandRouter:
         raise LookupError(f"No visible window matching '{query}'.")
 
     def _handle_launch_app(self, params: dict[str, Any]) -> dict[str, Any]:
-        app_key = str(params.get("app", "")).strip().lower()
-        cmd = self.config.allowed_apps.get(app_key)
-        if not cmd:
-            raise PermissionError(f"App '{app_key}' is not in allowed_apps.")
-        proc = subprocess.Popen(cmd, shell=False)  # noqa: S603
-        return {"app": app_key, "pid": proc.pid}
+        app_key = str(params.get("app", "")).strip()
+        if not app_key:
+            raise ValueError("Missing 'app' parameter.")
+        low = app_key.lower()
+        if low in {"powershell", "pwsh", "cmd", "cmd.exe", "powershell.exe", "wscript", "cscript", "mshta"}:
+            raise PermissionError(f"Launching shell '{app_key}' via launch_app is blocked; use run_terminal with approval.")
+        cmd = self.config.allowed_apps.get(low)
+        if cmd:
+            proc = subprocess.Popen(cmd, shell=False)  # noqa: S603
+            return {"app": low, "pid": proc.pid, "verified": True}
+
+        # Dynamic discovery of installed Windows applications (Photoshop, Chrome, VS Code, etc.)
+        from .apps_discovery import discover_installed_apps, launch_discovered_app
+
+        apps = discover_installed_apps()
+        match = next(
+            (a for a in apps if low == a.name.lower() or low in a.name.lower() or low == a.app_id.lower()),
+            None,
+        )
+        if match is not None:
+            pid = launch_discovered_app(match)
+            return {"app": match.name, "pid": pid, "verified": True}
+
+        which_exe = shutil.which(low) or shutil.which(f"{low}.exe")
+        if which_exe:
+            proc = subprocess.Popen([which_exe], shell=False)  # noqa: S603
+            return {"app": low, "pid": proc.pid, "verified": True}
+
+        # Common Windows browser/app paths fallback
+        common_paths = {
+            "chrome": [
+                r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+            ],
+            "msedge": [
+                r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+                r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+            ],
+            "photoshop": [
+                r"C:\Program Files\Adobe\Adobe Photoshop 2026\Photoshop.exe",
+                r"C:\Program Files\Adobe\Adobe Photoshop 2025\Photoshop.exe",
+            ],
+        }
+        for candidate in common_paths.get(low, []):
+            if Path(candidate).exists():
+                proc = subprocess.Popen([candidate], shell=False)  # noqa: S603
+                return {"app": app_key, "pid": proc.pid, "verified": True}
+
+        raise PermissionError(f"Application '{app_key}' was not found on this PC.")
+
+    def _handle_close_app(self, params: dict[str, Any]) -> dict[str, Any]:
+        target = str(params.get("app") or params.get("name") or "").strip().lower()
+        if not target:
+            raise ValueError("Missing 'app' parameter.")
+        closed: list[int] = []
+        for proc in psutil.process_iter(["pid", "name"]):
+            try:
+                pname = str(proc.info.get("name") or "").lower()
+                if target in pname:
+                    proc.terminate()
+                    closed.append(int(proc.info["pid"]))
+            except Exception:
+                continue
+        if not closed:
+            raise LookupError(f"No running process matching '{target}' found.")
+        return {"closed_app": target, "pids": closed, "verified": True}
 
     def _handle_file_list(self, params: dict[str, Any]) -> dict[str, Any]:
-        target = self._is_approved_path(str(params.get("path", "")))
+        target = self._resolve_user_path(str(params.get("path", "") or "Desktop"))
         if not target.is_dir():
             raise NotADirectoryError(f"'{target}' is not a directory.")
         items = [
@@ -212,24 +367,129 @@ class CommandRouter:
         ]
         return {"path": str(target), "items": items}
 
+    def _handle_create_folder(self, params: dict[str, Any]) -> dict[str, Any]:
+        raw = str(params.get("path") or params.get("name") or "").strip()
+        if not raw:
+            raise ValueError("Missing folder 'path' or 'name'.")
+        target = self._resolve_user_path(raw)
+        target.mkdir(parents=True, exist_ok=True)
+        if not target.is_dir():
+            raise RuntimeError(f"Folder creation failed for {target}")
+        return {"created": str(target), "name": target.name, "verified": True}
+
+    def _handle_file_read(self, params: dict[str, Any]) -> dict[str, Any]:
+        target = self._resolve_user_path(str(params.get("path", "")))
+        if not target.is_file():
+            raise FileNotFoundError(f"File not found: {target}")
+        content = target.read_text(encoding="utf-8", errors="replace")[:16384]
+        return {"path": str(target), "content": content, "size": target.stat().st_size}
+
+    def _handle_file_write(self, params: dict[str, Any]) -> dict[str, Any]:
+        target = self._resolve_user_path(str(params.get("path", "")))
+        content = str(params.get("content", ""))
+        append = bool(params.get("append", False))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if append and target.exists():
+            with target.open("a", encoding="utf-8") as f:
+                f.write(content)
+        else:
+            target.write_text(content, encoding="utf-8")
+        if not target.is_file():
+            raise RuntimeError(f"Failed to verify written file: {target}")
+        return {"path": str(target), "bytes": target.stat().st_size, "verified": True}
+
+    def _handle_search_files(self, params: dict[str, Any]) -> dict[str, Any]:
+        query = str(params.get("query") or params.get("name") or "").strip().lower()
+        if not query:
+            raise ValueError("Missing 'query' parameter.")
+        matches: list[str] = []
+        for root_str in self.config.approved_directories:
+            root = Path(root_str).expanduser().resolve()
+            if not root.is_dir():
+                continue
+            for dirpath, _dirnames, filenames in os.walk(root):
+                for fn in filenames:
+                    if query in fn.lower():
+                        matches.append(str(Path(dirpath) / fn))
+                        if len(matches) >= 20:
+                            return {"query": query, "matches": matches}
+        return {"query": query, "matches": matches}
+
+    def _handle_read_screen(self, _params: dict[str, Any]) -> dict[str, Any]:
+        from .ai_planner import read_screen_context
+
+        wins = self._handle_list_windows({})["windows"][:15]
+        return {
+            "screen_context": read_screen_context(),
+            "windows": [w["title"] for w in wins],
+        }
+
+    def _handle_gui_input(self, params: dict[str, Any]) -> dict[str, Any]:
+        from .input_controller import WindowsInputBackend
+
+        backend = WindowsInputBackend()
+        etype = InputEventType(str(params.get("event_type", "key_text")))
+        ev = InputEvent(
+            event_type=etype,
+            x=float(params.get("x", 0.5)),
+            y=float(params.get("y", 0.5)),
+            button=str(params.get("button", "left")),
+            key=params.get("key"),
+            text=params.get("text"),
+            delta_y=int(params.get("delta_y", 0)),
+        )
+        from .input_controller import InputController
+
+        ctrl = InputController(backend)
+        ctrl.apply_event(ev)
+        return {"applied": etype.value, "verified": True}
+
+    def _handle_run_terminal(self, params: dict[str, Any]) -> dict[str, Any]:
+        shell_kind = str(params.get("shell", "powershell")).strip().lower()
+        command = str(params.get("command") or params.get("script") or "").strip()
+        if not command:
+            raise ValueError("Missing 'command' parameter.")
+        if shell_kind == "cmd":
+            cmd_args = ["cmd", "/c", command]
+        elif shell_kind == "python":
+            import sys
+
+            cmd_args = [sys.executable, "-c", command]
+        else:
+            cmd_args = ["powershell", "-NoProfile", "-Command", command]
+        proc = subprocess.run(
+            cmd_args,
+            capture_output=True,
+            text=True,
+            timeout=25,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return {
+            "shell": shell_kind,
+            "returncode": proc.returncode,
+            "stdout": (proc.stdout or "").strip()[:4000],
+            "stderr": (proc.stderr or "").strip()[:1000],
+            "verified": proc.returncode == 0,
+        }
+
     def _handle_file_rename(self, params: dict[str, Any]) -> dict[str, Any]:
-        src = self._is_approved_path(str(params.get("path", "")))
+        src = self._resolve_user_path(str(params.get("path", "")))
         new_name = Path(str(params.get("new_name", ""))).name
         if not new_name:
             raise ValueError("Invalid 'new_name'.")
         dst = self._is_approved_path(str(src.parent / new_name))
         src.rename(dst)
-        return {"old_path": str(src), "new_path": str(dst)}
+        return {"old_path": str(src), "new_path": str(dst), "verified": dst.exists()}
 
     def _handle_file_move(self, params: dict[str, Any]) -> dict[str, Any]:
-        src = self._is_approved_path(str(params.get("src", "")))
-        dst = self._is_approved_path(str(params.get("dst", "")))
+        src = self._resolve_user_path(str(params.get("src", "")))
+        dst = self._resolve_user_path(str(params.get("dst", "")))
         moved = shutil.move(str(src), str(dst))
-        return {"src": str(src), "dst": str(moved)}
+        return {"src": str(src), "dst": str(moved), "verified": Path(moved).exists()}
 
     def _handle_file_delete(self, params: dict[str, Any]) -> dict[str, Any]:
-        target = self._is_approved_path(str(params.get("path", "")))
+        target = self._resolve_user_path(str(params.get("path", "")))
         if target.is_dir():
             raise PermissionError("Directory deletion is not permitted via file_delete.")
         target.unlink()
-        return {"deleted": str(target)}
+        return {"deleted": str(target), "verified": not target.exists()}

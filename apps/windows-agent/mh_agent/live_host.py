@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 
 from mh_protocol import (
+    AccessMode,
     ActionRequest,
     InputEvent,
     IntentRouteType,
@@ -37,6 +38,50 @@ from .wol import WakeManager, inspect_wol_capability
 
 
 DEFAULT_CLOUDFLARE_RELAY = "wss://relay.mediazhub.com"
+
+
+def _operator_feed_paths() -> list[Path]:
+    return [
+        Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) / "MH-Assistant" / "operator_feed.json",
+        Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "MH-Assistant" / "operator_feed.json",
+    ]
+
+
+def record_operator_event(
+    *,
+    source: str,
+    kind: str,
+    text: str,
+    stage: str = "",
+    active_app: str = "",
+    request_id: str = "",
+) -> None:
+    """Persist live Mobile <-> Desktop conversation & PC operator progress events."""
+    import time as _t
+
+    entry = {
+        "id": f"{int(_t.time() * 1000)}-{kind}",
+        "ts": _t.strftime("%H:%M"),
+        "source": source,
+        "kind": kind,
+        "text": text,
+        "stage": stage,
+        "active_app": active_app,
+        "request_id": request_id,
+    }
+    for p in _operator_feed_paths():
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            items: list[dict] = []
+            if p.exists():
+                raw = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(raw, list):
+                    items = raw
+            items.append(entry)
+            p.write_text(json.dumps(items[-60:], indent=2, ensure_ascii=False), encoding="utf-8")
+            break
+        except Exception:
+            continue
 
 
 def get_lan_ip() -> str:
@@ -164,8 +209,60 @@ def build_live_host_app(
                 service.audit.log("voice_blocked_by_admin", by=env.sender_id)
                 return
             vreq = VoiceCommandRequest.model_validate(env.payload)
+            seen_ids: set[str] = getattr(app.state, "seen_voice_ids", set())
+            if vreq.request_id in seen_ids:
+                return
+            seen_ids.add(vreq.request_id)
+            if len(seen_ids) > 200:
+                seen_ids.clear()
+            app.state.seen_voice_ids = seen_ids
+
+            record_operator_event(
+                source="mobile",
+                kind="user_msg",
+                text=vreq.transcript,
+                stage="Command received → Understanding",
+                request_id=vreq.request_id,
+            )
+
+            async def _push_stage(state: str, stage_msg: str, spoken_msg: str | None = None) -> None:
+                t_env = SignalingEnvelope(
+                    msg_type="task_update",
+                    sender_id=resolved_host_id,
+                    target_id=env.sender_id,
+                    payload={
+                        "task_id": vreq.request_id,
+                        "title": vreq.transcript,
+                        "state": state,
+                        "message": stage_msg,
+                    },
+                )
+                await app.state.relay.relay_to(env.sender_id, t_env)
+                if app.state.cf_ws is not None:
+                    await app.state.cf_ws.send(t_env.model_dump_json())
+                if spoken_msg is not None:
+                    v_env = SignalingEnvelope(
+                        msg_type="voice_response",
+                        sender_id=resolved_host_id,
+                        target_id=env.sender_id,
+                        payload={"spoken_response": spoken_msg, "reply_lang": vintent.reply_lang},
+                    )
+                    await app.state.relay.relay_to(env.sender_id, v_env)
+                    if app.state.cf_ws is not None:
+                        await app.state.cf_ws.send(v_env.model_dump_json())
+
             vintent = voice_router.parse(vreq)
+            await _push_stage("understanding", "Command received → Understanding")
             if vintent.route == IntentRouteType.LOCAL_ACTION and vintent.action:
+                await _push_stage("executing", f"Working on PC ({vintent.action})...")
+                record_operator_event(
+                    source="pc",
+                    kind="progress",
+                    text=f"Executing {vintent.action}...",
+                    stage="Working on PC → Verifying",
+                    active_app=str(vintent.params.get("app") or vintent.action),
+                    request_id=vreq.request_id,
+                )
                 res = await service.execute_action(
                     ActionRequest(
                         request_id=vreq.request_id,
@@ -193,47 +290,33 @@ def build_live_host_app(
                     elif vintent.action == "list_windows":
                         wins = out.get("windows") or []
                         spoken = (
-                            f"{len(wins)} windows khuli hain: " + ", ".join(str(w) for w in wins[:4])
+                            f"{len(wins)} windows khuli hain: " + ", ".join(str(w.get("title") if isinstance(w, dict) else w) for w in wins[:4])
                             if wins
                             else "Abhi koi visible window nahi mili."
                         )
                     elif vintent.action == "launch_app":
-                        spoken = f"{vintent.params.get('app', 'App')} open ho gaya hai."
+                        spoken = f"{out.get('app', vintent.params.get('app', 'App'))} open ho gaya hai, remote screen par dekh lo."
                 elif res.status.value != "completed":
-                    spoken = f"Action could not complete ({res.status.value}): {res.error or 'Unknown error'}."
-                return_msgs = [
-                    SignalingEnvelope(
-                        msg_type="task_update",
-                        sender_id=resolved_host_id,
-                        target_id=env.sender_id,
-                        payload={
-                            "task_id": vreq.request_id,
-                            "title": vreq.transcript,
-                            "state": res.status.value,
-                            "message": spoken,
-                        },
-                    ),
-                    SignalingEnvelope(
-                        msg_type="voice_response",
-                        sender_id=resolved_host_id,
-                        target_id=env.sender_id,
-                        payload={
-                            "spoken_response": spoken,
-                            "reply_lang": vintent.reply_lang,
-                        },
-                    ),
-                ]
-                for out_env in return_msgs:
-                    await app.state.relay.relay_to(env.sender_id, out_env)
-                    if app.state.cf_ws is not None:
-                        await app.state.cf_ws.send(out_env.model_dump_json())
+                    spoken = f"Ek dikkat aa gayi thi: {res.error or res.status.value}"
+                record_operator_event(
+                    source="pc",
+                    kind="ai_reply",
+                    text=spoken,
+                    stage=f"Completed ({res.status.value})",
+                    active_app=str(vintent.params.get("app") or ""),
+                    request_id=vreq.request_id,
+                )
+                await _push_stage(res.status.value, spoken, spoken_msg=spoken)
             elif vintent.route == IntentRouteType.AI_PLANNER:
                 provider = CloudLLMPlannerProvider(model=vreq.preferred_model)
                 executor = SafePlanExecutor(service.router, service.audit)
                 conv_id = vreq.conversation_id or env.sender_id
                 reply_lang = "hi-IN" if vreq.preferred_language.strip().lower() == "hindi" else vintent.reply_lang
                 try:
-                    pc_ctx = f"Host PC: {pairing.host_name} ({resolved_host_id}), OS: Windows"
+                    pc_ctx = (
+                        f"Host PC: {pairing.host_name} ({resolved_host_id}), "
+                        f"Access Mode: {service.router.access_mode.value}, OS: Windows"
+                    )
                     plan = await provider.generate_plan(
                         vreq.transcript,
                         pc_ctx,
@@ -245,7 +328,29 @@ def build_live_host_app(
                         last_status = "complete"
                         msg = plan.spoken_reply or vintent.spoken_response
                     else:
-                        results = await executor.execute_plan(plan)
+                        step_names = ", ".join(s.action for s in plan.steps[:3])
+                        await _push_stage("executing", f"Working on PC ({step_names})...")
+                        record_operator_event(
+                            source="pc",
+                            kind="progress",
+                            text=f"Running: {step_names}",
+                            stage="Working on PC → Verifying",
+                            active_app=step_names,
+                            request_id=vreq.request_id,
+                        )
+
+                        async def _approve_if_safe(step) -> bool:
+                            # Allow non-destructive file_write/terminal in Advanced/Full Owner,
+                            # but ask explicit approval for file_delete or destructive commands.
+                            if step.action == "file_delete":
+                                return False
+                            if step.action == "run_terminal":
+                                cmd_low = str(step.params.get("command") or "").lower()
+                                if any(bad in cmd_low for bad in ("remove-item", "del ", "rmdir", "format", "shutdown", "restart-computer")):
+                                    return False
+                            return service.router.access_mode in {AccessMode.STANDARD, AccessMode.ADVANCED, AccessMode.FULL_OWNER}
+
+                        results = await executor.execute_plan(plan, approval_callback=_approve_if_safe)
                         last_status = results[-1].status.value if results else "complete"
                         fallback_msg = plan.spoken_reply or f"Done, completed {len(results)} step(s)."
                         msg = await provider.summarize_tool_results(
@@ -257,7 +362,14 @@ def build_live_host_app(
                         )
                 except Exception as exc:  # noqa: BLE001
                     last_status = "failed"
-                    msg = f"AI fallback notice: {exc}"
+                    msg = f"Ek dikkat aa gayi thi: {exc}"
+                record_operator_event(
+                    source="pc",
+                    kind="ai_reply",
+                    text=msg,
+                    stage=f"Verified ({last_status})",
+                    request_id=vreq.request_id,
+                )
                 for out_env in (
                     SignalingEnvelope(
                         msg_type="task_update",
@@ -519,9 +631,11 @@ def build_live_host_app(
 
     @app.get("/api/desktop-version")
     async def desktop_version() -> dict[str, object]:
+        from .config import APP_VERSION
+
         exe = _find_desktop_exe_path()
         return {
-            "version": "2.0.1",
+            "version": APP_VERSION,
             "available": exe is not None,
             "size_bytes": exe.stat().st_size if exe else 0,
             "exe_path": "/api/desktop-update.exe",

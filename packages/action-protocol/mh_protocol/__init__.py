@@ -1,7 +1,9 @@
 """Shared protocol schemas for MH Computer Assistant."""
 
 from .actions import (
+    ACCESS_MODE_LABELS,
     ALLOWLISTED_ACTIONS,
+    AccessMode,
     ActionDefinition,
     ActionRequest,
     ActionResult,
@@ -30,7 +32,9 @@ from .tasks import TaskLifecycleState, TaskProgressEvent
 from .wake import DevicePowerProfile, WakeCapability, WakeRequest, WakeStatus
 
 __all__ = [
+    "ACCESS_MODE_LABELS",
     "ALLOWLISTED_ACTIONS",
+    "AccessMode",
     "ActionDefinition",
     "ActionRequest",
     "ActionResult",

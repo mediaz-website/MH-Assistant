@@ -14,6 +14,27 @@ class RiskLevel(str, Enum):
     L3_EXTERNAL_IRREVERSIBLE = "L3"
 
 
+class AccessMode(str, Enum):
+    """Six owner-controlled access modes for MH Assistant."""
+
+    OBSERVER = "observer"
+    BASIC = "basic"
+    STANDARD = "standard"
+    ADVANCED = "advanced"
+    FULL_OWNER = "full_owner"
+    REMOTE_CONTROL = "remote_control"
+
+
+ACCESS_MODE_LABELS: dict[AccessMode, str] = {
+    AccessMode.OBSERVER: "1. Observer (Screen View & Analysis Only)",
+    AccessMode.BASIC: "2. Basic (Read Files, Browse Folders & Open Apps)",
+    AccessMode.STANDARD: "3. Standard (Create, Edit, Move Files & Operate Apps)",
+    AccessMode.ADVANCED: "4. Advanced (Terminal, Scripts, Installs & System Ops)",
+    AccessMode.FULL_OWNER: "5. Full Owner Access (Max Authorized + Admin UAC)",
+    AccessMode.REMOTE_CONTROL: "6. Remote Control (Mobile Live Screen & Input)",
+}
+
+
 class ActionStatus(str, Enum):
     """Execution lifecycle status for an action."""
 
@@ -92,6 +113,62 @@ ALLOWLISTED_ACTIONS: dict[str, ActionDefinition] = {
         description="Delete a file inside an approved user directory.",
         requires_approval=True,
         default_timeout_sec=10.0,
+    ),
+    "file_read": ActionDefinition(
+        name="file_read",
+        risk_level=RiskLevel.L0_READ_ONLY,
+        description="Read text content from a file inside an approved directory.",
+        requires_approval=False,
+        default_timeout_sec=5.0,
+    ),
+    "search_files": ActionDefinition(
+        name="search_files",
+        risk_level=RiskLevel.L0_READ_ONLY,
+        description="Search files and folders inside approved user directories.",
+        requires_approval=False,
+        default_timeout_sec=10.0,
+    ),
+    "create_folder": ActionDefinition(
+        name="create_folder",
+        risk_level=RiskLevel.L1_REVERSIBLE,
+        description="Create a new folder inside an approved directory (e.g. Desktop/Documents).",
+        requires_approval=False,
+        default_timeout_sec=5.0,
+    ),
+    "file_write": ActionDefinition(
+        name="file_write",
+        risk_level=RiskLevel.L2_FILE_CHANGE,
+        description="Create or edit a text/code file inside an approved directory.",
+        requires_approval=True,
+        default_timeout_sec=10.0,
+    ),
+    "close_app": ActionDefinition(
+        name="close_app",
+        risk_level=RiskLevel.L1_REVERSIBLE,
+        description="Close a running application gracefully.",
+        requires_approval=False,
+        default_timeout_sec=8.0,
+    ),
+    "read_screen": ActionDefinition(
+        name="read_screen",
+        risk_level=RiskLevel.L0_READ_ONLY,
+        description="Read active window title and visible windows on the desktop.",
+        requires_approval=False,
+        default_timeout_sec=5.0,
+    ),
+    "gui_input": ActionDefinition(
+        name="gui_input",
+        risk_level=RiskLevel.L1_REVERSIBLE,
+        description="Perform mouse click/move or keyboard typing/hotkey on desktop.",
+        requires_approval=False,
+        default_timeout_sec=5.0,
+    ),
+    "run_terminal": ActionDefinition(
+        name="run_terminal",
+        risk_level=RiskLevel.L2_FILE_CHANGE,
+        description="Execute a PowerShell, CMD, or Python command (requires Advanced or Full Owner mode).",
+        requires_approval=True,
+        default_timeout_sec=30.0,
     ),
 }
 
