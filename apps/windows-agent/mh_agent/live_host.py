@@ -157,6 +157,8 @@ def build_live_host_app(
             p.width = int(env.payload.get("width", p.width))
             p.height = int(env.payload.get("height", p.height))
             p.fps = max(1, min(30, int(env.payload.get("fps", p.fps))))
+        elif env.msg_type in {"cancel_task", "voice_interrupt"}:
+            service.audit.log("voice_interrupted", by=env.sender_id)
         elif env.msg_type == "voice_command":
             if not policy.get("allow_voice_commands", True):
                 service.audit.log("voice_blocked_by_admin", by=env.sender_id)
@@ -172,6 +174,33 @@ def build_live_host_app(
                         approved=True,
                     )
                 )
+                spoken = res.error or vintent.spoken_response
+                if res.status.value == "completed" and res.data:
+                    out = res.data
+                    if vintent.action == "system_status":
+                        spoken = (
+                            f"PC CPU {out.get('cpu_percent', '?')}%, "
+                            f"RAM {out.get('memory_percent', '?')}% use ho raha hai."
+                        )
+                    elif vintent.action == "search_files":
+                        matches = out.get("matches") or []
+                        spoken = (
+                            f"Mujhe {len(matches)} matching files mili hain: "
+                            + ", ".join(str(m).split("\\")[-1] for m in matches[:3])
+                            if matches
+                            else "Is naam ki koi file nahi mili."
+                        )
+                    elif vintent.action == "list_windows":
+                        wins = out.get("windows") or []
+                        spoken = (
+                            f"{len(wins)} windows khuli hain: " + ", ".join(str(w) for w in wins[:4])
+                            if wins
+                            else "Abhi koi visible window nahi mili."
+                        )
+                    elif vintent.action == "launch_app":
+                        spoken = f"{vintent.params.get('app', 'App')} open ho gaya hai."
+                elif res.status.value != "completed":
+                    spoken = f"Action could not complete ({res.status.value}): {res.error or 'Unknown error'}."
                 return_msgs = [
                     SignalingEnvelope(
                         msg_type="task_update",
@@ -181,7 +210,7 @@ def build_live_host_app(
                             "task_id": vreq.request_id,
                             "title": vreq.transcript,
                             "state": res.status.value,
-                            "message": res.error or vintent.spoken_response,
+                            "message": spoken,
                         },
                     ),
                     SignalingEnvelope(
@@ -189,7 +218,7 @@ def build_live_host_app(
                         sender_id=resolved_host_id,
                         target_id=env.sender_id,
                         payload={
-                            "spoken_response": vintent.spoken_response,
+                            "spoken_response": spoken,
                             "reply_lang": vintent.reply_lang,
                         },
                     ),
@@ -201,11 +230,15 @@ def build_live_host_app(
             elif vintent.route == IntentRouteType.AI_PLANNER:
                 provider = CloudLLMPlannerProvider(model=vreq.preferred_model)
                 executor = SafePlanExecutor(service.router, service.audit)
+                conv_id = vreq.conversation_id or env.sender_id
                 reply_lang = "hi-IN" if vreq.preferred_language.strip().lower() == "hindi" else vintent.reply_lang
                 try:
                     pc_ctx = f"Host PC: {pairing.host_name} ({resolved_host_id}), OS: Windows"
                     plan = await provider.generate_plan(
-                        vreq.transcript, pc_ctx, language_mode=vreq.preferred_language
+                        vreq.transcript,
+                        pc_ctx,
+                        language_mode=vreq.preferred_language,
+                        conversation_id=conv_id,
                     )
                     reply_lang = plan.reply_lang or reply_lang
                     if not plan.steps:
@@ -220,6 +253,7 @@ def build_live_host_app(
                             results,
                             fallback_msg,
                             language_mode=vreq.preferred_language,
+                            conversation_id=conv_id,
                         )
                 except Exception as exc:  # noqa: BLE001
                     last_status = "failed"

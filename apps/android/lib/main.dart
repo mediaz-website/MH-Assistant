@@ -9,12 +9,14 @@ import 'screens/installed_apps_screen.dart';
 import 'screens/pairing_screen.dart';
 import 'screens/remote_desktop_screen.dart';
 import 'screens/settings_screen.dart';
+import 'screens/smartwatch_manager_screen.dart';
 import 'screens/splash_screen.dart';
 import 'screens/task_center_screen.dart';
 import 'screens/voice_screen.dart';
 import 'services/mobile_host_service.dart';
 import 'services/relay_client.dart';
 import 'services/secure_store.dart';
+import 'services/smartwatch_manager.dart';
 import 'services/update_service.dart';
 import 'services/wake_service.dart';
 import 'theme/mh_theme.dart';
@@ -42,6 +44,7 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
     with WidgetsBindingObserver {
   final RelayClient _relay = RelayClient();
   final MobileHostService _mobileHost = MobileHostService();
+  final SmartwatchManager _watchManager = SmartwatchManager();
   List<PairedDevice> _devices = [];
   final List<TaskItem> _tasks = [];
   RelayConnectionState _connState = RelayConnectionState.disconnected;
@@ -58,6 +61,8 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
   StreamSubscription? _frameSub;
   StreamSubscription? _errSub;
   StreamSubscription? _taskSub;
+  StreamSubscription? _watchSub;
+  StreamSubscription? _watchVoiceSub;
   StreamSubscription<Uri>? _linkSub;
 
   @override
@@ -67,6 +72,27 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
     WidgetsBinding.instance.addObserver(this);
     _loadDevices();
     _initDeepLinks();
+    _watchManager.startListeningEvents();
+    _watchSub = _watchManager.watchActionStream.listen((action) {
+      if (!mounted) return;
+      if (action == 'start_voice') {
+        setState(() => _tabIndex = 3);
+        _watchManager.postWatchControls(isRecording: true);
+      } else if (action == 'stop_voice' || action == 'emergency_stop') {
+        _relay.sendVoiceInterrupt();
+        _relay.sendCancelCommand();
+        _watchManager.postWatchControls(isRecording: false);
+      }
+    });
+    _watchVoiceSub = _relay.voiceResponseStream.listen((reply) {
+      if (reply.text.isNotEmpty) {
+        _watchManager.postAiReplyToWatch(
+          _relay.activeDevice?.hostName ?? 'MH Assistant',
+          reply.text,
+        );
+        _watchManager.postWatchControls(isRecording: false);
+      }
+    });
     _stateSub = _relay.stateStream.listen((s) {
       if (mounted) setState(() => _connState = s);
     });
@@ -239,7 +265,10 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
     _frameSub?.cancel();
     _errSub?.cancel();
     _taskSub?.cancel();
+    _watchSub?.cancel();
+    _watchVoiceSub?.cancel();
     _linkSub?.cancel();
+    _watchManager.dispose();
     _mobileHost.dispose();
     _relay.dispose();
     super.dispose();
@@ -422,6 +451,27 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
                                               onCancelTask: (_) =>
                                                   _relay.sendCancelCommand(),
                                             ),
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                  ListTile(
+                                    leading: const Icon(Icons.watch_outlined),
+                                    title: const Text('Smartwatch & Device Manager'),
+                                    subtitle: const Text('Universal Wear OS, BLE & Watch Bridge'),
+                                    onTap: () {
+                                      Navigator.pop(navContext);
+                                      Navigator.of(navContext).push(
+                                        MaterialPageRoute(
+                                          builder: (_) => SmartwatchManagerScreen(
+                                            manager: _watchManager,
+                                            onStartVoice: () {
+                                              Navigator.pop(navContext);
+                                              setState(() => _tabIndex = 3);
+                                            },
+                                            onStopVoice: () => _relay.sendVoiceInterrupt(),
+                                            onEmergencyStop: () => _relay.sendCancelCommand(),
                                           ),
                                         ),
                                       );

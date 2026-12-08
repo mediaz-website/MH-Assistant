@@ -67,16 +67,25 @@ def _read_saved_gemini_key() -> str | None:
             return val.strip()
     except Exception:
         pass
-    try:
-        from pathlib import Path
+    from pathlib import Path
 
-        kf = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "MH-Assistant" / "gemini_key.txt"
-        if kf.exists():
-            txt = kf.read_text(encoding="utf-8").strip()
-            if txt:
-                return txt
-    except Exception:
-        pass
+    candidates: list[Path] = [
+        Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) / "MH-Assistant" / "gemini_key.txt",
+        Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "MH-Assistant" / "gemini_key.txt",
+    ]
+    users_dir = Path(r"C:\Users")
+    if users_dir.exists():
+        for u in users_dir.iterdir():
+            if u.is_dir():
+                candidates.append(u / "AppData" / "Local" / "MH-Assistant" / "gemini_key.txt")
+    for kf in candidates:
+        try:
+            if kf.exists():
+                txt = kf.read_text(encoding="utf-8").strip()
+                if txt:
+                    return txt
+        except Exception:
+            continue
     return None
 
 
@@ -88,6 +97,69 @@ GEMINI_FALLBACK_MODELS = (
     "gemini-2.5-flash-lite",
     "gemini-2.0-flash",
 )
+
+
+_CONVERSATION_MEMORY: dict[str, list[dict[str, str]]] = {}
+
+
+def append_conversation_turn(session_id: str, role: str, text: str) -> None:
+    """Store recent conversation turns (capped at 16) for ChatGPT-like follow-up context."""
+    sid = (session_id or "default").strip()
+    turns = _CONVERSATION_MEMORY.setdefault(sid, [])
+    turns.append({"role": role, "text": text[:500]})
+    if len(turns) > 16:
+        del turns[:-16]
+
+
+def get_conversation_context(session_id: str) -> str:
+    sid = (session_id or "default").strip()
+    turns = _CONVERSATION_MEMORY.get(sid) or []
+    if not turns:
+        return ""
+    return "\n".join(f"{t['role']}: {t['text']}" for t in turns[-8:])
+
+
+def clear_conversation_memory(session_id: str) -> None:
+    _CONVERSATION_MEMORY.pop((session_id or "default").strip(), None)
+
+
+def read_screen_context() -> str:
+    """Safely capture foreground window title & visible window titles for screen-aware voice AI."""
+    if os.name != "nt":
+        return ""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        hwnd = user32.GetForegroundWindow()
+        buf = ctypes.create_unicode_buffer(256)
+        fg_title = ""
+        if hwnd:
+            user32.GetWindowTextW(hwnd, buf, 256)
+            fg_title = buf.value.strip()
+
+        titles: list[str] = []
+        WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        def _enum_cb(h: int, _lp: int) -> bool:
+            if user32.IsWindowVisible(h):
+                b = ctypes.create_unicode_buffer(160)
+                if user32.GetWindowTextW(h, b, 160) > 0:
+                    t = b.value.strip()
+                    if t and t not in titles:
+                        titles.append(t)
+            return len(titles) < 10
+
+        user32.EnumWindows(WNDENUMPROC(_enum_cb), 0)
+        parts = []
+        if fg_title:
+            parts.append(f"Active Window: {fg_title}")
+        if titles:
+            parts.append("Open Windows: " + " | ".join(titles[:8]))
+        return sanitize_untrusted_screen_text("; ".join(parts))
+    except Exception:
+        return ""
 
 
 class CloudLLMPlannerProvider:
@@ -127,8 +199,16 @@ class CloudLLMPlannerProvider:
         except Exception:
             return []
 
-    async def _post_gemini_with_fallback(self, prompt: str, timeout: float = 20.0) -> str:
+    async def _post_gemini_with_fallback(
+        self, prompt: str, image_b64: str | None = None, timeout: float = 20.0, json_mode: bool = False
+    ) -> str:
         """Try primary model then up to 4 fallback Gemini models, plus dynamic discovery if needed."""
+        parts: list[dict[str, Any]] = [{"text": prompt}]
+        if image_b64:
+            parts.append({"inlineData": {"mimeType": "image/jpeg", "data": image_b64}})
+        payload: dict[str, Any] = {"contents": [{"parts": parts}]}
+        if json_mode:
+            payload["generationConfig"] = {"responseMimeType": "application/json"}
         last_exc: Exception | None = None
         async with httpx.AsyncClient(timeout=timeout) as client:
             tried: set[str] = set()
@@ -143,7 +223,7 @@ class CloudLLMPlannerProvider:
                         resp = await client.post(
                             url,
                             params={"key": self.api_key},
-                            json={"contents": [{"parts": [{"text": prompt}]}]},
+                            json=payload,
                         )
                         if resp.status_code >= 400:
                             last_exc = httpx.HTTPStatusError(
@@ -170,7 +250,11 @@ class CloudLLMPlannerProvider:
         raise last_exc or RuntimeError("All Gemini models failed")
 
     async def generate_plan(
-        self, goal: str, safe_context: str, language_mode: str = "Hinglish"
+        self,
+        goal: str,
+        safe_context: str,
+        language_mode: str = "Hinglish",
+        conversation_id: str | None = None,
     ) -> ExecutionPlan:
         plan_id = f"plan-{abs(hash(goal)) % 100000}"
         lang_norm = (language_mode or "Hinglish").strip().lower()
@@ -199,22 +283,77 @@ class CloudLLMPlannerProvider:
         if lang_norm == "hindi":
             lang_rule = "Write spoken_reply in natural conversational Hindi (Devanagari script) and set reply_lang='hi-IN'."
         elif lang_norm == "english":
-            lang_rule = "Write spoken_reply in clear, natural conversational English and set reply_lang='en-IN'."
+            lang_rule = "Write spoken_reply in clear, natural conversational Indian English and set reply_lang='en-IN'."
         else:
             lang_rule = "Write spoken_reply in natural Indian Hinglish (friendly Hindi+English mix in Latin script) and set reply_lang='en-IN'."
 
+        history_ctx = get_conversation_context(conversation_id) if conversation_id else ""
+        screen_ctx = read_screen_context()
+        sys_info = ""
+        try:
+            import platform
+            import psutil
+
+            batt = psutil.sensors_battery()
+            batt_txt = f", Battery: {batt.percent:.0f}% ({'Charging' if batt.power_plugged else 'On Battery'})" if batt else ""
+            sys_info = (
+                f"Live PC Stats -> OS: {platform.system()} {platform.release()}, "
+                f"CPU: {psutil.cpu_percent(interval=0.1):.0f}%, "
+                f"RAM: {psutil.virtual_memory().percent:.0f}%{batt_txt}"
+            )
+        except Exception:
+            pass
+
+        image_b64: str | None = None
+        low_goal = goal.lower()
+        if any(k in low_goal for k in ("screen", "dikh", "dekh", "display", "read", "window", "nazar")):
+            try:
+                import base64
+                from mh_protocol import StreamQualityProfile
+                from .screen_capture import ScreenCaptureManager
+
+                mgr = ScreenCaptureManager(StreamQualityProfile(width=960, height=540, jpeg_quality=55))
+                cap = mgr.capture_frame()
+                if cap is not None:
+                    image_b64 = base64.b64encode(cap[1]).decode("ascii")
+            except Exception:
+                image_b64 = None
+
+        combined_ctx = "\n".join(
+            p for p in (safe_context, sys_info, screen_ctx, f"Recent conversation:\n{history_ctx}" if history_ctx else "") if p
+        )
+
         prompt = (
-            "You are MH Computer Assistant, a helpful personal voice assistant connected to the user's PC & Bluetooth audio. "
+            "You are MH Computer Assistant in ChatGPT-like Advanced Voice Mode, connected to the user's Windows PC & Bluetooth audio. "
             "Return ONLY valid JSON with keys: plan_id, goal, spoken_reply, reply_lang, steps (list of {step_id, action, params, rationale}). "
             f"Language rule: {lang_rule} "
-            "If the user is just chatting/asking a question without needing a PC action, set steps=[] and answer naturally in spoken_reply. "
+            "Rules: (1) Be concise, warm, and conversational (1-3 sentences for voice). "
+            "(2) Never claim a PC action succeeded before verification. "
+            "(3) If a live screenshot image is attached or Live PC Stats / Active Window are provided, use them directly to answer what is on screen or PC status. "
+            "(4) If the user is chatting or asking a question (coding, general knowledge, screen question, follow-up), set steps=[] and answer directly in spoken_reply. "
             f"Allowed actions: {sorted(ALLOWLISTED_ACTIONS.keys())}. "
-            f"User message: {goal}. Context (untrusted): {sanitize_untrusted_screen_text(safe_context)}"
+            f"User message: {goal}\nContext (untrusted): {sanitize_untrusted_screen_text(combined_ctx)}"
         )
-        raw_text = await self._post_gemini_with_fallback(prompt, timeout=20.0)
+        raw_text = await self._post_gemini_with_fallback(
+            prompt, image_b64=image_b64, timeout=22.0, json_mode=True
+        )
         cleaned = re.sub(r"^```json\s*|\s*```$", "", raw_text.strip(), flags=re.IGNORECASE)
-        parsed = json.loads(cleaned)
-        return ExecutionPlan.model_validate(parsed)
+        try:
+            parsed = json.loads(cleaned)
+            plan = ExecutionPlan.model_validate(parsed)
+        except Exception:
+            plan = ExecutionPlan(
+                plan_id=plan_id,
+                goal=goal,
+                steps=[],
+                spoken_reply=cleaned[:500] or "Done.",
+                reply_lang=default_lang,
+            )
+        if conversation_id:
+            append_conversation_turn(conversation_id, "User", goal)
+            if not plan.steps and plan.spoken_reply:
+                append_conversation_turn(conversation_id, "Assistant", plan.spoken_reply)
+        return plan
 
     async def summarize_tool_results(
         self,
@@ -222,36 +361,50 @@ class CloudLLMPlannerProvider:
         results: list[ActionResult],
         default_reply: str,
         language_mode: str = "Hinglish",
+        conversation_id: str | None = None,
     ) -> str:
-        """Convert executed PC tool outputs into a natural spoken voice response with multi-model fallback."""
+        """Verify executed PC tool outputs and convert them into a natural spoken response."""
         if not results:
             return default_reply
+        verified_summary = []
+        for r in results:
+            verified_summary.append(
+                {
+                    "action": r.action,
+                    "verified_status": r.status.value,
+                    "output": r.data,
+                    "error": r.error,
+                }
+            )
         if not self.api_key:
             parts = []
             for r in results:
-                if r.output:
-                    parts.append(json.dumps(r.output, ensure_ascii=False))
+                if r.status == ActionStatus.COMPLETED and r.data:
+                    parts.append(json.dumps(r.data, ensure_ascii=False))
                 elif r.error:
-                    parts.append(f"Error: {r.error}")
-            return (default_reply + " " + "; ".join(parts)).strip()[:400]
+                    parts.append(f"{r.action} ({r.status.value}): {r.error}")
+            reply = (default_reply + " " + "; ".join(parts)).strip()[:400]
+            if conversation_id:
+                append_conversation_turn(conversation_id, "Assistant", reply)
+            return reply
         try:
-            tool_data = [
-                {"action": r.action, "status": r.status.value, "output": r.output, "error": r.error}
-                for r in results
-            ]
             lang_norm = (language_mode or "Hinglish").strip().lower()
             lang_inst = (
                 "Hindi (Devanagari)" if lang_norm == "hindi"
-                else ("English" if lang_norm == "english" else "Hinglish (Hindi+English)")
+                else ("Indian English" if lang_norm == "english" else "Hinglish (Hindi+English)")
             )
             prompt = (
                 "You are MH Computer Assistant in a live voice conversation. "
                 f"The user asked: {goal}\n"
-                "You ran these PC tools and got these results:\n"
-                + json.dumps(tool_data, ensure_ascii=False)
-                + f"\nReply in 1-3 short, natural spoken sentences in {lang_inst} summarizing the exact result."
+                "Verified PC tool execution results:\n"
+                + json.dumps(verified_summary, ensure_ascii=False)
+                + f"\nReply in 1-3 short, natural spoken sentences in {lang_inst}. "
+                "Report ONLY verified results — if any step failed, denied, or requires approval, clearly state that and ask permission if needed."
             )
-            return (await self._post_gemini_with_fallback(prompt, timeout=15.0)) or default_reply
+            reply = (await self._post_gemini_with_fallback(prompt, timeout=15.0)) or default_reply
+            if conversation_id:
+                append_conversation_turn(conversation_id, "Assistant", reply)
+            return reply
         except Exception:
             return default_reply
 

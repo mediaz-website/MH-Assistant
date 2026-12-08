@@ -212,6 +212,7 @@ class RelayClient {
     String transcript, {
     String? preferredModel,
     String? preferredLanguage,
+    bool interruptActive = false,
   }) {
     final dev = _activeDevice;
     if (dev == null || _state != RelayConnectionState.connected) return;
@@ -222,6 +223,8 @@ class RelayClient {
       payload: {
         'request_id': 'voice-${DateTime.now().millisecondsSinceEpoch}',
         'transcript': transcript,
+        'conversation_id': '${dev.deviceId}-${dev.hostId}',
+        'interrupt_active': interruptActive,
         if (preferredModel != null && preferredModel.isNotEmpty)
           'preferred_model': preferredModel,
         if (preferredLanguage != null && preferredLanguage.isNotEmpty)
@@ -229,6 +232,17 @@ class RelayClient {
         'language_hint': preferredLanguage == 'Hindi' ? 'hi-IN' : 'en-IN',
         'push_to_talk_confirmed': true,
       },
+    );
+  }
+
+  void sendVoiceInterrupt() {
+    final dev = _activeDevice;
+    if (dev == null || _state != RelayConnectionState.connected) return;
+    _sendEnvelope(
+      msgType: 'voice_interrupt',
+      senderId: dev.deviceId,
+      targetId: dev.hostId,
+      payload: {},
     );
   }
 

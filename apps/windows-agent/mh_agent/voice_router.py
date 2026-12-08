@@ -119,6 +119,26 @@ class VoiceIntentRouter:
                 ),
             )
 
+        m_search = re.search(
+            r"(?:search|find|dhundo|khojo|ढूंढो)\s+(?:file|files|document)?\s*(.+)",
+            text,
+        )
+        if m_search and m_search.group(1).strip():
+            query = m_search.group(1).strip().strip('"').strip("'")
+            return VoiceIntentResult(
+                request_id=req.request_id,
+                route=IntentRouteType.LOCAL_ACTION,
+                normalized_text=text,
+                action="search_files",
+                params={"query": query},
+                reply_lang=reply_lang,
+                spoken_response=(
+                    f"जी, मैं {query} फाइल ढूंढ रहा हूँ।"
+                    if is_hi
+                    else f"Searching your PC for {query} now."
+                ),
+            )
+
         vol_match = re.search(r"(?:volume|awaz|आवाज़)\s*(?:to|set|karo)?\s*(\d{1,3})", text)
         if vol_match:
             level = max(0, min(100, int(vol_match.group(1))))

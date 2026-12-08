@@ -452,6 +452,71 @@ class MhCard(QFrame):
         _apply_3d_card_shadow(self)
 
 
+class VoiceOrbWidget(QWidget):
+    """Animated 3D-look radial Voice Orb showing idle / listening / thinking / speaking states."""
+
+    clicked = Signal()
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(64, 64)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._state = "idle"
+        self._phase = 0.0
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start(45)
+
+    def set_state(self, state: str) -> None:
+        self._state = state
+        self.update()
+
+    def _tick(self) -> None:
+        self._phase = (self._phase + (0.18 if self._state != "idle" else 0.05)) % 6.28318
+        self.update()
+
+    def mousePressEvent(self, event) -> None:  # type: ignore[override]
+        self.clicked.emit()
+        super().mousePressEvent(event)
+
+    def paintEvent(self, event) -> None:  # type: ignore[override]
+        import math
+        from PySide6.QtGui import QColor, QPainter, QRadialGradient
+
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        cx, cy = self.width() / 2.0, self.height() / 2.0
+        pulse = math.sin(self._phase)
+        if self._state == "listening":
+            c1, c2 = QColor("#34D399"), QColor("#065F46")
+            r = 24.0 + pulse * 4.0
+        elif self._state == "thinking":
+            c1, c2 = QColor("#60A5FA"), QColor("#1E3A8A")
+            r = 23.0 + pulse * 3.0
+        elif self._state == "speaking":
+            c1, c2 = QColor("#38BDF8"), QColor("#6D28D9")
+            r = 24.0 + pulse * 5.0
+        else:
+            c1, c2 = QColor("#94A3B8"), QColor("#1E293B")
+            r = 21.0 + pulse * 1.5
+
+        glow = QRadialGradient(cx, cy, r + 8.0)
+        glow_c = QColor(c1)
+        glow_c.setAlpha(95 if self._state != "idle" else 35)
+        glow.setColorAt(0.0, glow_c)
+        glow.setColorAt(1.0, QColor(0, 0, 0, 0))
+        p.setBrush(glow)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawEllipse(int(cx - r - 8), int(cy - r - 8), int((r + 8) * 2), int((r + 8) * 2))
+
+        orb = QRadialGradient(cx - r * 0.25, cy - r * 0.25, r * 1.3)
+        orb.setColorAt(0.0, c1.lighter(135))
+        orb.setColorAt(0.65, c1)
+        orb.setColorAt(1.0, c2)
+        p.setBrush(orb)
+        p.drawEllipse(int(cx - r), int(cy - r), int(r * 2), int(r * 2))
+
+
 class MHDesktopWindow(QMainWindow):
     """MH Assistant Monochrome 3D-Style Desktop Dashboard."""
 
@@ -480,6 +545,10 @@ class MHDesktopWindow(QMainWindow):
             Path(os.environ.get("LOCALAPPDATA", ".")) / "MH-Assistant" / "voice_chat_history.json"
         )
         self._user_chat_history: list[dict[str, str]] = []
+        self._tts_proc: subprocess.Popen[str] | None = None
+        self._user_live_voice = False
+        self._user_mic_muted = False
+        self._user_tts_rate = 0
         if not is_windows_autostart_enabled():
             set_windows_autostart(True)
         try:
@@ -942,14 +1011,40 @@ class MHDesktopWindow(QMainWindow):
         ur.addLayout(viewer_hdr)
 
         u_ai_hdr = QHBoxLayout()
-        u_ai_sec = QLabel("AI ASSISTANT (VOICE & TEXT)")
+        u_ai_sec = QLabel("AI ASSISTANT (REAL-TIME VOICE & TEXT)")
         u_ai_sec.setObjectName("SectionHeader")
         u_ai_hdr.addWidget(u_ai_sec, 1)
+        self.user_mute_btn = QPushButton("🎙 Unmuted")
+        self.user_mute_btn.setObjectName("SecondaryBtn")
+        self.user_mute_btn.clicked.connect(self._toggle_user_mute)
+        u_ai_hdr.addWidget(self.user_mute_btn)
+
+        self.user_stop_btn = QPushButton("⏹ Stop")
+        self.user_stop_btn.setObjectName("SecondaryBtn")
+        self.user_stop_btn.setToolTip("Interrupt AI speech & cancel active voice turn")
+        self.user_stop_btn.clicked.connect(self._stop_speaking)
+        u_ai_hdr.addWidget(self.user_stop_btn)
+
         u_new_chat_btn = QPushButton("New Chat")
         u_new_chat_btn.setObjectName("SecondaryBtn")
         u_new_chat_btn.clicked.connect(self._new_user_ai_chat)
         u_ai_hdr.addWidget(u_new_chat_btn)
         ur.addLayout(u_ai_hdr)
+
+        orb_bar = QHBoxLayout()
+        self.user_voice_orb = VoiceOrbWidget(self)
+        self.user_voice_orb.setToolTip("Tap Orb for ChatGPT-style Continuous Live Voice (tap again to interrupt/stop)")
+        self.user_voice_orb.clicked.connect(self._toggle_live_voice_mode)
+        orb_bar.addWidget(self.user_voice_orb)
+        orb_meta = QVBoxLayout()
+        self.user_voice_state_lbl = QLabel("Tap Voice Orb for Live Chat • Full-Duplex Ready")
+        self.user_voice_state_lbl.setStyleSheet("color:#D4D4D8; font-size:12px; font-weight:600;")
+        orb_meta.addWidget(self.user_voice_state_lbl)
+        self.user_voice_sub_lbl = QLabel("Supports Hindi, Hinglish & English • Interrupt anytime")
+        self.user_voice_sub_lbl.setStyleSheet("color:#9CA3AF; font-size:11px;")
+        orb_meta.addWidget(self.user_voice_sub_lbl)
+        orb_bar.addLayout(orb_meta, 1)
+        ur.addLayout(orb_bar)
 
         self.user_ai_welcome = QFrame()
         self.user_ai_welcome.setStyleSheet(
@@ -1564,27 +1659,104 @@ class MHDesktopWindow(QMainWindow):
         self._user_chat_history.append({"role": role, "text": text})
         self._save_user_chat_history()
 
-    def _speak_text(self, text: str) -> None:
+    def _toggle_user_mute(self) -> None:
+        self._user_mic_muted = not self._user_mic_muted
+        self.user_mute_btn.setText("🔇 Muted" if self._user_mic_muted else "🎙 Unmuted")
+        if self._user_mic_muted:
+            self._user_live_voice = False
+            self.user_voice_orb.set_state("idle")
+            self.user_voice_state_lbl.setText("Mic Muted • Unmute to use Voice")
+
+    def _stop_speaking(self) -> None:
+        self._user_live_voice = False
+        if self._tts_proc is not None and self._tts_proc.poll() is None:
+            try:
+                self._tts_proc.terminate()
+            except Exception:
+                pass
+        self._tts_proc = None
+        if hasattr(self, "user_voice_orb"):
+            self.user_voice_orb.set_state("idle")
+            self.user_voice_state_lbl.setText("Stopped • Tap Voice Orb to talk again")
+
+    def _toggle_live_voice_mode(self) -> None:
+        if self._user_mic_muted:
+            self._toggle_user_mute()
+        if self._tts_proc is not None and self._tts_proc.poll() is None:
+            # Full-duplex barge-in: interrupt AI speech and immediately listen
+            try:
+                self._tts_proc.terminate()
+            except Exception:
+                pass
+            self._tts_proc = None
+            self._user_live_voice = True
+            self._voice_user_ai()
+            return
+        if self._user_live_voice:
+            self._stop_speaking()
+            return
+        self._user_live_voice = True
+        self._voice_user_ai()
+
+    def _speak_text(self, text: str, on_done=None) -> None:
+        if self._tts_proc is not None and self._tts_proc.poll() is None:
+            try:
+                self._tts_proc.terminate()
+            except Exception:
+                pass
         cleaned = text.replace('"', "'").replace("\n", " ")[:400]
         if not cleaned.strip():
+            if on_done:
+                on_done()
             return
+        if hasattr(self, "user_voice_orb"):
+            self.user_voice_orb.set_state("speaking")
+            self.user_voice_state_lbl.setText("Speaking... (Tap Orb or Stop to interrupt)")
         ps = (
             "Add-Type -AssemblyName System.Speech; "
             "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
             "$inVoice = $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -match 'en-IN|hi-IN' -or $_.VoiceInfo.Name -match 'Heera|Ravi|Neerja|Prabhat|India' } | Select-Object -First 1; "
             "if ($inVoice) { $s.SelectVoice($inVoice.VoiceInfo.Name) }; "
+            f"$s.Rate = {self._user_tts_rate}; "
             "$s.SetOutputToDefaultAudioDevice(); "
             f'$s.Speak("{cleaned}")'
         )
-        subprocess.Popen(
+        self._tts_proc = subprocess.Popen(
             ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             close_fds=True,
         )
+        poll_timer = QTimer(self)
+
+        def _check_tts() -> None:
+            if self._tts_proc is None or self._tts_proc.poll() is not None:
+                poll_timer.stop()
+                self._tts_proc = None
+                if hasattr(self, "user_voice_orb"):
+                    self.user_voice_orb.set_state("idle")
+                    self.user_voice_state_lbl.setText(
+                        "Live Chat Active • Listening..." if self._user_live_voice else "Tap Voice Orb for Live Chat"
+                    )
+                if on_done:
+                    on_done()
+
+        poll_timer.timeout.connect(_check_tts)
+        poll_timer.start(200)
 
     def _voice_user_ai(self) -> None:
+        if self._user_mic_muted:
+            return
+        if self._tts_proc is not None and self._tts_proc.poll() is None:
+            try:
+                self._tts_proc.terminate()
+            except Exception:
+                pass
+            self._tts_proc = None
         self.user_voice_btn.setEnabled(False)
         self.user_voice_btn.setText("Listening...")
+        if hasattr(self, "user_voice_orb"):
+            self.user_voice_orb.set_state("listening")
+            self.user_voice_state_lbl.setText("Listening... Speak naturally")
 
         class _ListenWorker(QThread):
             heard = Signal(str)
@@ -1595,14 +1767,14 @@ class MHDesktopWindow(QMainWindow):
                     "$r = New-Object System.Speech.Recognition.SpeechRecognitionEngine; "
                     "$r.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar)); "
                     "$r.SetInputToDefaultAudioDevice(); "
-                    "$res = $r.Recognize([TimeSpan]::FromSeconds(7)); "
+                    "$res = $r.Recognize([TimeSpan]::FromSeconds(8)); "
                     "if ($res) { Write-Output $res.Text }"
                 )
                 try:
                     out = subprocess.check_output(
                         ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
                         text=True,
-                        timeout=12,
+                        timeout=14,
                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                     ).strip()
                 except Exception:
@@ -1615,6 +1787,13 @@ class MHDesktopWindow(QMainWindow):
             self.user_voice_btn.setEnabled(True)
             self.user_voice_btn.setText("🎙 Mic")
             if not txt:
+                if self._user_live_voice and not self._user_mic_muted:
+                    # Natural pause: stay in continuous live mode without terminating!
+                    QTimer.singleShot(250, self._voice_user_ai)
+                    return
+                if hasattr(self, "user_voice_orb"):
+                    self.user_voice_orb.set_state("idle")
+                    self.user_voice_state_lbl.setText("Tap Voice Orb for Live Chat")
                 self.user_ai_chat.append("<i>Didn't catch that — please try again or type below.</i><br>")
                 return
             self.user_ai_input.setText(txt)
@@ -1629,6 +1808,9 @@ class MHDesktopWindow(QMainWindow):
             return
         self.user_ai_input.clear()
         self._append_user_chat_msg("user", q)
+        if hasattr(self, "user_voice_orb"):
+            self.user_voice_orb.set_state("thinking")
+            self.user_voice_state_lbl.setText("Thinking...")
 
         selected_model = self.user_ai_model.currentText().strip() if hasattr(self, "user_ai_model") else "gemini-3.5-flash-lite"
         selected_lang = self.user_ai_lang.currentText().strip() if hasattr(self, "user_ai_lang") else "Hinglish"
@@ -1689,13 +1871,19 @@ class MHDesktopWindow(QMainWindow):
                         return res.error or vintent.spoken_response
 
                     provider = CloudLLMPlannerProvider(model=selected_model)
-                    plan = await provider.generate_plan(q, pc_ctx, language_mode=selected_lang)
+                    plan = await provider.generate_plan(
+                        q, pc_ctx, language_mode=selected_lang, conversation_id="desktop-user"
+                    )
                     if plan.steps and service:
                         executor = SafePlanExecutor(service.router, service.audit)
                         results = await executor.execute_plan(plan)
                         fallback = plan.spoken_reply or f"Done, completed {len(results)} step(s)."
                         return await provider.summarize_tool_results(
-                            q, results, fallback, language_mode=selected_lang
+                            q,
+                            results,
+                            fallback,
+                            language_mode=selected_lang,
+                            conversation_id="desktop-user",
                         )
                     return plan.spoken_reply or vintent.spoken_response
 
@@ -1711,7 +1899,17 @@ class MHDesktopWindow(QMainWindow):
             wait_timer.stop()
             self._append_user_chat_msg("ai", reply)
             if speak_reply:
-                self._speak_text(reply)
+                self._speak_text(
+                    reply,
+                    on_done=(
+                        (lambda: QTimer.singleShot(250, self._voice_user_ai))
+                        if self._user_live_voice and not self._user_mic_muted
+                        else None
+                    ),
+                )
+            elif hasattr(self, "user_voice_orb"):
+                self.user_voice_orb.set_state("idle")
+                self.user_voice_state_lbl.setText("Tap Voice Orb for Live Chat")
 
         self._user_ai_worker.done.connect(_on_reply)
         self._user_ai_worker.start()

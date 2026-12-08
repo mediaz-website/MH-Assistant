@@ -84,10 +84,14 @@ class _VoiceScreenState extends State<VoiceScreen> {
   bool _isHoldingMic = false;
   bool _liveMode = false;
   bool _isSpeaking = false;
+  bool _isMuted = false;
+  bool _continuousMode = true;
   bool _ttsEnabled = true;
   bool _sttAvailable = false;
   bool _btScoOn = false;
   bool _waitingReply = false;
+  double _speechRate = 0.5;
+  double _speechPitch = 1.0;
   String _livePartialText = '';
   List<Map<String, dynamic>> _btDevices = [];
 
@@ -117,7 +121,7 @@ class _VoiceScreenState extends State<VoiceScreen> {
     _tts.setCompletionHandler(() {
       if (!mounted) return;
       setState(() => _isSpeaking = false);
-      if (_liveMode && !_waitingReply) {
+      if (_liveMode && _continuousMode && !_isMuted && !_waitingReply) {
         _startListening();
       }
     });
@@ -153,15 +157,18 @@ class _VoiceScreenState extends State<VoiceScreen> {
       await _saveHistory();
       if (_ttsEnabled) {
         try {
+          if (_isHoldingMic) {
+            await _stopListening();
+          }
           setState(() => _isSpeaking = true);
           await _tts.setLanguage(_selectedLanguage == 'Hindi' ? 'hi-IN' : 'en-IN');
-          await _tts.setSpeechRate(0.5);
-          await _tts.setPitch(1.0);
+          await _tts.setSpeechRate(_speechRate);
+          await _tts.setPitch(_speechPitch);
           await _tts.speak(reply.text);
         } catch (_) {
           if (mounted) setState(() => _isSpeaking = false);
         }
-      } else if (_liveMode) {
+      } else if (_liveMode && _continuousMode && !_isMuted) {
         _startListening();
       }
     });
@@ -247,6 +254,13 @@ class _VoiceScreenState extends State<VoiceScreen> {
           if (!mounted) return;
           if (status == 'notListening' || status == 'done') {
             setState(() => _isHoldingMic = false);
+            if (_liveMode && _continuousMode && !_isMuted && !_isSpeaking && !_waitingReply) {
+              Future.delayed(const Duration(milliseconds: 350), () {
+                if (mounted && _liveMode && !_isMuted && !_isSpeaking && !_waitingReply && !_isHoldingMic) {
+                  _startListening();
+                }
+              });
+            }
           }
         },
         onError: (_) {
@@ -329,16 +343,112 @@ class _VoiceScreenState extends State<VoiceScreen> {
     }
   }
 
-  void _toggleLiveVoice() async {
-    if (_liveMode || _isHoldingMic || _isSpeaking) {
-      setState(() {
+  void _toggleMute() {
+    setState(() {
+      _isMuted = !_isMuted;
+      if (_isMuted) {
         _liveMode = false;
-        _isSpeaking = false;
-      });
-      await _stopListening();
+      }
+    });
+    if (_isMuted) {
+      _stopListening();
+    }
+  }
+
+  Future<void> _interruptAndStop() async {
+    _slowTimer?.cancel();
+    widget.onCancelCommand();
+    setState(() {
+      _liveMode = false;
+      _isSpeaking = false;
+      _waitingReply = false;
+    });
+    await _stopListening();
+    try {
+      await _tts.stop();
+    } catch (_) {}
+  }
+
+  void _openVoiceSettings() {
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Voice AI Settings', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 10),
+              SwitchListTile(
+                title: const Text('Continuous Conversation Mode'),
+                subtitle: const Text('Auto-listen after AI finishes speaking'),
+                value: _continuousMode,
+                onChanged: (v) {
+                  setState(() => _continuousMode = v);
+                  setSheetState(() {});
+                },
+              ),
+              SwitchListTile(
+                title: const Text('Spoken Voice Replies (TTS)'),
+                value: _ttsEnabled,
+                onChanged: (v) {
+                  setState(() => _ttsEnabled = v);
+                  setSheetState(() {});
+                },
+              ),
+              Text('Speech Rate: ${_speechRate.toStringAsFixed(2)}'),
+              Slider(
+                value: _speechRate,
+                min: 0.3,
+                max: 0.9,
+                onChanged: (v) {
+                  setState(() => _speechRate = v);
+                  setSheetState(() {});
+                },
+              ),
+              Text('Voice Pitch: ${_speechPitch.toStringAsFixed(2)}'),
+              Slider(
+                value: _speechPitch,
+                min: 0.7,
+                max: 1.3,
+                onChanged: (v) {
+                  setState(() => _speechPitch = v);
+                  setSheetState(() {});
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _toggleLiveVoice() async {
+    if (_isMuted) {
+      setState(() => _isMuted = false);
+    }
+    if (_isSpeaking) {
+      // Full-duplex barge-in: interrupt AI speech & listen to new command immediately!
+      _slowTimer?.cancel();
+      widget.onCancelCommand();
       try {
         await _tts.stop();
       } catch (_) {}
+      setState(() {
+        _isSpeaking = false;
+        _waitingReply = false;
+        _liveMode = true;
+      });
+      await _startListening();
+      return;
+    }
+    if (_liveMode || _isHoldingMic) {
+      setState(() {
+        _liveMode = false;
+      });
+      await _stopListening();
     } else {
       setState(() => _liveMode = true);
       await _startListening();
@@ -480,6 +590,25 @@ class _VoiceScreenState extends State<VoiceScreen> {
                 ),
               ),
               IconButton(
+                tooltip: _isMuted ? 'Unmute Mic' : 'Mute Mic',
+                onPressed: _toggleMute,
+                icon: Icon(
+                  _isMuted ? Icons.mic_off : Icons.mic_none,
+                  size: 20,
+                  color: _isMuted ? Colors.redAccent : null,
+                ),
+              ),
+              IconButton(
+                tooltip: 'Stop / Interrupt AI',
+                onPressed: _interruptAndStop,
+                icon: const Icon(Icons.stop_circle_outlined, size: 20),
+              ),
+              IconButton(
+                tooltip: 'Voice Settings',
+                onPressed: _openVoiceSettings,
+                icon: const Icon(Icons.tune, size: 20),
+              ),
+              IconButton(
                 tooltip: _btScoOn ? 'Bluetooth Audio ON' : 'Route to Bluetooth Earbuds/Watch',
                 onPressed: _toggleBtAudio,
                 icon: Icon(
@@ -489,24 +618,87 @@ class _VoiceScreenState extends State<VoiceScreen> {
                 ),
               ),
               IconButton(
-                tooltip: 'Bluetooth Settings',
-                onPressed: _openBtSettings,
-                icon: const Icon(Icons.settings_bluetooth, size: 20),
-              ),
-              IconButton(
                 tooltip: 'New Chat',
                 onPressed: _newChat,
                 icon: const Icon(Icons.add_comment_outlined, size: 20),
               ),
-              IconButton(
-                tooltip: 'Toggle Spoken Reply',
-                onPressed: () => setState(() => _ttsEnabled = !_ttsEnabled),
-                icon: Icon(
-                  _ttsEnabled ? Icons.volume_up_outlined : Icons.volume_off,
-                  size: 20,
-                ),
-              ),
             ],
+          ),
+        ),
+
+        // Compact 3D Animated Voice Orb Bar (Listening / Thinking / Speaking)
+        GestureDetector(
+          onTap: _toggleLiveVoice,
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            decoration: BoxDecoration(
+              color: MhTheme.charcoalSurface,
+              border: Border(bottom: BorderSide(color: MhTheme.borderDark)),
+            ),
+            child: Row(
+              children: [
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 240),
+                  width: _isHoldingMic || _isSpeaking ? 44 : 38,
+                  height: _isHoldingMic || _isSpeaking ? 44 : 38,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: RadialGradient(
+                      center: const Alignment(-0.25, -0.25),
+                      colors: _isHoldingMic
+                          ? [const Color(0xFF6EE7B7), const Color(0xFF059669)]
+                          : (_waitingReply
+                              ? [const Color(0xFF93C5FD), const Color(0xFF1D4ED8)]
+                              : (_isSpeaking
+                                  ? [const Color(0xFF67E8F9), const Color(0xFF6D28D9)]
+                                  : [const Color(0xFF94A3B8), const Color(0xFF1E293B)])),
+                    ),
+                    boxShadow: (_isHoldingMic || _isSpeaking || _waitingReply || _liveMode)
+                        ? [
+                            BoxShadow(
+                              color: (_isHoldingMic
+                                      ? const Color(0xFF34D399)
+                                      : (_isSpeaking ? const Color(0xFF38BDF8) : const Color(0xFF60A5FA)))
+                                  .withValues(alpha: 0.45),
+                              blurRadius: 14,
+                              spreadRadius: 2,
+                            ),
+                          ]
+                        : null,
+                  ),
+                  child: Icon(
+                    _isSpeaking
+                        ? Icons.graphic_eq
+                        : (_waitingReply ? Icons.psychology : (_isMuted ? Icons.mic_off : Icons.mic)),
+                    color: Colors.white,
+                    size: 20,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    _isMuted
+                        ? 'Mic Muted • Tap Mute icon to unmute'
+                        : (_isHoldingMic
+                            ? 'Listening ($_selectedLanguage)... Speak naturally'
+                            : (_waitingReply
+                                ? 'Thinking & executing on $_pcDisplayName...'
+                                : (_isSpeaking
+                                    ? 'Speaking... Tap Orb anytime to interrupt'
+                                    : (_liveMode
+                                        ? 'Live Voice Active • Tap Orb to stop'
+                                        : 'Tap 3D Voice Orb for Live Voice Chat')))),
+                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Bluetooth Settings',
+                  onPressed: _openBtSettings,
+                  icon: const Icon(Icons.settings_bluetooth, size: 18),
+                ),
+              ],
+            ),
           ),
         ),
 

@@ -105,6 +105,12 @@ def _save_gemini_key(api_key: str) -> None:
     except Exception:
         pass
     (_local_data_dir() / "gemini_key.txt").write_text(cleaned, encoding="utf-8")
+    try:
+        pd = Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) / "MH-Assistant"
+        pd.mkdir(parents=True, exist_ok=True)
+        (pd / "gemini_key.txt").write_text(cleaned, encoding="utf-8")
+    except Exception:
+        pass
 
 
 class _FleetProbeWorker(QThread):

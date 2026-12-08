@@ -70,10 +70,32 @@ class _InstallWorker(QThread):
             if not payload_exe.exists():
                 raise FileNotFoundError(f"Installer payload not found: {payload_exe}")
             subprocess.run(
-                ["taskkill", "/F", "/IM", "MH-Assistant.exe"],
+                ["sc", "stop", "MHAssistantPreLogin"],
                 capture_output=True,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
+            import time as _time
+            _time.sleep(1.5)
+            subprocess.run(
+                ["taskkill", "/F", "/IM", "MH-Assistant.exe", "/T"],
+                capture_output=True,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            _time.sleep(0.5)
+            if target_exe.exists():
+                try:
+                    target_exe.unlink()
+                except OSError:
+                    old_exe = target_exe.with_suffix(".exe.old")
+                    if old_exe.exists():
+                        try:
+                            old_exe.unlink()
+                        except OSError:
+                            pass
+                    try:
+                        target_exe.rename(old_exe)
+                    except OSError:
+                        pass
             shutil.copy2(payload_exe, target_exe)
 
             self.progress.emit(65, "Creating Desktop & Start Menu shortcuts...")
@@ -83,6 +105,34 @@ class _InstallWorker(QThread):
             _create_shortcut(desktop_lnk, target_exe)
             if start_menu_dir.exists():
                 _create_shortcut(start_lnk, target_exe)
+
+            self.progress.emit(78, "Registering MH Assistant in Windows Installed Apps...")
+            try:
+                size_kb = max(1, target_exe.stat().st_size // 1024)
+                uninstall_cmd = (
+                    'powershell -NoProfile -WindowStyle Hidden -Command "'
+                    "sc.exe stop MHAssistantPreLogin 2>$null; "
+                    "sc.exe delete MHAssistantPreLogin 2>$null; "
+                    "taskkill /F /IM MH-Assistant.exe /T 2>$null; "
+                    f"Remove-Item -Recurse -Force '{install_dir}' -ErrorAction SilentlyContinue; "
+                    f"Remove-Item -Force '{desktop_lnk}','{start_lnk}' -ErrorAction SilentlyContinue; "
+                    "Remove-Item -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MH-Assistant' -Force -ErrorAction SilentlyContinue\""
+                )
+                with winreg.CreateKey(
+                    winreg.HKEY_CURRENT_USER,
+                    r"Software\Microsoft\Windows\CurrentVersion\Uninstall\MH-Assistant",
+                ) as ukey:
+                    winreg.SetValueEx(ukey, "DisplayName", 0, winreg.REG_SZ, "MH Assistant")
+                    winreg.SetValueEx(ukey, "DisplayVersion", 0, winreg.REG_SZ, "2.0.0")
+                    winreg.SetValueEx(ukey, "Publisher", 0, winreg.REG_SZ, "Mediazz Hub")
+                    winreg.SetValueEx(ukey, "DisplayIcon", 0, winreg.REG_SZ, str(target_exe))
+                    winreg.SetValueEx(ukey, "InstallLocation", 0, winreg.REG_SZ, str(install_dir))
+                    winreg.SetValueEx(ukey, "EstimatedSize", 0, winreg.REG_DWORD, int(size_kb))
+                    winreg.SetValueEx(ukey, "NoModify", 0, winreg.REG_DWORD, 1)
+                    winreg.SetValueEx(ukey, "NoRepair", 0, winreg.REG_DWORD, 1)
+                    winreg.SetValueEx(ukey, "UninstallString", 0, winreg.REG_SZ, uninstall_cmd)
+            except Exception:
+                pass
 
             self.progress.emit(85, "Configuring startup preference...")
             if self.enable_autostart:
