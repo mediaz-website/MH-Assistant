@@ -295,13 +295,7 @@ class _CmdRunnerWorker(QThread):
 _DEFAULT_GEMINI_MODELS = [
     "gemini-3.5-flash-lite",
     "gemini-3.5-flash",
-    "gemini-3.5-pro",
-    "gemini-3.0-flash",
-    "gemini-3.0-pro",
-    "gemini-2.5-flash-lite",
-    "gemini-2.5-flash",
-    "gemini-2.5-pro",
-    "gemini-2.0-flash",
+    "gemini-3.6-flash",
 ]
 
 
@@ -365,7 +359,7 @@ class _GeminiWorker(QThread):
             }
         ).encode("utf-8")
         candidates = [self.model] + [
-            m for m in ("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.0-flash", "gemini-2.5-flash-lite")
+            m for m in ("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.6-flash")
             if m != self.model
         ]
         last_err = ""

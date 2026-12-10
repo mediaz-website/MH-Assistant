@@ -7,7 +7,9 @@ import json
 import os
 import socket
 import sys
+import time
 from pathlib import Path
+from typing import Any
 import uvicorn
 import websockets
 from fastapi import FastAPI, Header, HTTPException
@@ -17,6 +19,7 @@ from pydantic import BaseModel
 from mh_protocol import (
     AccessMode,
     ActionRequest,
+    ActionStatus,
     InputEvent,
     IntentRouteType,
     PairingRequest,
@@ -157,6 +160,8 @@ def build_live_host_app(
         pairing._active_code = active_payload
 
     def verify_or_enroll(peer_id: str, token: str) -> bool:
+        if pairing.is_blocked(peer_id):
+            return False
         if pairing.verify_token(peer_id, token):
             return True
         # Support first-time enrollment from Android PairingScreen ('paired-<CODE>')
@@ -171,7 +176,7 @@ def build_live_host_app(
             )
             if not submitted:
                 return False
-            # Store the exact token the phone holds so future reconnects succeed
+            # Store the exact token the phone holds so future reconnects succeed across updates/reboots
             from datetime import datetime, timedelta, timezone
             from mh_protocol import DeviceCredential
 
@@ -179,9 +184,10 @@ def build_live_host_app(
                 device_id=peer_id,
                 device_name=peer_id,
                 token_hash=hash_token(token),
-                expires_at=datetime.now(timezone.utc) + timedelta(days=30),
+                expires_at=datetime.now(timezone.utc) + timedelta(days=3650),
                 revoked=False,
             )
+            pairing.record_history(peer_id, peer_id, status="paired")
             pairing._save_devices()
             return True
         return False
@@ -193,11 +199,18 @@ def build_live_host_app(
             if not policy.get("allow_remote_input", True):
                 service.audit.log("input_blocked_by_admin", by=env.sender_id)
                 return
+            session.capture.set_backgrounded(False)
+            app.state.remote_peers.add(env.sender_id)
             event = InputEvent.model_validate(env.payload)
             await asyncio.to_thread(session.process_control_event, event)
         elif env.msg_type == "stream_control":
-            session.capture.set_backgrounded(bool(env.payload.get("paused", False)))
+            paused = bool(env.payload.get("paused", False))
+            session.capture.set_backgrounded(paused)
+            if not paused:
+                app.state.remote_peers.add(env.sender_id)
         elif env.msg_type == "stream_quality":
+            session.capture.set_backgrounded(False)
+            app.state.remote_peers.add(env.sender_id)
             p = session.capture.profile
             p.width = int(env.payload.get("width", p.width))
             p.height = int(env.payload.get("height", p.height))
@@ -217,184 +230,318 @@ def build_live_host_app(
                 seen_ids.clear()
             app.state.seen_voice_ids = seen_ids
 
-            record_operator_event(
-                source="mobile",
-                kind="user_msg",
-                text=vreq.transcript,
-                stage="Command received → Understanding",
-                request_id=vreq.request_id,
-            )
+            task_mgr: TaskManager = app.state.tasks
+            approval_mgr: ApprovalManager = app.state.approvals
+            if task_mgr.is_duplicate(vreq.transcript, source="mobile"):
+                service.audit.log("duplicate_voice_command_ignored", transcript=vreq.transcript[:80])
+                return
 
-            async def _push_stage(state: str, stage_msg: str, spoken_msg: str | None = None) -> None:
-                t_env = SignalingEnvelope(
-                    msg_type="task_update",
-                    sender_id=resolved_host_id,
-                    target_id=env.sender_id,
-                    payload={
-                        "task_id": vreq.request_id,
-                        "title": vreq.transcript,
-                        "state": state,
-                        "message": stage_msg,
-                    },
-                )
-                await app.state.relay.relay_to(env.sender_id, t_env)
-                if app.state.cf_ws is not None:
-                    await app.state.cf_ws.send(t_env.model_dump_json())
-                if spoken_msg is not None:
-                    v_env = SignalingEnvelope(
-                        msg_type="voice_response",
-                        sender_id=resolved_host_id,
-                        target_id=env.sender_id,
-                        payload={"spoken_response": spoken_msg, "reply_lang": vintent.reply_lang},
-                    )
-                    await app.state.relay.relay_to(env.sender_id, v_env)
-                    if app.state.cf_ws is not None:
-                        await app.state.cf_ws.send(v_env.model_dump_json())
+            async def _execute_voice_async() -> None:
 
-            vintent = voice_router.parse(vreq)
-            await _push_stage("understanding", "Command received → Understanding")
-            if vintent.route == IntentRouteType.LOCAL_ACTION and vintent.action:
-                await _push_stage("executing", f"Working on PC ({vintent.action})...")
-                record_operator_event(
-                    source="pc",
-                    kind="progress",
-                    text=f"Executing {vintent.action}...",
-                    stage="Working on PC → Verifying",
-                    active_app=str(vintent.params.get("app") or vintent.action),
-                    request_id=vreq.request_id,
-                )
-                res = await service.execute_action(
-                    ActionRequest(
-                        request_id=vreq.request_id,
-                        action=vintent.action,
-                        params=vintent.params,
-                        approved=True,
-                    )
-                )
-                spoken = res.error or vintent.spoken_response
-                if res.status.value == "completed" and res.data:
-                    out = res.data
-                    if vintent.action == "system_status":
-                        spoken = (
-                            f"PC CPU {out.get('cpu_percent', '?')}%, "
-                            f"RAM {out.get('memory_percent', '?')}% use ho raha hai."
-                        )
-                    elif vintent.action == "search_files":
-                        matches = out.get("matches") or []
-                        spoken = (
-                            f"Mujhe {len(matches)} matching files mili hain: "
-                            + ", ".join(str(m).split("\\")[-1] for m in matches[:3])
-                            if matches
-                            else "Is naam ki koi file nahi mili."
-                        )
-                    elif vintent.action == "list_windows":
-                        wins = out.get("windows") or []
-                        spoken = (
-                            f"{len(wins)} windows khuli hain: " + ", ".join(str(w.get("title") if isinstance(w, dict) else w) for w in wins[:4])
-                            if wins
-                            else "Abhi koi visible window nahi mili."
-                        )
-                    elif vintent.action == "launch_app":
-                        spoken = f"{out.get('app', vintent.params.get('app', 'App'))} open ho gaya hai, remote screen par dekh lo."
-                elif res.status.value != "completed":
-                    spoken = f"Ek dikkat aa gayi thi: {res.error or res.status.value}"
-                record_operator_event(
-                    source="pc",
-                    kind="ai_reply",
-                    text=spoken,
-                    stage=f"Completed ({res.status.value})",
-                    active_app=str(vintent.params.get("app") or ""),
-                    request_id=vreq.request_id,
-                )
-                await _push_stage(res.status.value, spoken, spoken_msg=spoken)
-            elif vintent.route == IntentRouteType.AI_PLANNER:
-                provider = CloudLLMPlannerProvider(model=vreq.preferred_model)
-                executor = SafePlanExecutor(service.router, service.audit)
-                conv_id = vreq.conversation_id or env.sender_id
-                reply_lang = "hi-IN" if vreq.preferred_language.strip().lower() == "hindi" else vintent.reply_lang
-                try:
-                    pc_ctx = (
-                        f"Host PC: {pairing.host_name} ({resolved_host_id}), "
-                        f"Access Mode: {service.router.access_mode.value}, OS: Windows"
-                    )
-                    plan = await provider.generate_plan(
-                        vreq.transcript,
-                        pc_ctx,
-                        language_mode=vreq.preferred_language,
-                        conversation_id=conv_id,
-                    )
-                    reply_lang = plan.reply_lang or reply_lang
-                    if not plan.steps:
-                        last_status = "complete"
-                        msg = plan.spoken_reply or vintent.spoken_response
-                    else:
-                        step_names = ", ".join(s.action for s in plan.steps[:3])
-                        await _push_stage("executing", f"Working on PC ({step_names})...")
+                # Check if this voice message is confirming or cancelling a pending risky approval.
+                latest_pending = approval_mgr.get_latest_pending()
+                if latest_pending is not None:
+                    verdict = classify_voice_confirmation(vreq.transcript)
+                    if verdict in {"approve", "deny"}:
+                        outcome, item = approval_mgr.resolve(latest_pending.approval_id, vreq.transcript, resolved_by="mobile_voice")
+                        if outcome == "approved" and item is not None:
+                            exec_req = item.request.model_copy(update={"approved": True})
+                            res = await service.execute_action(exec_req)
+                            reply_txt = (
+                                f"Approve mil gaya, {item.summary} complete ho gaya hai."
+                                if res.status == ActionStatus.COMPLETED
+                                else f"Approve mila par dikkat aayi: {res.error}"
+                            )
+                        else:
+                            reply_txt = f"Theek hai, {latest_pending.summary} cancel kar diya hai."
                         record_operator_event(
                             source="pc",
-                            kind="progress",
-                            text=f"Running: {step_names}",
-                            stage="Working on PC → Verifying",
-                            active_app=step_names,
+                            kind="ai_reply",
+                            text=reply_txt,
+                            stage=f"Approval: {outcome}",
                             request_id=vreq.request_id,
                         )
-
-                        async def _approve_if_safe(step) -> bool:
-                            # Allow non-destructive file_write/terminal in Advanced/Full Owner,
-                            # but ask explicit approval for file_delete or destructive commands.
-                            if step.action == "file_delete":
-                                return False
-                            if step.action == "run_terminal":
-                                cmd_low = str(step.params.get("command") or "").lower()
-                                if any(bad in cmd_low for bad in ("remove-item", "del ", "rmdir", "format", "shutdown", "restart-computer")):
-                                    return False
-                            return service.router.access_mode in {AccessMode.STANDARD, AccessMode.ADVANCED, AccessMode.FULL_OWNER}
-
-                        results = await executor.execute_plan(plan, approval_callback=_approve_if_safe)
-                        last_status = results[-1].status.value if results else "complete"
-                        fallback_msg = plan.spoken_reply or f"Done, completed {len(results)} step(s)."
-                        msg = await provider.summarize_tool_results(
-                            vreq.transcript,
-                            results,
-                            fallback_msg,
-                            language_mode=vreq.preferred_language,
-                            conversation_id=conv_id,
+                        out_env = SignalingEnvelope(
+                            msg_type="voice_response",
+                            sender_id=resolved_host_id,
+                            target_id=env.sender_id,
+                            payload={"spoken_response": reply_txt, "reply_lang": "en-IN"},
                         )
-                except Exception as exc:  # noqa: BLE001
-                    last_status = "failed"
-                    msg = f"Ek dikkat aa gayi thi: {exc}"
+                        await app.state.relay.relay_to(env.sender_id, out_env)
+                        if app.state.cf_ws is not None:
+                            await app.state.cf_ws.send(out_env.model_dump_json())
+                        return
+
+                active_task = task_mgr.start_task(vreq.transcript, source="mobile")
                 record_operator_event(
-                    source="pc",
-                    kind="ai_reply",
-                    text=msg,
-                    stage=f"Verified ({last_status})",
+                    source="mobile",
+                    kind="user_msg",
+                    text=vreq.transcript,
+                    stage="Command received → Understanding",
                     request_id=vreq.request_id,
                 )
-                for out_env in (
-                    SignalingEnvelope(
+
+                async def _push_stage(state: str, stage_msg: str, spoken_msg: str | None = None) -> None:
+                    t_env = SignalingEnvelope(
                         msg_type="task_update",
                         sender_id=resolved_host_id,
                         target_id=env.sender_id,
                         payload={
                             "task_id": vreq.request_id,
                             "title": vreq.transcript,
-                            "state": last_status,
-                            "message": msg,
+                            "state": state,
+                            "message": stage_msg,
                         },
-                    ),
-                    SignalingEnvelope(
-                        msg_type="voice_response",
-                        sender_id=resolved_host_id,
-                        target_id=env.sender_id,
-                        payload={
-                            "spoken_response": msg,
-                            "reply_lang": reply_lang,
-                        },
-                    ),
-                ):
-                    await app.state.relay.relay_to(env.sender_id, out_env)
+                    )
+                    await app.state.relay.relay_to(env.sender_id, t_env)
                     if app.state.cf_ws is not None:
-                        await app.state.cf_ws.send(out_env.model_dump_json())
+                        await app.state.cf_ws.send(t_env.model_dump_json())
+                    if spoken_msg is not None:
+                        v_env = SignalingEnvelope(
+                            msg_type="voice_response",
+                            sender_id=resolved_host_id,
+                            target_id=env.sender_id,
+                            payload={"request_id": vreq.request_id, "spoken_response": spoken_msg, "reply_lang": vintent.reply_lang},
+                        )
+                        await app.state.relay.relay_to(env.sender_id, v_env)
+                        if app.state.cf_ws is not None:
+                            await app.state.cf_ws.send(v_env.model_dump_json())
+
+                vintent = voice_router.parse(vreq)
+                await _push_stage("understanding", "Command received → Understanding")
+                if vintent.route == IntentRouteType.LOCAL_ACTION and vintent.action:
+                    if vintent.action == "greeting":
+                        task_mgr.update_task(
+                            active_task.task_id,
+                            status="completed",
+                            active_operation="Completed",
+                            progress=100,
+                            result_summary=vintent.spoken_response,
+                        )
+                        await _push_stage("completed", vintent.spoken_response, spoken_msg=vintent.spoken_response)
+                        return
+                    await _push_stage("executing", f"Working on PC ({vintent.action})...")
+                    record_operator_event(
+                        source="pc",
+                        kind="progress",
+                        text=f"Executing {vintent.action}...",
+                        stage="Working on PC → Verifying",
+                        active_app=str(vintent.params.get("app") or vintent.action),
+                        request_id=vreq.request_id,
+                    )
+                    res = await service.execute_action(
+                        ActionRequest(
+                            request_id=vreq.request_id,
+                            action=vintent.action,
+                            params=vintent.params,
+                            approved=True,
+                        )
+                    )
+                    spoken = res.error or vintent.spoken_response
+                    if res.status.value == "completed" and res.data:
+                        out = res.data
+                        if vintent.action == "system_status":
+                            spoken = (
+                                f"PC CPU {out.get('cpu_percent', '?')}%, "
+                                f"RAM {out.get('memory_percent', '?')}% use ho raha hai."
+                            )
+                        elif vintent.action == "search_files":
+                            matches = out.get("matches") or []
+                            spoken = (
+                                f"Mujhe {len(matches)} matching files mili hain: "
+                                + ", ".join(str(m).split("\\")[-1] for m in matches[:3])
+                                if matches
+                                else "Is naam ki koi file nahi mili."
+                            )
+                        elif vintent.action == "list_windows":
+                            wins = out.get("windows") or []
+                            spoken = (
+                                f"{len(wins)} windows khuli hain: " + ", ".join(str(w.get("title") if isinstance(w, dict) else w) for w in wins[:4])
+                                if wins
+                                else "Abhi koi visible window nahi mili."
+                            )
+                        elif vintent.action == "launch_app":
+                            spoken = f"{out.get('app', vintent.params.get('app', 'App'))} open ho gaya hai, remote screen par dekh lo."
+                        elif vintent.action == "browser_open":
+                            spoken = f"{vintent.params.get('site', out.get('url', 'Website'))} browser mein open ho gaya hai."
+                        elif vintent.action == "create_folder":
+                            spoken = vintent.spoken_response
+                        elif vintent.action == "read_screen":
+                            wins = out.get("windows") or []
+                            ctx = str(out.get("screen_context") or "").strip()
+                            if wins:
+                                spoken = f"Screen par abhi {', '.join(str(w) for w in wins[:4])} khula hai."
+                            elif ctx:
+                                spoken = f"Screen par abhi {ctx[:180]} dikh raha hai."
+                            else:
+                                spoken = "Screen par abhi koi active window nahi dikh rahi."
+                    elif res.status.value != "completed":
+                        spoken = f"Ek dikkat aa gayi thi: {res.error or res.status.value}"
+                    record_operator_event(
+                        source="pc",
+                        kind="ai_reply",
+                        text=spoken,
+                        stage=f"Completed ({res.status.value})",
+                        active_app=str(vintent.params.get("app") or ""),
+                        request_id=vreq.request_id,
+                    )
+                    await _push_stage(res.status.value, spoken, spoken_msg=spoken)
+                elif vintent.route == IntentRouteType.AI_PLANNER:
+                    provider = CloudLLMPlannerProvider(model=vreq.preferred_model)
+                    executor = SafePlanExecutor(service.router, service.audit)
+                    conv_id = vreq.conversation_id or env.sender_id
+                    reply_lang = "hi-IN" if vreq.preferred_language.strip().lower() == "hindi" else vintent.reply_lang
+                    try:
+                        pc_ctx = (
+                            f"Host PC: {pairing.host_name} ({resolved_host_id}), "
+                            f"Access Mode: {service.router.access_mode.value}, OS: Windows"
+                        )
+                        plan = await provider.generate_plan(
+                            vreq.transcript,
+                            pc_ctx,
+                            language_mode=vreq.preferred_language,
+                            conversation_id=conv_id,
+                        )
+                        reply_lang = plan.reply_lang or reply_lang
+                        if not plan.steps:
+                            last_status = "complete"
+                            msg = plan.spoken_reply or vintent.spoken_response
+                        else:
+                            step_names = ", ".join(s.action for s in plan.steps[:3])
+                            await _push_stage("executing", f"Working on PC ({step_names})...")
+                            record_operator_event(
+                                source="pc",
+                                kind="progress",
+                                text=f"Running: {step_names}",
+                                stage="Working on PC → Verifying",
+                                active_app=step_names,
+                                request_id=vreq.request_id,
+                            )
+
+                            async def _approve_if_safe(step) -> bool:
+                                # Allow non-destructive file_write/terminal in Advanced/Full Owner,
+                                # but require explicit voice/owner approval for file_delete or destructive commands.
+                                if step.action == "file_delete":
+                                    approval_mgr.create(
+                                        ActionRequest(
+                                            request_id=f"{vreq.request_id}-{step.step_id}",
+                                            action=step.action,
+                                            params=step.params,
+                                            approved=False,
+                                        ),
+                                        summary=f"Delete file {step.params.get('path', '')}",
+                                        reason="Permanent file deletion requires owner voice confirmation.",
+                                        risk_level="L2",
+                                        source="mobile_voice",
+                                    )
+                                    return False
+                                if step.action == "run_terminal":
+                                    cmd_low = str(step.params.get("command") or "").lower()
+                                    if any(bad in cmd_low for bad in ("remove-item", "del ", "rmdir", "format", "shutdown", "restart-computer")):
+                                        approval_mgr.create(
+                                            ActionRequest(
+                                                request_id=f"{vreq.request_id}-{step.step_id}",
+                                                action=step.action,
+                                                params=step.params,
+                                                approved=False,
+                                            ),
+                                            summary=f"Run destructive command: {str(step.params.get('command', ''))[:60]}",
+                                            reason="Destructive system command requires owner voice confirmation.",
+                                            risk_level="L3",
+                                            source="mobile_voice",
+                                        )
+                                        return False
+                                return service.router.access_mode in {AccessMode.STANDARD, AccessMode.ADVANCED, AccessMode.FULL_OWNER}
+
+                            results = await executor.execute_plan(plan, approval_callback=_approve_if_safe)
+                            last_status = results[-1].status.value if results else "complete"
+                            if last_status == "waiting_approval":
+                                msg = (
+                                    "Ye risky action hai, bina confirmation ke nahi karunga. "
+                                    "Confirm karne ke liye 'haan approve' bolen ya 'nahi cancel' bolen."
+                                )
+                                task_mgr.update_task(
+                                    active_task.task_id,
+                                    status="waiting_approval",
+                                    active_operation="Waiting for voice approval",
+                                    progress=60,
+                                    result_summary=msg,
+                                )
+                            else:
+                                fallback_msg = plan.spoken_reply or f"Done, completed {len(results)} step(s)."
+                                _no_summarize_actions = {
+                                    "launch_app", "browser_open", "browser_automate",
+                                    "create_folder", "clipboard_op", "focus_window",
+                                    "close_app", "gui_input", "set_volume",
+                                }
+                                all_ok = bool(results) and all(r.status == ActionStatus.COMPLETED for r in results)
+                                needs_summary = any(s.action not in _no_summarize_actions for s in plan.steps)
+                                if all_ok and plan.spoken_reply:
+                                    msg = plan.spoken_reply
+                                elif results and results[-1].data and results[-1].data.get("stdout"):
+                                    out_txt = str(results[-1].data.get("stdout")).strip()
+                                    msg = out_txt[:240] if out_txt else fallback_msg
+                                else:
+                                    msg = fallback_msg
+                                task_mgr.update_task(
+                                    active_task.task_id,
+                                    status="completed" if last_status == "completed" else last_status,
+                                    active_operation="Completed",
+                                    progress=100,
+                                    result_summary=msg,
+                                )
+                    except Exception as exc:  # noqa: BLE001
+                        last_status = "failed"
+                        raw_err = str(exc)
+                        lang_low = (vreq.preferred_language or "").strip().lower()
+                        if any(tech in raw_err for tech in ("object has no attribute", "Traceback", "KeyError", "TypeError", "ValueError")):
+                            if lang_low == "english":
+                                msg = "I ran into a small technical issue while handling that on the PC. Please try saying it once more."
+                            elif lang_low == "hindi":
+                                msg = "कंप्यूटर पर यह काम करते समय एक छोटी तकनीकी दिक्कत आ गई, कृपया एक बार फिर से बोलें।"
+                            else:
+                                msg = "PC par ye kaam karte waqt ek choti si dikkat aa gayi, ek baar phir se boliye."
+                        elif lang_low == "english":
+                            msg = f"I could not complete that: {raw_err}"
+                        elif lang_low == "hindi":
+                            msg = f"यह काम पूरा नहीं हो पाया: {raw_err}"
+                        else:
+                            msg = f"Ye kaam abhi poora nahi ho paya: {raw_err}"
+                    record_operator_event(
+                        source="pc",
+                        kind="ai_reply",
+                        text=msg,
+                        stage=f"Verified ({last_status})",
+                        request_id=vreq.request_id,
+                    )
+                    for out_env in (
+                        SignalingEnvelope(
+                            msg_type="task_update",
+                            sender_id=resolved_host_id,
+                            target_id=env.sender_id,
+                            payload={
+                                "task_id": vreq.request_id,
+                                "title": vreq.transcript,
+                                "state": last_status,
+                                "message": msg,
+                            },
+                        ),
+                        SignalingEnvelope(
+                            msg_type="voice_response",
+                            sender_id=resolved_host_id,
+                            target_id=env.sender_id,
+                            payload={
+                                "spoken_response": msg,
+                            "request_id": vreq.request_id,
+                                "reply_lang": reply_lang,
+                            },
+                        ),
+                    ):
+                        await app.state.relay.relay_to(env.sender_id, out_env)
+                        if app.state.cf_ws is not None:
+                            await app.state.cf_ws.send(out_env.model_dump_json())
+
+            asyncio.create_task(_execute_voice_async())
 
         elif env.msg_type == "wake_request":
             mac = str(env.payload.get("mac_address") or app.state.power_profile.mac_address or "")
@@ -425,6 +572,310 @@ def build_live_host_app(
             await app.state.relay.relay_to(env.sender_id, out_env)
             if app.state.cf_ws is not None:
                 await app.state.cf_ws.send(out_env.model_dump_json())
+
+        elif env.msg_type == "file_transfer":
+            import base64
+            import subprocess
+
+            transfer_id = str(env.payload.get("transfer_id") or "ft")
+            raw_name = str(env.payload.get("filename") or "received_file.bin")
+            safe_name = Path(raw_name).name or "received_file.bin"
+            chunk_idx = int(env.payload.get("chunk_index") or 0)
+            total_chunks = max(1, int(env.payload.get("total_chunks") or 1))
+            data_b64 = str(env.payload.get("data_b64") or "")
+            copy_clip = bool(env.payload.get("copy_to_clipboard", True))
+
+            buffers: dict[str, dict[int, bytes]] = getattr(app.state, "file_transfer_buffers", {})
+            app.state.file_transfer_buffers = buffers
+            try:
+                chunk_bytes = base64.b64decode(data_b64)
+            except Exception:
+                chunk_bytes = b""
+            buf = buffers.setdefault(transfer_id, {})
+            buf[chunk_idx] = chunk_bytes
+
+            if len(buf) >= total_chunks:
+                ordered = b"".join(buf[i] for i in sorted(buf.keys()))
+                buffers.pop(transfer_id, None)
+                dest_dir = Path.home() / "Downloads" / "MH-Transfers"
+                dest_dir.mkdir(parents=True, exist_ok=True)
+                dest_path = dest_dir / safe_name
+                if dest_path.exists():
+                    stem = dest_path.stem
+                    suf = dest_path.suffix
+                    idx = 1
+                    while (dest_dir / f"{stem}_{idx}{suf}").exists():
+                        idx += 1
+                    dest_path = dest_dir / f"{stem}_{idx}{suf}"
+                dest_path.write_bytes(ordered)
+                if copy_clip and os.name == "nt":
+                    try:
+                        escaped = str(dest_path).replace("'", "''")
+                        subprocess.run(
+                            ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", f"Set-Clipboard -Path '{escaped}'"],
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                            timeout=6,
+                            check=False,
+                        )
+                    except Exception:
+                        pass
+                service.audit.log("file_transfer_received", filename=dest_path.name, bytes=len(ordered), by=env.sender_id)
+                reply_msg = f"{dest_path.name} laptop ke Downloads/MH-Transfers mein save aur clipboard par copy ho gaya hai — kahin bhi Ctrl+V se paste kar lo!"
+                for out_env in (
+                    SignalingEnvelope(
+                        msg_type="task_update",
+                        sender_id=resolved_host_id,
+                        target_id=env.sender_id,
+                        payload={
+                            "task_id": transfer_id,
+                            "title": f"File Transfer: {dest_path.name}",
+                            "state": "completed",
+                            "message": reply_msg,
+                            "saved_path": str(dest_path),
+                        },
+                    ),
+                    SignalingEnvelope(
+                        msg_type="voice_response",
+                        sender_id=resolved_host_id,
+                        target_id=env.sender_id,
+                        payload={"spoken_response": reply_msg, "reply_lang": "en-IN"},
+                    ),
+                ):
+                    await app.state.relay.relay_to(env.sender_id, out_env)
+                    if app.state.cf_ws is not None:
+                        await app.state.cf_ws.send(out_env.model_dump_json())
+
+        elif env.msg_type == "list_pc_files":
+            import subprocess
+
+            folder_name = str(env.payload.get("folder") or "Downloads").strip()
+
+            def _collect_pc_files(target_folder: str) -> dict[str, Any]:
+                home = Path.home()
+                folder_map = {
+                    "Downloads": home / "Downloads",
+                    "Desktop": home / "Desktop",
+                    "Documents": home / "Documents",
+                    "Pictures": home / "Pictures",
+                    "MH-Transfers": home / "Downloads" / "MH-Transfers",
+                }
+                clip_files: list[dict[str, Any]] = []
+                if os.name == "nt":
+                    try:
+                        res = subprocess.run(
+                            [
+                                "powershell",
+                                "-NoProfile",
+                                "-WindowStyle",
+                                "Hidden",
+                                "-Command",
+                                "Get-Clipboard -Format FileDropList | ForEach-Object { $_.FullName }",
+                            ],
+                            capture_output=True,
+                            text=True,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                            timeout=4,
+                            check=False,
+                        )
+                        for line in (res.stdout or "").splitlines():
+                            cp = Path(line.strip())
+                            if cp.is_file():
+                                st = cp.stat()
+                                clip_files.append(
+                                    {
+                                        "name": cp.name,
+                                        "path": str(cp),
+                                        "size": st.st_size,
+                                        "mtime": int(st.st_mtime),
+                                    }
+                                )
+                    except Exception:
+                        pass
+                if target_folder == "Clipboard":
+                    return {
+                        "folder": "Clipboard",
+                        "files": clip_files,
+                        "clipboard_files": clip_files,
+                    }
+                target_dir = folder_map.get(target_folder, home / "Downloads")
+                items: list[dict[str, Any]] = []
+                if target_dir.exists() and target_dir.is_dir():
+                    entries = [
+                        p
+                        for p in target_dir.iterdir()
+                        if p.is_file() and not p.name.startswith(".")
+                    ]
+                    entries.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+                    for p in entries[:60]:
+                        try:
+                            st = p.stat()
+                            items.append(
+                                {
+                                    "name": p.name,
+                                    "path": str(p),
+                                    "size": st.st_size,
+                                    "mtime": int(st.st_mtime),
+                                }
+                            )
+                        except Exception:
+                            continue
+                return {
+                    "folder": target_folder,
+                    "files": items,
+                    "clipboard_files": clip_files,
+                }
+
+            listing = await asyncio.to_thread(_collect_pc_files, folder_name)
+            out_env = SignalingEnvelope(
+                msg_type="pc_files_list",
+                sender_id=resolved_host_id,
+                target_id=env.sender_id,
+                payload=listing,
+            )
+            await app.state.relay.relay_to(env.sender_id, out_env)
+            if app.state.cf_ws is not None:
+                await app.state.cf_ws.send(out_env.model_dump_json())
+
+        elif env.msg_type == "request_file_transfer":
+            import base64
+            import subprocess
+
+            raw_path = str(env.payload.get("path") or "").strip()
+            from_clip = bool(env.payload.get("from_clipboard", False))
+            transfer_id = str(
+                env.payload.get("transfer_id") or f"dl-{int(time.time() * 1000)}"
+            )
+            if from_clip and not raw_path and os.name == "nt":
+                try:
+                    res = subprocess.run(
+                        [
+                            "powershell",
+                            "-NoProfile",
+                            "-WindowStyle",
+                            "Hidden",
+                            "-Command",
+                            "Get-Clipboard -Format FileDropList | Select-Object -First 1 -ExpandProperty FullName",
+                        ],
+                        capture_output=True,
+                        text=True,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                        timeout=4,
+                        check=False,
+                    )
+                    raw_path = (res.stdout or "").strip()
+                except Exception:
+                    raw_path = ""
+
+            target_path = Path(raw_path).resolve() if raw_path else None
+            if (
+                target_path is None
+                or not target_path.exists()
+                or not target_path.is_file()
+                or target_path.stat().st_size > 50 * 1024 * 1024
+            ):
+                err_env = SignalingEnvelope(
+                    msg_type="task_update",
+                    sender_id=resolved_host_id,
+                    target_id=env.sender_id,
+                    payload={
+                        "task_id": transfer_id,
+                        "title": "File Receive",
+                        "state": "failed",
+                        "message": "Requested file not found or exceeds 50 MB limit.",
+                    },
+                )
+                await app.state.relay.relay_to(env.sender_id, err_env)
+                if app.state.cf_ws is not None:
+                    await app.state.cf_ws.send(err_env.model_dump_json())
+                return
+
+            raw_bytes = await asyncio.to_thread(target_path.read_bytes)
+            chunk_size = 192 * 1024
+            total_chunks = max(1, (len(raw_bytes) + chunk_size - 1) // chunk_size)
+            for idx in range(total_chunks):
+                chunk = raw_bytes[idx * chunk_size : (idx + 1) * chunk_size]
+                dl_env = SignalingEnvelope(
+                    msg_type="file_transfer_download",
+                    sender_id=resolved_host_id,
+                    target_id=env.sender_id,
+                    payload={
+                        "transfer_id": transfer_id,
+                        "filename": target_path.name,
+                        "chunk_index": idx,
+                        "total_chunks": total_chunks,
+                        "total_bytes": len(raw_bytes),
+                        "data_b64": base64.b64encode(chunk).decode("ascii"),
+                    },
+                )
+                await app.state.relay.relay_to(env.sender_id, dl_env)
+                if app.state.cf_ws is not None:
+                    await app.state.cf_ws.send(dl_env.model_dump_json())
+                if idx + 1 < total_chunks:
+                    await asyncio.sleep(0.015)
+
+            service.audit.log(
+                "file_transfer_sent",
+                filename=target_path.name,
+                bytes=len(raw_bytes),
+                to=env.sender_id,
+            )
+
+        elif env.msg_type == "request_app_update":
+            import base64
+            from .config import APP_VERSION
+
+            apk_candidates = [
+                Path(r"C:\Antigravity projects\mh-computer-assistant\apps\android\build\app\outputs\flutter-apk\app-release.apk"),
+                Path(r"C:\Antigravity projects\mh-computer-assistant\release\MH-Computer-Assistant-v1.0.0\Android\MH-Computer-Assistant-Android.apk"),
+            ]
+            if getattr(sys, "frozen", False):
+                apk_candidates.insert(0, Path(sys.executable).parent / "app-release.apk")
+            existing_apks = [p for p in apk_candidates if p.exists() and p.is_file()]
+            apk_path = max(existing_apks, key=lambda p: p.stat().st_mtime) if existing_apks else None
+            transfer_id = str(env.payload.get("transfer_id") or f"apk-{int(time.time() * 1000)}")
+            if apk_path is None:
+                err_env = SignalingEnvelope(
+                    msg_type="task_update",
+                    sender_id=resolved_host_id,
+                    target_id=env.sender_id,
+                    payload={
+                        "task_id": "mobile-relay-update-error",
+                        "title": "App Update",
+                        "state": "failed",
+                        "message": "APK file not found on PC host.",
+                    },
+                )
+                await app.state.relay.relay_to(env.sender_id, err_env)
+                if app.state.cf_ws is not None:
+                    await app.state.cf_ws.send(err_env.model_dump_json())
+                return
+
+            raw_bytes = await asyncio.to_thread(apk_path.read_bytes)
+            chunk_size = 192 * 1024
+            total_chunks = max(1, (len(raw_bytes) + chunk_size - 1) // chunk_size)
+            for idx in range(total_chunks):
+                chunk = raw_bytes[idx * chunk_size : (idx + 1) * chunk_size]
+                dl_env = SignalingEnvelope(
+                    msg_type="file_transfer_download",
+                    sender_id=resolved_host_id,
+                    target_id=env.sender_id,
+                    payload={
+                        "transfer_id": transfer_id,
+                        "filename": "app-release.apk",
+                        "is_app_update": True,
+                        "version": APP_VERSION,
+                        "chunk_index": idx,
+                        "total_chunks": total_chunks,
+                        "total_bytes": len(raw_bytes),
+                        "data_b64": base64.b64encode(chunk).decode("ascii"),
+                    },
+                )
+                await app.state.relay.relay_to(env.sender_id, dl_env)
+                if app.state.cf_ws is not None:
+                    await app.state.cf_ws.send(dl_env.model_dump_json())
+                if idx + 1 < total_chunks:
+                    await asyncio.sleep(0.01)
+            service.audit.log("app_update_sent_via_relay", version=APP_VERSION, bytes=len(raw_bytes), to=env.sender_id)
 
         elif env.msg_type == "list_apps":
             if bool(env.payload.get("refresh", False)):
@@ -486,6 +937,18 @@ def build_live_host_app(
         host_id=resolved_host_id,
         host_name=service.config.host_name,
     )
+    from .ai_tools import AIToolsManager
+    from .approval_manager import ApprovalManager, classify_voice_confirmation
+    from .credentials_manager import CredentialsManager
+    from .mcp_server import MCPServer
+    from .task_manager import TaskManager
+
+    app.state.credentials = CredentialsManager()
+    app.state.ai_tools = AIToolsManager(app.state.credentials)
+    app.state.approvals = ApprovalManager()
+    app.state.tasks = TaskManager()
+    app.state.mcp = MCPServer(service.router, app.state.tasks)
+
     app.state.installed_apps = discover_installed_apps()
     app.state.wake_manager = WakeManager(
         is_authorized_device=lambda dev_id: any(
@@ -541,6 +1004,175 @@ def build_live_host_app(
     async def get_power_profile() -> dict[str, object]:
         return app.state.power_profile.model_dump(mode="json")
 
+    @app.get("/api/approvals")
+    async def get_approvals() -> dict[str, object]:
+        return {
+            "pending": app.state.approvals.list_pending(),
+            "history": app.state.approvals.list_all(limit=25),
+        }
+
+    class ApprovalResponseBody(BaseModel):
+        decision: str = ""
+        source: str = "ui"
+
+    @app.post("/api/approvals/{approval_id}/respond")
+    async def respond_to_approval(approval_id: str, body: ApprovalResponseBody) -> dict[str, object]:
+        outcome, item = app.state.approvals.resolve(
+            approval_id,
+            body.decision,
+            resolved_by=body.source,
+        )
+        if outcome == "approved" and item is not None:
+            res = await service.execute_action(item.request.model_copy(update={"approved": True}))
+            return {
+                "outcome": "approved",
+                "executed": res.status == ActionStatus.COMPLETED,
+                "result": res.model_dump(mode="json"),
+            }
+        return {"outcome": outcome, "item": item.to_dict() if item else None}
+
+    @app.get("/api/tasks")
+    async def get_tasks() -> dict[str, object]:
+        return {
+            "active": app.state.tasks.active_tasks(),
+            "history": app.state.tasks.list_tasks(limit=50),
+        }
+
+    @app.get("/api/credentials")
+    async def get_credentials_status() -> dict[str, object]:
+        return {
+            "credentials_dir": str(app.state.credentials.credentials_dir),
+            "providers": app.state.credentials.list_statuses(),
+        }
+
+    class CredentialSaveBody(BaseModel):
+        provider_id: str
+        secret: str
+
+    @app.post("/api/credentials")
+    async def save_credential(body: CredentialSaveBody) -> dict[str, object]:
+        return app.state.credentials.set_credential(body.provider_id, body.secret)
+
+    @app.delete("/api/credentials/{provider_id}")
+    async def delete_credential(provider_id: str) -> dict[str, object]:
+        return app.state.credentials.delete_credential(provider_id)
+
+    @app.get("/api/ai-tools")
+    async def list_ai_tools() -> dict[str, object]:
+        return {"tools": app.state.ai_tools.list_tools()}
+
+    class AIConsultBody(BaseModel):
+        tool_id: str
+        prompt: str = ""
+        open_browser: bool = True
+
+    @app.post("/api/ai-tools/consult")
+    async def consult_ai_tool(body: AIConsultBody) -> dict[str, object]:
+        if not body.prompt.strip():
+            return app.state.ai_tools.open_in_browser(body.tool_id)
+        return await asyncio.to_thread(
+            app.state.ai_tools.consult,
+            body.tool_id,
+            body.prompt,
+            body.open_browser,
+        )
+
+    @app.post("/mcp")
+    async def mcp_jsonrpc(payload: dict[str, object]) -> dict[str, object]:
+        return await app.state.mcp.handle_jsonrpc(payload)
+
+    @app.get("/api/system-health")
+    async def get_system_health() -> dict[str, object]:
+        import psutil
+        from .config import APP_VERSION
+        res = await service.execute_action(
+            ActionRequest(request_id="health-check", action="system_status", params={})
+        )
+        disk = psutil.disk_usage(os.path.abspath(os.sep))
+        return {
+            "system": res.data,
+            "disk_percent": disk.percent,
+            "disk_free_gb": round(disk.free / (1024 ** 3), 2),
+            "access_mode": service.router.access_mode.value,
+            "pending_approvals": len(app.state.approvals.list_pending()),
+            "active_tasks": len(app.state.tasks.active_tasks()),
+            "version": APP_VERSION,
+        }
+
+    @app.get("/api/logs")
+    async def get_audit_logs() -> dict[str, object]:
+        entries: list[str] = []
+        try:
+            log_p = Path(service.audit.log_path)
+            if log_p.is_file():
+                entries = log_p.read_text(encoding="utf-8", errors="replace").splitlines()[-60:]
+        except Exception:
+            entries = []
+        return {"logs": entries}
+
+    @app.get("/api/files/browse")
+    async def browse_approved_files(path: str = "Desktop") -> dict[str, object]:
+        res = await service.execute_action(
+            ActionRequest(request_id="browse-files", action="file_list", params={"path": path})
+        )
+        return res.model_dump(mode="json")
+
+    class FileUploadBody(BaseModel):
+        filename: str
+        data_b64: str
+        copy_to_clipboard: bool = True
+
+    @app.post("/api/files/upload")
+    async def upload_file_to_laptop(
+        body: FileUploadBody,
+        x_device_id: str | None = Header(default=None, alias="X-Device-Id"),
+        authorization: str | None = Header(default=None, alias="Authorization"),
+    ) -> dict[str, object]:
+        import base64
+        import subprocess
+
+        caller_id = _authenticate_http(x_device_id, authorization)
+        safe_name = Path(body.filename).name or "uploaded_file.bin"
+        raw = base64.b64decode(body.data_b64)
+        dest_dir = Path.home() / "Downloads" / "MH-Transfers"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest_path = dest_dir / safe_name
+        if dest_path.exists():
+            stem, suf, idx = dest_path.stem, dest_path.suffix, 1
+            while (dest_dir / f"{stem}_{idx}{suf}").exists():
+                idx += 1
+            dest_path = dest_dir / f"{stem}_{idx}{suf}"
+        dest_path.write_bytes(raw)
+        if body.copy_to_clipboard and os.name == "nt":
+            try:
+                escaped = str(dest_path).replace("'", "''")
+                subprocess.run(
+                    ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", f"Set-Clipboard -Path '{escaped}'"],
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    timeout=6,
+                    check=False,
+                )
+            except Exception:
+                pass
+        service.audit.log("file_uploaded_http", filename=dest_path.name, bytes=len(raw), by=caller_id)
+        return {"ok": True, "filename": dest_path.name, "path": str(dest_path), "bytes": len(raw)}
+
+    @app.get("/api/pairing/history")
+    async def get_pairing_history() -> dict[str, object]:
+        return {"history": pairing.list_history()}
+
+    @app.post("/api/pairing/{device_id}/unpair")
+    async def unpair_device_http(device_id: str) -> dict[str, object]:
+        return {"ok": pairing.unpair_device(device_id), "device_id": device_id}
+
+    @app.post("/api/pairing/{device_id}/block")
+    async def block_device_http(device_id: str) -> dict[str, object]:
+        return {"ok": pairing.block_device(device_id), "device_id": device_id}
+
+    @app.post("/api/pairing/{device_id}/unblock")
+    async def unblock_device_http(device_id: str) -> dict[str, object]:
+        return {"ok": pairing.unblock_device(device_id), "device_id": device_id}
+
     @app.post("/devices/{target_device_id}/wake")
     async def wake_device(
         target_device_id: str,
@@ -595,9 +1227,11 @@ def build_live_host_app(
 
     @app.get("/api/app-version")
     async def app_version() -> dict[str, object]:
+        from .config import APP_VERSION
+
         apk = _find_apk_path()
         return {
-            "version": "1.0.0+2",
+            "version": APP_VERSION,
             "available": apk is not None,
             "size_bytes": apk.stat().st_size if apk else 0,
             "apk_path": "/api/app-update.apk",
@@ -667,18 +1301,21 @@ async def stream_loop(app: FastAPI) -> None:
     pairing: PairingManager = app.state.pairing
     service: AgentService = app.state.service
     while True:
+        t0 = time.perf_counter()
         fps = max(1, session.capture.profile.fps)
         peers = list(relay.connections.keys())
         if peers:
+            session.capture.set_backgrounded(False)
             for peer_id in peers:
                 try:
                     env = await asyncio.to_thread(session.build_frame_envelope, peer_id)
                     if env is not None:
                         env.sender_id = pairing.host_id
-                        await relay.relay_to(peer_id, env)
+                        await asyncio.wait_for(relay.relay_to(peer_id, env), timeout=2.0)
                 except Exception as exc:  # noqa: BLE001
                     service.audit.log("stream_error", error=str(exc))
-        await asyncio.sleep(1.0 / fps)
+        elapsed = time.perf_counter() - t0
+        await asyncio.sleep(max(0.005, (1.0 / fps) - elapsed))
 
 
 async def _code_lookup_loop(
@@ -912,17 +1549,19 @@ async def cloudflare_outbound_loop(app: FastAPI, relay_url: str) -> None:
 
                     async def _send_frames_loop() -> None:
                         while True:
-                            fps = max(1, min(15, session.capture.profile.fps))
+                            t0 = time.perf_counter()
+                            fps = max(1, min(24, session.capture.profile.fps))
                             if remote_peers:
                                 for peer_id in list(remote_peers):
                                     try:
                                         env = await asyncio.to_thread(session.build_frame_envelope, peer_id)
                                         if env is not None:
                                             env.sender_id = pairing.host_id
-                                            await ws.send(env.model_dump_json())
+                                            await asyncio.wait_for(ws.send(env.model_dump_json()), timeout=2.0)
                                     except Exception as exc:  # noqa: BLE001
                                         service.audit.log("cf_frame_error", error=str(exc))
-                            await asyncio.sleep(1.0 / fps)
+                            elapsed = time.perf_counter() - t0
+                            await asyncio.sleep(max(0.005, (1.0 / fps) - elapsed))
 
                     recv_task = asyncio.create_task(_recv_loop())
                     send_task = asyncio.create_task(_send_frames_loop())

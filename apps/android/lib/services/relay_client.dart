@@ -45,7 +45,15 @@ class RelayClient {
   final _voiceResponseController = StreamController<VoiceReply>.broadcast();
   final _appsController =
       StreamController<List<Map<String, dynamic>>>.broadcast();
+  final _pcFilesController =
+      StreamController<Map<String, dynamic>>.broadcast();
+  final _downloadedFileController =
+      StreamController<Map<String, dynamic>>.broadcast();
+  final _appUpdateProgressController = StreamController<double>.broadcast();
+  final _appUpdateBytesController = StreamController<Uint8List>.broadcast();
+  final Map<String, Map<int, Uint8List>> _downloadBuffers = {};
 
+  final Set<String> _repliedVoiceTaskIds = {};
   RelayConnectionState _state = RelayConnectionState.disconnected;
   String? _latestHostLanUrl;
 
@@ -58,6 +66,13 @@ class RelayClient {
   Stream<Map<String, dynamic>> get taskStream => _taskController.stream;
   Stream<VoiceReply> get voiceResponseStream => _voiceResponseController.stream;
   Stream<List<Map<String, dynamic>>> get appsStream => _appsController.stream;
+  Stream<Map<String, dynamic>> get pcFilesStream => _pcFilesController.stream;
+  Stream<Map<String, dynamic>> get downloadedFileStream =>
+      _downloadedFileController.stream;
+  Stream<double> get appUpdateProgressStream =>
+      _appUpdateProgressController.stream;
+  Stream<Uint8List> get appUpdateBytesStream =>
+      _appUpdateBytesController.stream;
 
   void _setState(RelayConnectionState next) {
     _state = next;
@@ -133,6 +148,16 @@ class RelayClient {
           }
         } else {
           _taskController.add(payload);
+          final tid = (payload['task_id'] ?? '').toString();
+          final st = (payload['state'] ?? '').toString();
+          final msg = (payload['message'] ?? '').toString();
+          if (tid.startsWith('voice-') &&
+              (st == 'completed' || st == 'complete' || st == 'failed') &&
+              msg.isNotEmpty &&
+              !_repliedVoiceTaskIds.contains(tid)) {
+            _repliedVoiceTaskIds.add(tid);
+            _voiceResponseController.add(VoiceReply(text: msg));
+          }
         }
       } else if (msgType == 'remote_update') {
         final apkUrl = (payload['apk_url'] as String?) ?? '';
@@ -143,6 +168,8 @@ class RelayClient {
       } else if (msgType == 'voice_response') {
         final text = payload['spoken_response'] as String?;
         final lang = (payload['reply_lang'] as String?) ?? 'en-IN';
+        final tid = (payload['request_id'] ?? '').toString();
+        if (tid.isNotEmpty) _repliedVoiceTaskIds.add(tid);
         if (text != null && text.isNotEmpty) {
           _voiceResponseController.add(VoiceReply(text: text, lang: lang));
         }
@@ -151,6 +178,37 @@ class RelayClient {
         _appsController.add(
           rawApps.whereType<Map<String, dynamic>>().toList(),
         );
+      } else if (msgType == 'pc_files_list') {
+        _pcFilesController.add(payload);
+      } else if (msgType == 'file_transfer_download') {
+        final tid = (payload['transfer_id'] ?? 'dl').toString();
+        final filename = (payload['filename'] ?? 'received_file.bin').toString();
+        final chunkIdx = (payload['chunk_index'] as num?)?.toInt() ?? 0;
+        final totalChunks = ((payload['total_chunks'] as num?)?.toInt() ?? 1).clamp(1, 10000);
+        final b64 = (payload['data_b64'] ?? '').toString();
+        final isAppUpdate = payload['is_app_update'] == true;
+        final buf = _downloadBuffers.putIfAbsent(tid, () => {});
+        buf[chunkIdx] = base64Decode(b64);
+        if (isAppUpdate && !_appUpdateProgressController.isClosed) {
+          _appUpdateProgressController.add((buf.length / totalChunks).clamp(0.0, 1.0));
+        }
+        if (buf.length >= totalChunks) {
+          final ordered = <int>[];
+          final keys = buf.keys.toList()..sort();
+          for (final k in keys) {
+            ordered.addAll(buf[k]!);
+          }
+          _downloadBuffers.remove(tid);
+          final bytes = Uint8List.fromList(ordered);
+          if (isAppUpdate) {
+            _appUpdateBytesController.add(bytes);
+          } else {
+            _downloadedFileController.add({
+              'name': filename,
+              'bytes': bytes,
+            });
+          }
+        }
       } else if (msgType == 'frame') {
         final b64 = payload['data_b64'] as String?;
         final meta = (payload['meta'] as Map<String, dynamic>?) ?? {};
@@ -243,6 +301,85 @@ class RelayClient {
       senderId: dev.deviceId,
       targetId: dev.hostId,
       payload: {},
+    );
+  }
+
+  /// Send any file (image, video, APK, document) in 192KB chunks to the connected laptop
+  /// and copy it to the Windows clipboard for instant Ctrl+V paste.
+  Future<int> sendFileTransfer(
+    String filename,
+    Uint8List bytes, {
+    bool copyToClipboard = true,
+  }) async {
+    final dev = _activeDevice;
+    if (dev == null || _state != RelayConnectionState.connected) {
+      throw StateError('Not connected to a PC');
+    }
+    const chunkSize = 192 * 1024;
+    final totalChunks = (bytes.length / chunkSize).ceil().clamp(1, 10000);
+    final transferId = 'ft-${DateTime.now().millisecondsSinceEpoch}';
+    for (var i = 0; i < totalChunks; i++) {
+      final start = i * chunkSize;
+      final end = (start + chunkSize > bytes.length) ? bytes.length : start + chunkSize;
+      final slice = bytes.sublist(start, end);
+      _sendEnvelope(
+        msgType: 'file_transfer',
+        senderId: dev.deviceId,
+        targetId: dev.hostId,
+        payload: {
+          'transfer_id': transferId,
+          'filename': filename,
+          'chunk_index': i,
+          'total_chunks': totalChunks,
+          'data_b64': base64Encode(slice),
+          'copy_to_clipboard': copyToClipboard,
+        },
+      );
+      if (i + 1 < totalChunks) {
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+      }
+    }
+    return bytes.length;
+  }
+
+  void requestPcFiles({String folder = 'Downloads'}) {
+    final dev = _activeDevice;
+    if (dev == null || _state != RelayConnectionState.connected) return;
+    _sendEnvelope(
+      msgType: 'list_pc_files',
+      senderId: dev.deviceId,
+      targetId: dev.hostId,
+      payload: {'folder': folder},
+    );
+  }
+
+  void requestFileDownload(String filePath, {bool fromClipboard = false}) {
+    final dev = _activeDevice;
+    if (dev == null || _state != RelayConnectionState.connected) return;
+    _sendEnvelope(
+      msgType: 'request_file_transfer',
+      senderId: dev.deviceId,
+      targetId: dev.hostId,
+      payload: {
+        'transfer_id': 'dl-${DateTime.now().millisecondsSinceEpoch}',
+        'path': filePath,
+        'from_clipboard': fromClipboard,
+      },
+    );
+  }
+
+  void requestAppUpdateOverRelay() {
+    final dev = _activeDevice;
+    if (dev == null || _state != RelayConnectionState.connected) {
+      throw StateError('Not connected to PC');
+    }
+    _sendEnvelope(
+      msgType: 'request_app_update',
+      senderId: dev.deviceId,
+      targetId: dev.hostId,
+      payload: {
+        'transfer_id': 'apk-${DateTime.now().millisecondsSinceEpoch}',
+      },
     );
   }
 

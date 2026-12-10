@@ -71,40 +71,41 @@ class VoiceScreen extends StatefulWidget {
 
 class _VoiceScreenState extends State<VoiceScreen> {
   static const _btChannel = MethodChannel('com.mediazzhub.mh_assistant/bluetooth');
-  static const List<String> _models = [
-    'gemini-3.5-flash-lite',
-    'gemini-3.5-flash',
-    'gemini-3.0-flash',
-    'gemini-2.5-flash-lite',
-    'gemini-2.5-pro',
-    'gemini-2.0-flash',
-  ];
-  static const List<String> _languages = ['Hinglish', 'Hindi', 'English'];
+  static const String _fixedModel = 'gemini-3.5-flash-lite';
+  static const String _autoLanguage = 'Auto';
 
   bool _isHoldingMic = false;
   bool _liveMode = false;
+  bool _alwaysMicOn = false;
   bool _isSpeaking = false;
   bool _isMuted = false;
   bool _continuousMode = true;
   bool _ttsEnabled = true;
   bool _sttAvailable = false;
-  bool _btScoOn = false;
+  String _micSource = 'phone';
+  String _micDeviceName = 'Phone Mic';
   bool _waitingReply = false;
-  double _speechRate = 0.5;
-  double _speechPitch = 1.0;
+  bool _pendingApproval = false;
+  double _speechRate = 0.48;
+  double _speechPitch = 1.05;
   String _livePartialText = '';
-  List<Map<String, dynamic>> _btDevices = [];
+  String _accumulatedSpeech = '';
+  DateTime? _lastAutoSentAt;
 
-  String _selectedModel = 'gemini-3.5-flash-lite';
-  String _selectedLanguage = 'Hinglish';
+  String _detectReplyLocale(String text) {
+    return RegExp(r'[\u0900-\u097F]').hasMatch(text) ? 'hi-IN' : 'en-IN';
+  }
   late String _displayUserName;
 
   final _transcriptController = TextEditingController();
   final _scrollController = ScrollController();
   final List<VoiceHistoryEntry> _history = [];
+  List<Map<String, dynamic>> _chatSessions = [];
+  String _activeSessionId = 'chat-${DateTime.now().millisecondsSinceEpoch}';
   final SpeechToText _stt = SpeechToText();
   final FlutterTts _tts = FlutterTts();
-  Timer? _slowTimer;
+  Timer? _silenceSendTimer;
+  Timer? _micSourceTimer;
 
   String get _pcDisplayName {
     final host = widget.connectedHostName?.trim() ?? '';
@@ -117,19 +118,21 @@ class _VoiceScreenState extends State<VoiceScreen> {
     _displayUserName = widget.userName;
     _loadHistory();
     _initAudio();
-    _refreshBluetooth();
+    _refreshMicSource();
+    _micSourceTimer = Timer.periodic(const Duration(seconds: 4), (_) => _refreshMicSource());
     _tts.setCompletionHandler(() {
       if (!mounted) return;
       setState(() => _isSpeaking = false);
-      if (_liveMode && _continuousMode && !_isMuted && !_waitingReply) {
+      if ((_liveMode || _alwaysMicOn) && _continuousMode && !_isMuted && !_waitingReply) {
         _startListening();
       }
     });
     widget.spokenResponseStream?.listen((reply) async {
-      _slowTimer?.cancel();
       if (!mounted || reply.text.isEmpty) return;
       setState(() {
         _waitingReply = false;
+        final lower = reply.text.toLowerCase();
+        _pendingApproval = lower.contains('haan approve') || lower.contains('risky action');
         if (_history.isNotEmpty) {
           final last = _history.last;
           _history[_history.length - 1] = VoiceHistoryEntry(
@@ -161,14 +164,14 @@ class _VoiceScreenState extends State<VoiceScreen> {
             await _stopListening();
           }
           setState(() => _isSpeaking = true);
-          await _tts.setLanguage(_selectedLanguage == 'Hindi' ? 'hi-IN' : 'en-IN');
+          await _tts.setLanguage(_detectReplyLocale(reply.text));
           await _tts.setSpeechRate(_speechRate);
           await _tts.setPitch(_speechPitch);
           await _tts.speak(reply.text);
         } catch (_) {
           if (mounted) setState(() => _isSpeaking = false);
         }
-      } else if (_liveMode && _continuousMode && !_isMuted) {
+      } else if ((_liveMode || _alwaysMicOn) && _continuousMode && !_isMuted) {
         _startListening();
       }
     });
@@ -190,61 +193,234 @@ class _VoiceScreenState extends State<VoiceScreen> {
     try {
       final raw = await _btChannel.invokeMethod<String>('loadChatHistory');
       if (raw != null && raw.isNotEmpty && mounted) {
-        final list = jsonDecode(raw) as List<dynamic>;
-        setState(() {
-          _history
-            ..clear()
-            ..addAll(
-              list
+        final decoded = jsonDecode(raw);
+        if (decoded is Map<String, dynamic>) {
+          final rawSessions = (decoded['sessions'] as List<dynamic>?) ?? [];
+          _chatSessions = rawSessions
+              .whereType<Map>()
+              .map((m) => Map<String, dynamic>.from(m))
+              .toList();
+          final activeId = (decoded['activeId'] ?? '').toString();
+          if (activeId.isNotEmpty) _activeSessionId = activeId;
+          final current = _chatSessions.firstWhere(
+            (s) => s['id'] == _activeSessionId,
+            orElse: () => _chatSessions.isNotEmpty ? _chatSessions.first : {},
+          );
+          final msgs = (current['messages'] as List<dynamic>?) ?? [];
+          setState(() {
+            _history
+              ..clear()
+              ..addAll(msgs
                   .whereType<Map>()
-                  .map((m) => VoiceHistoryEntry.fromJson(Map<String, dynamic>.from(m))),
-            );
-        });
-        _scrollToBottom();
+                  .map((m) => VoiceHistoryEntry.fromJson(Map<String, dynamic>.from(m))));
+          });
+          _scrollToBottom();
+        } else if (decoded is List) {
+          setState(() {
+            _history
+              ..clear()
+              ..addAll(
+                decoded
+                    .whereType<Map>()
+                    .map((m) => VoiceHistoryEntry.fromJson(Map<String, dynamic>.from(m))),
+              );
+          });
+          _scrollToBottom();
+        }
       }
     } catch (_) {}
   }
 
   Future<void> _saveHistory() async {
     try {
-      final encoded = jsonEncode(_history.reversed.take(80).toList().reversed.map((e) => e.toJson()).toList());
+      if (_history.isNotEmpty) {
+        final firstMsg = _history.first.transcript.isNotEmpty
+            ? _history.first.transcript
+            : _history.first.response;
+        final title = firstMsg.length > 38 ? '${firstMsg.substring(0, 38)}…' : firstMsg;
+        final sessionObj = {
+          'id': _activeSessionId,
+          'title': title.isEmpty ? 'Chat' : title,
+          'updatedAt': DateTime.now().toIso8601String(),
+          'messages': _history.reversed.take(80).toList().reversed.map((e) => e.toJson()).toList(),
+        };
+        _chatSessions.removeWhere((s) => s['id'] == _activeSessionId);
+        _chatSessions.insert(0, sessionObj);
+        if (_chatSessions.length > 40) {
+          _chatSessions = _chatSessions.sublist(0, 40);
+        }
+      }
+      final encoded = jsonEncode({
+        'activeId': _activeSessionId,
+        'sessions': _chatSessions,
+      });
       await _btChannel.invokeMethod('saveChatHistory', {'data': encoded});
     } catch (_) {}
   }
 
   Future<void> _newChat() async {
-    setState(() => _history.clear());
+    await _saveHistory();
+    setState(() {
+      _activeSessionId = 'chat-${DateTime.now().millisecondsSinceEpoch}';
+      _history.clear();
+    });
     await _saveHistory();
   }
 
-  Future<void> _refreshBluetooth() async {
+  void _openPreviousChats() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF141418),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => SafeArea(
+          child: SizedBox(
+            height: MediaQuery.of(ctx).size.height * 0.6,
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 12, 8),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.history, size: 20, color: Colors.white),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'Previous Chats',
+                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: Colors.white),
+                        ),
+                      ),
+                      TextButton.icon(
+                        onPressed: () {
+                          Navigator.of(ctx).pop();
+                          _newChat();
+                        },
+                        icon: const Icon(Icons.add, size: 18),
+                        label: const Text('New Chat'),
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: _chatSessions.isEmpty
+                      ? const Center(
+                          child: Text(
+                            'No previous chats saved yet.',
+                            style: TextStyle(color: MhTheme.mutedGrey),
+                          ),
+                        )
+                      : ListView.builder(
+                          itemCount: _chatSessions.length,
+                          itemBuilder: (_, idx) {
+                            final s = _chatSessions[idx];
+                            final sid = (s['id'] ?? '').toString();
+                            final title = (s['title'] ?? 'Chat').toString();
+                            final isCurrent = sid == _activeSessionId;
+                            return ListTile(
+                              leading: Icon(
+                                Icons.chat_bubble_outline,
+                                color: isCurrent ? const Color(0xFF3B82F6) : Colors.white70,
+                              ),
+                              title: Text(
+                                title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(color: Colors.white),
+                              ),
+                              trailing: IconButton(
+                                icon: const Icon(Icons.delete_outline, color: Colors.redAccent, size: 20),
+                                onPressed: () async {
+                                  _chatSessions.removeAt(idx);
+                                  if (isCurrent) _history.clear();
+                                  setSheetState(() {});
+                                  setState(() {});
+                                  await _saveHistory();
+                                },
+                              ),
+                              onTap: () {
+                                final msgs = (s['messages'] as List<dynamic>?) ?? [];
+                                setState(() {
+                                  _activeSessionId = sid;
+                                  _history
+                                    ..clear()
+                                    ..addAll(msgs.whereType<Map>().map(
+                                          (m) => VoiceHistoryEntry.fromJson(Map<String, dynamic>.from(m)),
+                                        ));
+                                });
+                                Navigator.of(ctx).pop();
+                                _scrollToBottom();
+                              },
+                            );
+                          },
+                        ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openHowToUse() {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF141418),
+        title: const Text(
+          'How to Use MH Assistant',
+          style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
+        ),
+        content: const SingleChildScrollView(
+          child: Text(
+            'ENGLISH:\n'
+            '1. Pair PC: Open Devices tab, tap Pair PC & scan QR or enter 6-digit code.\n'
+            '2. Voice / Siya: Tap the 3D Voice Orb or say "Hello Siya" — speak in Hindi, Hinglish, or English to run tasks on your PC immediately.\n'
+            '3. Remote & Files: Use Remote tab to view/scroll PC screen, Send File, or Receive File.\n\n'
+            'हिंदी / HINGLISH:\n'
+            '1. PC Pair Karein: Devices tab mein Pair PC dabakar QR scan karein ya 6-digit code daalein.\n'
+            '2. Voice / Siya: 3D Voice Orb dabayein ya "Hello Siya" bolein — Hindi, Hinglish ya English mein command dein, PC par kaam turant hoga.\n'
+            '3. Remote & Files: Remote tab se PC screen dekhein, scroll karein, aur Send/Receive File karein.',
+            style: TextStyle(color: Color(0xFFE2E8F0), fontSize: 13, height: 1.45),
+          ),
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Got it'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _refreshMicSource() async {
     try {
-      final res = await _btChannel.invokeMapMethod<String, dynamic>('getDevices');
+      final res = await _btChannel.invokeMapMethod<String, dynamic>('getMicSource');
       if (res != null && mounted) {
-        final devs = (res['devices'] as List<dynamic>? ?? [])
-            .whereType<Map>()
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList();
         setState(() {
-          _btScoOn = res['scoOn'] == true;
-          _btDevices = devs;
+          _micSource = (res['source'] ?? 'phone').toString();
+          _micDeviceName = (res['deviceName'] ?? 'Phone Mic').toString();
         });
       }
     } catch (_) {}
   }
 
-  Future<void> _toggleBtAudio() async {
-    final target = !_btScoOn;
-    try {
-      await _btChannel.invokeMethod('setBluetoothSco', {'enable': target});
-      if (mounted) setState(() => _btScoOn = target);
-    } catch (_) {}
-  }
-
-  Future<void> _openBtSettings() async {
-    try {
-      await _btChannel.invokeMethod('openBluetoothSettings');
-    } catch (_) {}
+  void _toggleAlwaysMic() {
+    setState(() {
+      _alwaysMicOn = !_alwaysMicOn;
+      if (_alwaysMicOn) {
+        _isMuted = false;
+        _liveMode = true;
+      } else {
+        _liveMode = false;
+      }
+    });
+    if (_alwaysMicOn) {
+      _startListening();
+    } else {
+      _silenceSendTimer?.cancel();
+      _stopListening();
+    }
   }
 
   Future<void> _initAudio() async {
@@ -254,9 +430,9 @@ class _VoiceScreenState extends State<VoiceScreen> {
           if (!mounted) return;
           if (status == 'notListening' || status == 'done') {
             setState(() => _isHoldingMic = false);
-            if (_liveMode && _continuousMode && !_isMuted && !_isSpeaking && !_waitingReply) {
-              Future.delayed(const Duration(milliseconds: 350), () {
-                if (mounted && _liveMode && !_isMuted && !_isSpeaking && !_waitingReply && !_isHoldingMic) {
+            if ((_liveMode || _alwaysMicOn) && !_isMuted && !_isSpeaking) {
+              Future.delayed(const Duration(milliseconds: 250), () {
+                if (mounted && (_liveMode || _alwaysMicOn) && !_isMuted && !_isSpeaking && !_isHoldingMic) {
                   _startListening();
                 }
               });
@@ -268,16 +444,52 @@ class _VoiceScreenState extends State<VoiceScreen> {
           setState(() => _isHoldingMic = false);
         },
       );
-      await _tts.setLanguage(_selectedLanguage == 'Hindi' ? 'hi-IN' : 'en-IN');
-      await _tts.setSpeechRate(0.5);
+      await _applyNaturalTtsVoice();
     } catch (_) {
       _sttAvailable = false;
     }
   }
 
+  Future<void> _applyNaturalTtsVoice() async {
+    try {
+      const targetLang = 'en-IN';
+      await _tts.setLanguage(targetLang);
+      await _tts.setSpeechRate(_speechRate);
+      await _tts.setPitch(_speechPitch);
+      final rawVoices = await _tts.getVoices;
+      if (rawVoices is List) {
+        final voices = rawVoices.whereType<Map>().toList();
+        const langPrefix = 'en';
+        final preferred = voices.firstWhere(
+          (v) {
+            final loc = (v['locale'] ?? '').toString().toLowerCase();
+            final name = (v['name'] ?? '').toString().toLowerCase();
+            return loc.startsWith(langPrefix) &&
+                loc.contains('in') &&
+                (name.contains('network') || name.contains('wavenet') || name.contains('neural'));
+          },
+          orElse: () => voices.firstWhere(
+            (v) {
+              final loc = (v['locale'] ?? '').toString().toLowerCase();
+              return loc.startsWith(langPrefix) && loc.contains('in');
+            },
+            orElse: () => <dynamic, dynamic>{},
+          ),
+        );
+        if (preferred.isNotEmpty && preferred['name'] != null && preferred['locale'] != null) {
+          await _tts.setVoice({
+            'name': preferred['name'].toString(),
+            'locale': preferred['locale'].toString(),
+          });
+        }
+      }
+    } catch (_) {}
+  }
+
   @override
   void dispose() {
-    _slowTimer?.cancel();
+    _silenceSendTimer?.cancel();
+    _micSourceTimer?.cancel();
     _stt.stop();
     _tts.stop();
     _transcriptController.dispose();
@@ -285,7 +497,18 @@ class _VoiceScreenState extends State<VoiceScreen> {
     super.dispose();
   }
 
-  String get _sttLocaleId => _selectedLanguage == 'Hindi' ? 'hi_IN' : 'en_IN';
+  String get _sttLocaleId => 'en_IN';
+
+  void _scheduleAutoSendAfterSilence({bool isFinal = false}) {
+    _silenceSendTimer?.cancel();
+    _silenceSendTimer = Timer(Duration(milliseconds: isFinal ? 150 : 2000), () {
+      if (!mounted) return;
+      final text = _transcriptController.text.trim();
+      if (text.isNotEmpty) {
+        _sendTranscript(fromAutoSilence: true);
+      }
+    });
+  }
 
   Future<void> _startListening() async {
     if (_isSpeaking) {
@@ -307,23 +530,26 @@ class _VoiceScreenState extends State<VoiceScreen> {
             partialResults: true,
             listenMode: ListenMode.dictation,
             localeId: _sttLocaleId,
-            listenFor: const Duration(seconds: 30),
-            pauseFor: const Duration(seconds: 2),
+            listenFor: const Duration(minutes: 5),
+            pauseFor: const Duration(seconds: 10),
           ),
           onResult: (res) {
             if (!mounted) return;
-            final words = res.recognizedWords;
+            final words = res.recognizedWords.trim();
+            if (words.isEmpty) return;
+            final combined = _accumulatedSpeech.isEmpty ? words : '$_accumulatedSpeech $words';
             setState(() {
-              _livePartialText = words;
-              _transcriptController.text = words;
+              _livePartialText = combined;
+              _transcriptController.text = combined;
               _transcriptController.selection = TextSelection.fromPosition(
                 TextPosition(offset: _transcriptController.text.length),
               );
             });
-            if (res.finalResult && words.trim().isNotEmpty) {
-              _stopListening();
-              _sendTranscript();
+            if (res.finalResult) {
+              _accumulatedSpeech = combined;
             }
+            // Send quickly (1.2s) once STT finalizes, or after 3s silence mid-sentence.
+            _scheduleAutoSendAfterSilence(isFinal: res.finalResult);
           },
         );
       } catch (_) {
@@ -348,18 +574,21 @@ class _VoiceScreenState extends State<VoiceScreen> {
       _isMuted = !_isMuted;
       if (_isMuted) {
         _liveMode = false;
+        _alwaysMicOn = false;
       }
     });
     if (_isMuted) {
+      _silenceSendTimer?.cancel();
       _stopListening();
     }
   }
 
   Future<void> _interruptAndStop() async {
-    _slowTimer?.cancel();
+    _silenceSendTimer?.cancel();
     widget.onCancelCommand();
     setState(() {
       _liveMode = false;
+      _alwaysMicOn = false;
       _isSpeaking = false;
       _waitingReply = false;
     });
@@ -431,7 +660,7 @@ class _VoiceScreenState extends State<VoiceScreen> {
     }
     if (_isSpeaking) {
       // Full-duplex barge-in: interrupt AI speech & listen to new command immediately!
-      _slowTimer?.cancel();
+      _silenceSendTimer?.cancel();
       widget.onCancelCommand();
       try {
         await _tts.stop();
@@ -455,67 +684,75 @@ class _VoiceScreenState extends State<VoiceScreen> {
     }
   }
 
-  void _sendTranscript() {
+  Future<void> _sendTranscript({bool fromAutoSilence = false}) async {
+    _silenceSendTimer?.cancel();
     final text = _transcriptController.text.trim();
+    _accumulatedSpeech = '';
     if (text.isEmpty) return;
-    _slowTimer?.cancel();
-    if (widget.onSubmitVoiceOptions != null) {
-      widget.onSubmitVoiceOptions!(text, _selectedModel, _selectedLanguage);
+
+    final now = DateTime.now();
+    final canAppendToLast = fromAutoSilence &&
+        _lastAutoSentAt != null &&
+        now.difference(_lastAutoSentAt!).inSeconds <= 10 &&
+        _history.isNotEmpty &&
+        _history.last.transcript.isNotEmpty;
+
+    final finalText = canAppendToLast ? '${_history.last.transcript} $text' : text;
+    if (fromAutoSilence) {
+      _lastAutoSentAt = now;
     } else {
-      widget.onSubmitCommand(text);
+      _lastAutoSentAt = null;
+    }
+
+    // Strip leading "hello siya" / "siya" if spoken directly into the active mic.
+    final strippedText = finalText
+        .replaceFirst(RegExp(r'^(hello\s+siya|hello\s+sia|siya|sia|हेलो\s+सिया|सिया)\b[\s,]*', caseSensitive: false), '')
+        .trim();
+    final cmdText = strippedText.isNotEmpty ? strippedText : finalText;
+
+    if (widget.onSubmitVoiceOptions != null) {
+      widget.onSubmitVoiceOptions!(cmdText, _fixedModel, _autoLanguage);
+    } else {
+      widget.onSubmitCommand(cmdText);
     }
     final initialReply = widget.isConnected
-        ? 'Thinking...'
-        : 'Queued locally (connect to PC to execute).';
+        ? 'Working on PC...'
+        : 'PC connected nahi hai.';
     if (!widget.isConnected && _ttsEnabled) {
       try {
-        _tts.setLanguage(_selectedLanguage == 'Hindi' ? 'hi-IN' : 'en-IN');
+        _tts.setLanguage(_detectReplyLocale(initialReply));
         _tts.speak(initialReply);
       } catch (_) {}
     }
     setState(() {
       _waitingReply = widget.isConnected;
       _livePartialText = '';
-      _history.add(
-        VoiceHistoryEntry(
-          transcript: text,
+      if (canAppendToLast) {
+        final last = _history.last;
+        _history[_history.length - 1] = VoiceHistoryEntry(
+          transcript: finalText,
           response: initialReply,
-          route: _classifyPreview(text),
+          route: _classifyPreview(finalText),
           senderName: _displayUserName,
           pcName: _pcDisplayName,
-          timestamp: DateTime.now(),
-        ),
-      );
+          timestamp: now,
+        );
+      } else {
+        _history.add(
+          VoiceHistoryEntry(
+            transcript: finalText,
+            response: initialReply,
+            route: _classifyPreview(finalText),
+            senderName: _displayUserName,
+            pcName: _pcDisplayName,
+            timestamp: now,
+          ),
+        );
+      }
       _transcriptController.clear();
     });
     _scrollToBottom();
     _saveHistory();
-
-    if (widget.isConnected) {
-      _slowTimer = Timer(const Duration(milliseconds: 2500), () async {
-        if (!mounted || !_waitingReply || _history.isEmpty) return;
-        const waitMsg = 'Thoda time lag raha hai, please wait...';
-        setState(() {
-          final last = _history.last;
-          if (last.response == 'Thinking...') {
-            _history[_history.length - 1] = VoiceHistoryEntry(
-              transcript: last.transcript,
-              response: waitMsg,
-              route: last.route,
-              senderName: last.senderName,
-              pcName: _pcDisplayName,
-              timestamp: last.timestamp,
-            );
-          }
-        });
-        if (_ttsEnabled && !_isSpeaking) {
-          try {
-            await _tts.setLanguage('en-IN');
-            await _tts.speak('Thoda time lag raha hai, please wait.');
-          } catch (_) {}
-        }
-      });
-    }
   }
 
   String _classifyPreview(String raw) {
@@ -537,7 +774,7 @@ class _VoiceScreenState extends State<VoiceScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final connectedBt = _btDevices.where((d) => d['connected'] == true).toList();
+    final isBtMic = _micSource == 'bluetooth';
     return Material(
       color: Colors.transparent,
       child: Column(
@@ -572,11 +809,11 @@ class _VoiceScreenState extends State<VoiceScreen> {
                     ),
                     Text(
                       _isHoldingMic
-                          ? 'Listening ($_selectedLanguage)...'
+                          ? 'Listening...'
                           : (_isSpeaking
                               ? 'Speaking...'
-                              : (connectedBt.isNotEmpty
-                                  ? 'BT: ${connectedBt.first['name']}'
+                              : (_alwaysMicOn
+                                  ? 'Always Mic ON • Auto-send after 3s'
                                   : (widget.isConnected ? 'Online • Voice Ready' : 'Offline • Connect PC'))),
                       style: TextStyle(
                         fontSize: 11,
@@ -589,13 +826,24 @@ class _VoiceScreenState extends State<VoiceScreen> {
                   ],
                 ),
               ),
+              Tooltip(
+                message: isBtMic ? 'Recording via $_micDeviceName' : 'Recording via Phone Mic',
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: Icon(
+                    isBtMic ? Icons.bluetooth_audio : Icons.phone_android,
+                    size: 18,
+                    color: isBtMic ? const Color(0xFF38BDF8) : MhTheme.mutedGrey,
+                  ),
+                ),
+              ),
               IconButton(
-                tooltip: _isMuted ? 'Unmute Mic' : 'Mute Mic',
-                onPressed: _toggleMute,
+                tooltip: _alwaysMicOn ? 'Always Mic: ON (Tap to turn OFF)' : 'Always Mic: OFF (Tap to turn ON)',
+                onPressed: _toggleAlwaysMic,
                 icon: Icon(
-                  _isMuted ? Icons.mic_off : Icons.mic_none,
+                  _alwaysMicOn ? Icons.mic : Icons.mic_none,
                   size: 20,
-                  color: _isMuted ? Colors.redAccent : null,
+                  color: _alwaysMicOn ? const Color(0xFF25D366) : (_isMuted ? Colors.redAccent : null),
                 ),
               ),
               IconButton(
@@ -609,13 +857,14 @@ class _VoiceScreenState extends State<VoiceScreen> {
                 icon: const Icon(Icons.tune, size: 20),
               ),
               IconButton(
-                tooltip: _btScoOn ? 'Bluetooth Audio ON' : 'Route to Bluetooth Earbuds/Watch',
-                onPressed: _toggleBtAudio,
-                icon: Icon(
-                  _btScoOn ? Icons.bluetooth_audio : Icons.bluetooth,
-                  size: 20,
-                  color: _btScoOn || connectedBt.isNotEmpty ? Colors.greenAccent : null,
-                ),
+                tooltip: 'Previous Chats',
+                onPressed: _openPreviousChats,
+                icon: const Icon(Icons.history, size: 20),
+              ),
+              IconButton(
+                tooltip: 'How to Use',
+                onPressed: _openHowToUse,
+                icon: const Icon(Icons.help_outline, size: 20),
               ),
               IconButton(
                 tooltip: 'New Chat',
@@ -679,23 +928,34 @@ class _VoiceScreenState extends State<VoiceScreen> {
                 Expanded(
                   child: Text(
                     _isMuted
-                        ? 'Mic Muted • Tap Mute icon to unmute'
+                        ? 'Mic Muted • Tap Always Mic to turn ON'
                         : (_isHoldingMic
-                            ? 'Listening ($_selectedLanguage)... Speak naturally'
+                            ? 'Listening... Auto-sends 3s after you stop'
                             : (_waitingReply
-                                ? 'Thinking & executing on $_pcDisplayName...'
+                                ? 'Working on $_pcDisplayName...'
                                 : (_isSpeaking
                                     ? 'Speaking... Tap Orb anytime to interrupt'
-                                    : (_liveMode
-                                        ? 'Live Voice Active • Tap Orb to stop'
-                                        : 'Tap 3D Voice Orb for Live Voice Chat')))),
+                                    : (_alwaysMicOn
+                                        ? 'Always Mic ON • Speak anytime'
+                                        : 'Tap 3D Voice Orb or Always Mic')))),
                     style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
                   ),
                 ),
-                IconButton(
-                  tooltip: 'Bluetooth Settings',
-                  onPressed: _openBtSettings,
-                  icon: const Icon(Icons.settings_bluetooth, size: 18),
+                TextButton.icon(
+                  onPressed: _toggleAlwaysMic,
+                  icon: Icon(
+                    _alwaysMicOn ? Icons.mic : Icons.mic_off,
+                    size: 16,
+                    color: _alwaysMicOn ? const Color(0xFF25D366) : MhTheme.mutedGrey,
+                  ),
+                  label: Text(
+                    _alwaysMicOn ? 'Mic ON' : 'Mic OFF',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: _alwaysMicOn ? const Color(0xFF25D366) : MhTheme.mutedGrey,
+                    ),
+                  ),
                 ),
               ],
             ),
@@ -705,42 +965,31 @@ class _VoiceScreenState extends State<VoiceScreen> {
         // WhatsApp-style Chat Messages Area
         Expanded(
           child: _history.isEmpty
-              ? ListView(
-                  padding: const EdgeInsets.all(16),
-                  children: [
-                    MhSurfaceCard(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'Great choice! Your smart AI voice assistant is ready to help you.',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w700,
-                              fontSize: 14,
-                              color: Colors.lightBlueAccent,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          const Text(
-                            'How to use Voice Chat:\n'
-                            '1. Connect your smartwatch, earbuds, headphones, or phone mic.\n'
-                            '2. Select your Primary Model and Language (Hindi, English, or Hinglish) below beside the mic.\n'
-                            '3. Tap the button below or the Mic to speak — what you say types live below, AI executes on your paired PC, and replies in Indian voice.',
-                            style: TextStyle(fontSize: 12, color: MhTheme.mutedGrey, height: 1.45),
-                          ),
-                          const SizedBox(height: 12),
-                          SizedBox(
-                            width: double.infinity,
-                            child: FilledButton.icon(
-                              onPressed: _toggleLiveVoice,
-                              icon: const Icon(Icons.mic),
-                              label: const Text("Let's operate your device through voice"),
-                            ),
-                          ),
-                        ],
-                      ),
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.mic_rounded,
+                          size: 48,
+                          color: Colors.white.withValues(alpha: 0.25),
+                        ),
+                        const SizedBox(height: 12),
+                        const Text(
+                          'Tap Voice Orb or type below to start',
+                          style: TextStyle(color: MhTheme.mutedGrey, fontSize: 13),
+                        ),
+                        const SizedBox(height: 14),
+                        OutlinedButton.icon(
+                          onPressed: _openHowToUse,
+                          icon: const Icon(Icons.help_outline, size: 18),
+                          label: const Text('How to Use (Hindi / English)'),
+                        ),
+                      ],
                     ),
-                  ],
+                  ),
                 )
               : ListView.builder(
                   controller: _scrollController,
@@ -854,113 +1103,92 @@ class _VoiceScreenState extends State<VoiceScreen> {
                 ),
         ),
 
-        // Bottom WhatsApp-style Bar: Model & Language dropdowns beside Mic + Text Box
+        if (_pendingApproval)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            color: const Color(0xFF2D1B1E),
+            child: Row(
+              children: [
+                const Icon(Icons.shield_outlined, color: Color(0xFFFBBF24), size: 18),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'Approval Required — Bolen ya tap karein:',
+                    style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () {
+                    setState(() => _pendingApproval = false);
+                    _transcriptController.text = 'haan approve';
+                    _sendTranscript();
+                  },
+                  child: const Text('Approve', style: TextStyle(color: Color(0xFF34D399))),
+                ),
+                TextButton(
+                  onPressed: () {
+                    setState(() => _pendingApproval = false);
+                    _transcriptController.text = 'nahi cancel';
+                    _sendTranscript();
+                  },
+                  child: const Text('Cancel', style: TextStyle(color: Color(0xFFF87171))),
+                ),
+              ],
+            ),
+          ),
+
+        // Bottom WhatsApp-style Bar: Mic + Text Box (auto language & single fast Gemini model)
         Container(
-          padding: const EdgeInsets.fromLTRB(10, 6, 10, 10),
+          padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
           decoration: BoxDecoration(
             color: MhTheme.elevatedCharcoal,
             border: Border(top: BorderSide(color: MhTheme.borderDark)),
           ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
+          child: Row(
             children: [
-              Row(
-                children: [
-                  Expanded(
-                    flex: 3,
-                    child: DropdownButtonFormField<String>(
-                      initialValue: _selectedModel,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Primary Model',
-                        isDense: true,
-                        contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                      ),
-                      items: _models
-                          .map((m) => DropdownMenuItem(
-                                value: m,
-                                child: Text(m, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11)),
-                              ))
-                          .toList(),
-                      onChanged: (v) {
-                        if (v != null) setState(() => _selectedModel = v);
-                      },
-                    ),
+              Expanded(
+                child: TextField(
+                  controller: _transcriptController,
+                  minLines: 1,
+                  maxLines: 3,
+                  decoration: InputDecoration(
+                    hintText: _isHoldingMic
+                        ? 'Listening... speaking will type here'
+                        : 'Message or tap Mic...',
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(24)),
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    flex: 2,
-                    child: DropdownButtonFormField<String>(
-                      initialValue: _selectedLanguage,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Language',
-                        isDense: true,
-                        contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                      ),
-                      items: _languages
-                          .map((l) => DropdownMenuItem(
-                                value: l,
-                                child: Text(l, style: const TextStyle(fontSize: 11)),
-                              ))
-                          .toList(),
-                      onChanged: (v) {
-                        if (v != null) {
-                          setState(() => _selectedLanguage = v);
-                          _tts.setLanguage(v == 'Hindi' ? 'hi-IN' : 'en-IN');
-                        }
-                      },
-                    ),
-                  ),
-                ],
+                  onSubmitted: (_) => _sendTranscript(),
+                ),
               ),
-              const SizedBox(height: 6),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _transcriptController,
-                      minLines: 1,
-                      maxLines: 3,
-                      decoration: InputDecoration(
-                        hintText: _isHoldingMic
-                            ? 'Listening... speaking will type here'
-                            : 'Message or tap Mic...',
-                        isDense: true,
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(24)),
-                      ),
-                      onSubmitted: (_) => _sendTranscript(),
-                    ),
+              const SizedBox(width: 6),
+              GestureDetector(
+                onTap: _toggleLiveVoice,
+                onLongPressStart: (_) => _startListening(),
+                onLongPressEnd: (_) => _stopListening(),
+                child: CircleAvatar(
+                  radius: 22,
+                  backgroundColor: (_isHoldingMic || _liveMode)
+                      ? const Color(0xFF25D366)
+                      : const Color(0xFF00A884),
+                  child: Icon(
+                    _isSpeaking
+                        ? Icons.graphic_eq
+                        : (_isHoldingMic ? Icons.mic : Icons.mic_none),
+                    color: Colors.white,
                   ),
-                  const SizedBox(width: 6),
-                  GestureDetector(
-                    onTap: _toggleLiveVoice,
-                    onLongPressStart: (_) => _startListening(),
-                    onLongPressEnd: (_) => _stopListening(),
-                    child: CircleAvatar(
-                      radius: 22,
-                      backgroundColor: (_isHoldingMic || _liveMode)
-                          ? const Color(0xFF25D366)
-                          : const Color(0xFF00A884),
-                      child: Icon(
-                        _isSpeaking
-                            ? Icons.graphic_eq
-                            : (_isHoldingMic ? Icons.mic : Icons.mic_none),
-                        color: Colors.white,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  CircleAvatar(
-                    radius: 22,
-                    backgroundColor: Colors.blueAccent,
-                    child: IconButton(
-                      icon: const Icon(Icons.send, color: Colors.white, size: 19),
-                      onPressed: _sendTranscript,
-                    ),
-                  ),
-                ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              CircleAvatar(
+                radius: 22,
+                backgroundColor: Colors.blueAccent,
+                child: IconButton(
+                  icon: const Icon(Icons.send, color: Colors.white, size: 19),
+                  onPressed: _sendTranscript,
+                ),
               ),
             ],
           ),

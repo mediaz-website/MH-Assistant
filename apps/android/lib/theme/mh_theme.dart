@@ -21,13 +21,40 @@ class MhTheme {
       useMaterial3: true,
       scaffoldBackgroundColor: blackSurface,
       colorScheme: const ColorScheme.dark(
-        primary: Colors.white,
-        onPrimary: Colors.black,
-        secondary: Color(0xFFD1D1D6),
-        onSecondary: Colors.black,
+        primary: electricBlue,
+        onPrimary: Colors.white,
+        secondary: Color(0xFF10B981),
+        onSecondary: Colors.white,
         surface: charcoalSurface,
-        onSurface: Colors.white,
+        onSurface: Color(0xFFF8FAFC),
         outline: borderDark,
+      ),
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          backgroundColor: electricBlue,
+          foregroundColor: Colors.white,
+          elevation: 4,
+          shadowColor: Colors.black.withValues(alpha: 0.55),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        ),
+      ),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          foregroundColor: const Color(0xFFF8FAFC),
+          side: const BorderSide(color: Color(0xFF3F3F46)),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        ),
+      ),
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(
+          foregroundColor: const Color(0xFF93C5FD),
+        ),
+      ),
+      chipTheme: ChipThemeData(
+        backgroundColor: elevatedCharcoal,
+        selectedColor: electricBlue.withValues(alpha: 0.28),
+        labelStyle: const TextStyle(color: Color(0xFFF8FAFC), fontSize: 12),
+        side: const BorderSide(color: borderDark),
       ),
       appBarTheme: const AppBarTheme(
         backgroundColor: blackSurface,

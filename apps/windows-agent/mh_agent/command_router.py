@@ -27,16 +27,17 @@ from .config import AgentConfig
 
 
 _MODE_ACTIONS: dict[AccessMode, set[str]] = {
-    AccessMode.OBSERVER: {"system_status", "list_windows", "read_screen"},
+    AccessMode.OBSERVER: {"system_status", "list_windows", "read_screen", "web_fetch"},
     AccessMode.BASIC: {
-        "system_status", "list_windows", "read_screen",
-        "file_list", "file_read", "search_files", "launch_app",
+        "system_status", "list_windows", "read_screen", "web_fetch",
+        "file_list", "file_read", "search_files", "launch_app", "browser_open", "ai_tool_consult",
     },
     AccessMode.STANDARD: {
-        "system_status", "list_windows", "read_screen",
+        "system_status", "list_windows", "read_screen", "web_fetch",
         "file_list", "file_read", "search_files", "launch_app",
         "create_folder", "file_write", "file_rename", "file_move", "file_delete",
         "close_app", "focus_window", "gui_input",
+        "browser_open", "browser_automate", "clipboard_op", "ai_tool_consult",
     },
     AccessMode.ADVANCED: set(ALLOWLISTED_ACTIONS.keys()),
     AccessMode.FULL_OWNER: set(ALLOWLISTED_ACTIONS.keys()),
@@ -79,6 +80,8 @@ class CommandRouter:
         self.config = config
         self.audit = audit
         self._running_tasks: dict[str, asyncio.Task[ActionResult]] = {}
+        self._apps_cache: list[Any] = []
+        self._apps_cache_ts: float = 0.0
         self.access_mode: AccessMode = load_access_mode()
 
     def set_access_mode(self, mode: AccessMode) -> None:
@@ -289,6 +292,46 @@ class CommandRouter:
                 return {"focused": win["title"], "hwnd": hwnd}
         raise LookupError(f"No visible window matching '{query}'.")
 
+    def _bring_to_foreground(self, pid: int | None = None, title_hint: str = "") -> None:
+        """Bring a newly launched app/window to the foreground on Windows."""
+        if os.name != "nt":
+            return
+        try:
+            user32 = ctypes.windll.user32
+            user32.AllowSetForegroundWindow(-1)
+            time.sleep(0.35)
+            hint = title_hint.strip().lower()
+            target_hwnd: int | None = None
+
+            @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+            def _enum(hwnd: int, _lp: int) -> bool:
+                nonlocal target_hwnd
+                if not user32.IsWindowVisible(hwnd):
+                    return True
+                if pid is not None:
+                    win_pid = ctypes.c_ulong(0)
+                    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(win_pid))
+                    if int(win_pid.value) == pid and user32.GetWindowTextLengthW(hwnd) > 0:
+                        target_hwnd = hwnd
+                        return False
+                if hint and target_hwnd is None:
+                    length = user32.GetWindowTextLengthW(hwnd)
+                    if length > 0:
+                        buf = ctypes.create_unicode_buffer(length + 1)
+                        user32.GetWindowTextW(hwnd, buf, length + 1)
+                        if hint in buf.value.lower():
+                            target_hwnd = hwnd
+                            return False
+                return True
+
+            user32.EnumWindows(_enum, 0)
+            if target_hwnd:
+                user32.ShowWindow(target_hwnd, 9)  # SW_RESTORE
+                user32.BringWindowToTop(target_hwnd)
+                user32.SetForegroundWindow(target_hwnd)
+        except Exception:
+            pass
+
     def _handle_launch_app(self, params: dict[str, Any]) -> dict[str, Any]:
         app_key = str(params.get("app", "")).strip()
         if not app_key:
@@ -299,23 +342,38 @@ class CommandRouter:
         cmd = self.config.allowed_apps.get(low)
         if cmd:
             proc = subprocess.Popen(cmd, shell=False)  # noqa: S603
+            self._bring_to_foreground(pid=proc.pid, title_hint=low)
             return {"app": low, "pid": proc.pid, "verified": True}
 
-        # Dynamic discovery of installed Windows applications (Photoshop, Chrome, VS Code, etc.)
+        # Dynamic discovery of installed Windows applications (cached for fast launch)
         from .apps_discovery import discover_installed_apps, launch_discovered_app
 
-        apps = discover_installed_apps()
+        now_ts = time.monotonic()
+        if not self._apps_cache or (now_ts - self._apps_cache_ts) > 60.0:
+            self._apps_cache = discover_installed_apps()
+            self._apps_cache_ts = now_ts
+        apps = self._apps_cache
         match = next(
             (a for a in apps if low == a.name.lower() or low in a.name.lower() or low == a.app_id.lower()),
             None,
         )
+        if match is None:
+            apps = discover_installed_apps()
+            self._apps_cache = apps
+            self._apps_cache_ts = time.monotonic()
+            match = next(
+                (a for a in apps if low == a.name.lower() or low in a.name.lower() or low == a.app_id.lower()),
+                None,
+            )
         if match is not None:
             pid = launch_discovered_app(match)
+            self._bring_to_foreground(pid=pid, title_hint=match.name)
             return {"app": match.name, "pid": pid, "verified": True}
 
         which_exe = shutil.which(low) or shutil.which(f"{low}.exe")
         if which_exe:
             proc = subprocess.Popen([which_exe], shell=False)  # noqa: S603
+            self._bring_to_foreground(pid=proc.pid, title_hint=low)
             return {"app": low, "pid": proc.pid, "verified": True}
 
         # Common Windows browser/app paths fallback
@@ -336,6 +394,7 @@ class CommandRouter:
         for candidate in common_paths.get(low, []):
             if Path(candidate).exists():
                 proc = subprocess.Popen([candidate], shell=False)  # noqa: S603
+                self._bring_to_foreground(pid=proc.pid, title_hint=low)
                 return {"app": app_key, "pid": proc.pid, "verified": True}
 
         raise PermissionError(f"Application '{app_key}' was not found on this PC.")
@@ -493,3 +552,110 @@ class CommandRouter:
             raise PermissionError("Directory deletion is not permitted via file_delete.")
         target.unlink()
         return {"deleted": str(target), "verified": not target.exists()}
+
+    def _handle_browser_open(self, params: dict[str, Any]) -> dict[str, Any]:
+        import urllib.parse
+        import webbrowser
+
+        raw_url = str(params.get("url") or "").strip()
+        query = str(params.get("query") or params.get("search") or "").strip()
+        site_alias = str(params.get("site") or "").strip().lower()
+        presets = {
+            "whatsapp": "https://web.whatsapp.com/",
+            "whatsapp web": "https://web.whatsapp.com/",
+            "gmail": "https://mail.google.com/",
+            "youtube": "https://www.youtube.com/",
+            "google": "https://www.google.com/",
+            "chatgpt": "https://chatgpt.com/",
+            "gemini": "https://gemini.google.com/",
+            "claude": "https://claude.ai/",
+        }
+        if site_alias in presets and not raw_url:
+            raw_url = presets[site_alias]
+        if not raw_url and query:
+            raw_url = f"https://www.google.com/search?q={urllib.parse.quote_plus(query)}"
+        if not raw_url:
+            raise ValueError("Missing 'url', 'site', or 'query' parameter.")
+        if not raw_url.startswith(("http://", "https://")):
+            raw_url = f"https://{raw_url}"
+        opened = webbrowser.open(raw_url)
+        return {"url": raw_url, "opened": bool(opened), "verified": True}
+
+    def _handle_browser_automate(self, params: dict[str, Any]) -> dict[str, Any]:
+        from .input_controller import InputController, WindowsInputBackend
+
+        op = str(params.get("operation") or params.get("op") or "").strip().lower()
+        ctrl = InputController(WindowsInputBackend())
+        hotkey_map = {
+            "new_tab": "ctrl+t",
+            "close_tab": "ctrl+w",
+            "refresh": "ctrl+r",
+            "back": "alt+left",
+            "forward": "alt+right",
+            "find": "ctrl+f",
+            "address_bar": "ctrl+l",
+            "history": "ctrl+h",
+            "downloads": "ctrl+j",
+        }
+        if op == "navigate":
+            url = str(params.get("url") or "").strip()
+            if not url:
+                raise ValueError("Missing 'url' for navigate operation.")
+            ctrl.apply_event(InputEvent(event_type=InputEventType.HOTKEY, key="ctrl+l"))
+            ctrl.apply_event(InputEvent(event_type=InputEventType.KEY_TEXT, text=url))
+            ctrl.apply_event(InputEvent(event_type=InputEventType.KEY_PRESS, key="enter"))
+            return {"operation": op, "url": url, "verified": True}
+        if op in hotkey_map:
+            ctrl.apply_event(InputEvent(event_type=InputEventType.HOTKEY, key=hotkey_map[op]))
+            return {"operation": op, "hotkey": hotkey_map[op], "verified": True}
+        raise ValueError(f"Unsupported browser operation: {op}")
+
+    def _handle_clipboard_op(self, params: dict[str, Any]) -> dict[str, Any]:
+        mode = str(params.get("mode") or params.get("op") or "get").strip().lower()
+        if mode == "set":
+            text = str(params.get("text") or "")
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", "Set-Clipboard -Value $input"],
+                input=text,
+                text=True,
+                capture_output=True,
+                timeout=5,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            return {"mode": "set", "length": len(text), "verified": proc.returncode == 0}
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", "Get-Clipboard -Raw"],
+            text=True,
+            capture_output=True,
+            timeout=5,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return {"mode": "get", "text": (proc.stdout or "")[:8192], "verified": proc.returncode == 0}
+
+    def _handle_web_fetch(self, params: dict[str, Any]) -> dict[str, Any]:
+        import html
+        import re
+        import urllib.request
+
+        url = str(params.get("url") or "").strip()
+        if not url.startswith(("http://", "https://")):
+            raise ValueError("URL must start with http:// or https://")
+        req = urllib.request.Request(url, headers={"User-Agent": "MH-Assistant/2.03"})
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            raw = resp.read(262144).decode("utf-8", errors="replace")
+        title_m = re.search(r"<title[^>]*>(.*?)</title>", raw, re.IGNORECASE | re.DOTALL)
+        title = html.unescape(title_m.group(1)).strip() if title_m else ""
+        text = re.sub(r"<script.*?</script>|<style.*?</style>", " ", raw, flags=re.IGNORECASE | re.DOTALL)
+        text = re.sub(r"<[^>]+>", " ", text)
+        text = re.sub(r"\s+", " ", html.unescape(text)).strip()[:4000]
+        return {"url": url, "title": title, "text": text, "verified": True}
+
+    def _handle_ai_tool_consult(self, params: dict[str, Any]) -> dict[str, Any]:
+        from .ai_tools import AIToolsManager
+
+        tool = str(params.get("tool") or "gemini").strip().lower()
+        prompt = str(params.get("prompt") or "").strip()
+        mgr = AIToolsManager()
+        if not prompt:
+            return mgr.open_in_browser(tool)
+        return mgr.consult(tool, prompt, open_browser_fallback=bool(params.get("open_browser", True)))

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:speech_to_text/speech_to_text.dart';
@@ -13,6 +14,9 @@ class RemoteDesktopScreen extends StatefulWidget {
   final ValueChanged<QualityPreset> onChangeQuality;
   final ValueChanged<String> onVoiceCommand;
   final VoidCallback onDisconnect;
+  final VoidCallback? onResumeStream;
+  final Future<void> Function()? onSendFile;
+  final VoidCallback? onReceiveFile;
   final bool showOnScreenCursor;
   final double cursorScale;
 
@@ -25,6 +29,9 @@ class RemoteDesktopScreen extends StatefulWidget {
     required this.onChangeQuality,
     required this.onVoiceCommand,
     required this.onDisconnect,
+    this.onResumeStream,
+    this.onSendFile,
+    this.onReceiveFile,
     this.showOnScreenCursor = true,
     this.cursorScale = 1.0,
   });
@@ -33,9 +40,11 @@ class RemoteDesktopScreen extends StatefulWidget {
   State<RemoteDesktopScreen> createState() => _RemoteDesktopScreenState();
 }
 
-class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
+class _RemoteDesktopScreenState extends State<RemoteDesktopScreen>
+    with WidgetsBindingObserver {
   bool _touchEnabled = true;
   bool _touchpadEnabled = false;
+  bool _scrollMode = false;
   bool _voiceEnabled = true;
   bool _showKeyboard = false;
   bool _landscape = false;
@@ -54,11 +63,43 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
   String _prevTypedText = '';
   final TransformationController _transformCtrl = TransformationController();
   final SpeechToText _stt = SpeechToText();
+  DateTime _lastFrameAt = DateTime.now();
+  Timer? _streamWatchdog;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _initStt();
+    widget.onResumeStream?.call();
+    _streamWatchdog = Timer.periodic(const Duration(seconds: 4), (_) {
+      if (!mounted) return;
+      if (widget.connectionState == RelayConnectionState.connected &&
+          DateTime.now().difference(_lastFrameAt).inSeconds >= 4) {
+        widget.onResumeStream?.call();
+      }
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant RemoteDesktopScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.latestFrame?.frameId != oldWidget.latestFrame?.frameId) {
+      _lastFrameAt = DateTime.now();
+    }
+    if (widget.connectionState == RelayConnectionState.connected &&
+        oldWidget.connectionState != RelayConnectionState.connected) {
+      _lastFrameAt = DateTime.now();
+      widget.onResumeStream?.call();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        widget.connectionState == RelayConnectionState.connected) {
+      widget.onResumeStream?.call();
+    }
   }
 
   Future<void> _initStt() async {
@@ -76,6 +117,8 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _streamWatchdog?.cancel();
     _stt.stop();
     if (_landscape) {
       SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
@@ -97,14 +140,24 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
     if (_sttReady) {
       try {
         await _stt.listen(
-          listenOptions: SpeechListenOptions(localeId: 'en_IN'),
+          listenOptions: SpeechListenOptions(
+            localeId: 'en_IN',
+            partialResults: true,
+            listenMode: ListenMode.dictation,
+          ),
           onResult: (res) {
-            if (mounted) {
-              setState(() => _liveTranscript = res.recognizedWords);
+            if (!mounted) return;
+            setState(() => _liveTranscript = res.recognizedWords);
+            if (res.finalResult && res.recognizedWords.trim().isNotEmpty && _holdingMic) {
+              _releaseHoldMic();
             }
           },
         );
-      } catch (_) {}
+      } catch (_) {
+        if (mounted) setState(() => _holdingMic = false);
+      }
+    } else if (mounted) {
+      setState(() => _holdingMic = false);
     }
   }
 
@@ -315,6 +368,11 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                   ),
                   const SizedBox(width: 8),
                   IconButton(
+                    tooltip: 'Refresh Screen Stream',
+                    onPressed: isConnected ? widget.onResumeStream : null,
+                    icon: const Icon(Icons.refresh_rounded),
+                  ),
+                  IconButton(
                     tooltip: 'Keyboard Overlay',
                     isSelected: _showKeyboard,
                     onPressed: () =>
@@ -422,8 +480,39 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                     ),
                     label: Text('Typing: ${_showKeyboard ? "ON" : "OFF"}'),
                     selected: _showKeyboard,
-                    onSelected: (v) => setState(() => _showKeyboard = v),
+                    onSelected: (v) {
+                      setState(() => _showKeyboard = v);
+                      if (v) {
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          _typingFocusNode.requestFocus();
+                          SystemChannels.textInput.invokeMethod('TextInput.show');
+                        });
+                      }
+                    },
                   ),
+                  const SizedBox(width: 8),
+                  FilterChip(
+                    avatar: const Icon(Icons.swap_vert, size: 16),
+                    label: Text('Scroll: ${_scrollMode ? "ON" : "OFF"}'),
+                    selected: _scrollMode,
+                    onSelected: (v) => setState(() => _scrollMode = v),
+                  ),
+                  if (widget.onSendFile != null) ...[
+                    const SizedBox(width: 8),
+                    ActionChip(
+                      avatar: const Icon(Icons.upload_file, size: 16),
+                      label: const Text('Send File'),
+                      onPressed: isConnected ? () => widget.onSendFile!() : null,
+                    ),
+                  ],
+                  if (widget.onReceiveFile != null) ...[
+                    const SizedBox(width: 8),
+                    ActionChip(
+                      avatar: const Icon(Icons.download, size: 16),
+                      label: const Text('Receive File'),
+                      onPressed: isConnected ? widget.onReceiveFile : null,
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -443,7 +532,7 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                         Size(constraints.maxWidth, constraints.maxHeight);
                     return InteractiveViewer(
                       transformationController: _transformCtrl,
-                      panEnabled: true,
+                      panEnabled: !_scrollMode,
                       scaleEnabled: true,
                       minScale: 1.0,
                       maxScale: 5.0,
@@ -482,6 +571,21 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                             size,
                             button: 'right',
                           ),
+                          onVerticalDragUpdate: _scrollMode
+                              ? (d) {
+                                  final dy = (d.delta.dy * 3.0).round().clamp(-240, 240);
+                                  if (dy != 0) {
+                                    widget.onSendInput(
+                                      RemoteInputEvent(
+                                        eventType: 'mouse_scroll',
+                                        x: _cursorPos.dx,
+                                        y: _cursorPos.dy,
+                                        deltaY: dy,
+                                      ),
+                                    );
+                                  }
+                                }
+                              : null,
                           child: widget.latestFrame != null
                               ? Stack(
                                   fit: StackFit.expand,
@@ -783,6 +887,13 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                   right: 16,
                   bottom: 16,
                 child: GestureDetector(
+                  onTap: () {
+                    if (_holdingMic) {
+                      _releaseHoldMic();
+                    } else {
+                      _startHoldMic();
+                    }
+                  },
                   onLongPressStart: (_) => _startHoldMic(),
                   onLongPressEnd: (_) => _releaseHoldMic(),
                   child: AnimatedContainer(
@@ -869,8 +980,12 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen> {
                         controller: _textController,
                         focusNode: _typingFocusNode,
                         autofocus: true,
+                        onTap: () {
+                          _typingFocusNode.requestFocus();
+                          SystemChannels.textInput.invokeMethod('TextInput.show');
+                        },
                         decoration: const InputDecoration(
-                          hintText: 'Live typing to Windows (real-time)...',
+                          hintText: 'Tap to type to Windows...',
                           isDense: true,
                         ),
                         onChanged: _handleLiveTextChanged,

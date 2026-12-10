@@ -5,14 +5,20 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
+import subprocess
 import time
+import uuid
+from pathlib import Path
 from typing import Any
 
 import websockets
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QGuiApplication, QPixmap
 from PySide6.QtWidgets import (
+    QComboBox,
     QDialog,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -52,6 +58,8 @@ class _PcRelayWorker(QThread):
     apps_received = Signal(list)
     status_changed = Signal(str)
     task_update_received = Signal(str)
+    pc_files_received = Signal(dict)
+    file_received = Signal(str, str)
 
     def __init__(
         self,
@@ -68,6 +76,7 @@ class _PcRelayWorker(QThread):
         self._loop: asyncio.AbstractEventLoop | None = None
         self._ws: Any = None
         self._stop = False
+        self._dl_buffers: dict[str, dict[int, bytes]] = {}
 
     def run(self) -> None:
         self._loop = asyncio.new_event_loop()
@@ -116,6 +125,53 @@ class _PcRelayWorker(QThread):
                         summary = payload.get("message") or payload.get("status")
                         if summary:
                             self.task_update_received.emit(str(summary))
+                    elif mtype == "pc_files_list":
+                        self.pc_files_received.emit(payload)
+                    elif mtype == "file_transfer_download":
+                        tid = str(payload.get("transfer_id") or "dl")
+                        raw_name = str(payload.get("filename") or "received_file.bin")
+                        safe_name = Path(raw_name).name or "received_file.bin"
+                        c_idx = int(payload.get("chunk_index") or 0)
+                        total_c = max(1, int(payload.get("total_chunks") or 1))
+                        b64 = str(payload.get("data_b64") or "")
+                        try:
+                            c_bytes = base64.b64decode(b64)
+                        except Exception:
+                            c_bytes = b""
+                        buf = self._dl_buffers.setdefault(tid, {})
+                        buf[c_idx] = c_bytes
+                        if len(buf) >= total_c:
+                            ordered = b"".join(buf[i] for i in sorted(buf.keys()))
+                            self._dl_buffers.pop(tid, None)
+                            dest_dir = Path.home() / "Downloads" / "MH-Transfers"
+                            dest_dir.mkdir(parents=True, exist_ok=True)
+                            dest_path = dest_dir / safe_name
+                            if dest_path.exists():
+                                stem, suf = dest_path.stem, dest_path.suffix
+                                idx = 1
+                                while (dest_dir / f"{stem}_{idx}{suf}").exists():
+                                    idx += 1
+                                dest_path = dest_dir / f"{stem}_{idx}{suf}"
+                            dest_path.write_bytes(ordered)
+                            if os.name == "nt":
+                                try:
+                                    escaped = str(dest_path).replace("'", "''")
+                                    subprocess.run(
+                                        [
+                                            "powershell",
+                                            "-NoProfile",
+                                            "-WindowStyle",
+                                            "Hidden",
+                                            "-Command",
+                                            f"Set-Clipboard -Path '{escaped}'",
+                                        ],
+                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                                        timeout=6,
+                                        check=False,
+                                    )
+                                except Exception:
+                                    pass
+                            self.file_received.emit(dest_path.name, str(dest_path))
         except Exception as exc:  # noqa: BLE001
             self.status_changed.emit(f"Disconnected: {exc}")
 
@@ -155,7 +211,29 @@ class _RemoteScreenCanvas(QLabel):
         self.setMinimumSize(720, 480)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setAcceptDrops(True)
         self.setStyleSheet("background: #000000; border: 1px solid #2C2C32;")
+
+    def dragEnterEvent(self, event) -> None:  # type: ignore[override]
+        if event.mimeData().hasUrls() and any(
+            u.isLocalFile() and Path(u.toLocalFile()).is_file()
+            for u in event.mimeData().urls()
+        ):
+            event.acceptProposedAction()
+            return
+        super().dragEnterEvent(event)
+
+    def dropEvent(self, event) -> None:  # type: ignore[override]
+        paths = [
+            Path(u.toLocalFile())
+            for u in event.mimeData().urls()
+            if u.isLocalFile() and Path(u.toLocalFile()).is_file()
+        ]
+        if paths:
+            self._dialog._send_file_paths_to_remote(paths)
+            event.acceptProposedAction()
+            return
+        super().dropEvent(event)
 
     def update_frame_pixmap(self, pix: QPixmap) -> None:
         self._frame_size = (max(1, pix.width()), max(1, pix.height()))
@@ -302,7 +380,10 @@ class RemotePcControlDialog(QDialog):
         self._is_fullscreen = False
         self.setWindowTitle(f"MH Assistant • Remote PC: {self._target_host_name}")
         self.resize(1280, 760)
+        self.setAcceptDrops(True)
         self.setStyleSheet("background-color: #000000; color: #FFFFFF;")
+        self._receive_picker: QDialog | None = None
+        self._receive_list: QListWidget | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -329,6 +410,29 @@ class RemotePcControlDialog(QDialog):
             "border-radius: 6px; padding: 4px 10px; font-size: 15px; font-weight: 600; }"
             "QPushButton:hover { background: #DC2626; color: #FFFFFF; }"
         )
+
+        self.send_file_btn = QPushButton("📤 Send File")
+        self.send_file_btn.setToolTip("Transfer any file to remote PC & copy to clipboard (or drag & drop onto screen)")
+        self.send_file_btn.setStyleSheet(icon_btn_style)
+        self.send_file_btn.clicked.connect(self._send_file_to_remote)
+        top_row.addWidget(self.send_file_btn)
+
+        self.receive_file_btn = QPushButton("📥 Receive File")
+        self.receive_file_btn.setToolTip("Browse & download a file from remote PC to this PC")
+        self.receive_file_btn.setStyleSheet(icon_btn_style)
+        self.receive_file_btn.clicked.connect(self._open_receive_file_dialog)
+        top_row.addWidget(self.receive_file_btn)
+
+        self.quality_combo = QComboBox(self)
+        self.quality_combo.setToolTip("Remote Display Quality (Auto / 1080p / 720p / 480p)")
+        self.quality_combo.addItems(["Auto", "1080p", "720p", "480p"])
+        self.quality_combo.setStyleSheet(
+            "QComboBox { background: #27272A; color: #E4E4E7; border: 1px solid #3F3F46; "
+            "border-radius: 6px; padding: 4px 10px; font-size: 12px; font-weight: 600; }"
+            "QComboBox QAbstractItemView { background: #18181B; color: #FFFFFF; selection-background-color: #059669; }"
+        )
+        self.quality_combo.currentTextChanged.connect(self._on_quality_changed)
+        top_row.addWidget(self.quality_combo)
 
         self.min_btn = QPushButton("—")
         self.min_btn.setToolTip("Minimize")
@@ -393,6 +497,8 @@ class RemotePcControlDialog(QDialog):
         self._worker.task_update_received.connect(
             lambda msg: self.status_lbl.setText(f"Remote: {msg}")
         )
+        self._worker.pc_files_received.connect(self._on_pc_files_received)
+        self._worker.file_received.connect(self._on_file_received)
         self._worker.frame_received.connect(self._update_frame)
         self._worker.start()
         self._enter_fullscreen()
@@ -444,8 +550,154 @@ class RemotePcControlDialog(QDialog):
         self.setWindowFlags(Qt.WindowType.Window)
         self.showMaximized()
 
+    def _on_quality_changed(self, label: str) -> None:
+        presets: dict[str, tuple[str, int, int, int]] = {
+            "Auto": ("Auto", 1280, 720, 20),
+            "1080p": ("1080p", 1920, 1080, 30),
+            "720p": ("720p", 1280, 720, 25),
+            "480p": ("480p Saver", 854, 480, 10),
+        }
+        preset_label, w, h, fps = presets.get(label, presets["Auto"])
+        self._worker.send_command(
+            "stream_quality",
+            {"preset": preset_label, "width": w, "height": h, "fps": fps},
+        )
+        self.status_lbl.setText(f"Display quality: {label}")
+
     def send_input(self, payload: dict[str, Any]) -> None:
         self._worker.send_command("input", payload)
+
+    def dragEnterEvent(self, event) -> None:  # type: ignore[override]
+        if event.mimeData().hasUrls() and any(
+            u.isLocalFile() and Path(u.toLocalFile()).is_file()
+            for u in event.mimeData().urls()
+        ):
+            event.acceptProposedAction()
+            return
+        super().dragEnterEvent(event)
+
+    def dropEvent(self, event) -> None:  # type: ignore[override]
+        paths = [
+            Path(u.toLocalFile())
+            for u in event.mimeData().urls()
+            if u.isLocalFile() and Path(u.toLocalFile()).is_file()
+        ]
+        if paths:
+            self._send_file_paths_to_remote(paths)
+            event.acceptProposedAction()
+            return
+        super().dropEvent(event)
+
+    def _send_file_paths_to_remote(self, paths: list[Path]) -> None:
+        sent_names: list[str] = []
+        for p in paths:
+            if not p.is_file():
+                continue
+            raw = p.read_bytes()
+            chunk_size = 192 * 1024
+            total = max(1, (len(raw) + chunk_size - 1) // chunk_size)
+            tid = f"ft-{uuid.uuid4().hex[:8]}"
+            for idx in range(total):
+                chunk = raw[idx * chunk_size : (idx + 1) * chunk_size]
+                self._worker.send_command(
+                    "file_transfer",
+                    {
+                        "transfer_id": tid,
+                        "filename": p.name,
+                        "chunk_index": idx,
+                        "total_chunks": total,
+                        "data_b64": base64.b64encode(chunk).decode("ascii"),
+                        "copy_to_clipboard": True,
+                    },
+                )
+            sent_names.append(p.name)
+        if sent_names:
+            summary = sent_names[0] if len(sent_names) == 1 else f"{len(sent_names)} files"
+            msg = f"Sent {summary} to {self._target_host_name} (Ctrl+V ready)"
+            self.status_lbl.setText(msg)
+            self.fs_pill_lbl.setText(msg)
+
+    def _send_file_to_remote(self) -> None:
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, "Select File(s) to Send to Remote PC", "", "All Files (*.*)"
+        )
+        if paths:
+            self._send_file_paths_to_remote([Path(x) for x in paths])
+
+    def _open_receive_file_dialog(self) -> None:
+        if self._receive_picker is not None:
+            self._receive_picker.close()
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"Receive File from {self._target_host_name}")
+        dlg.resize(520, 420)
+        dlg.setStyleSheet("background-color: #141418; color: #FFFFFF;")
+        v = QVBoxLayout(dlg)
+
+        top = QHBoxLayout()
+        folder_box = QComboBox(dlg)
+        folder_box.addItems(["Downloads", "Desktop", "Documents", "Pictures", "MH-Transfers", "Clipboard"])
+        folder_box.setStyleSheet("background: #27272A; color: #FFFFFF; padding: 6px 10px; border-radius: 6px;")
+        top.addWidget(QLabel("Folder:"))
+        top.addWidget(folder_box, 1)
+        refresh_btn = QPushButton("Refresh", dlg)
+        refresh_btn.setStyleSheet("background: #27272A; color: #FFFFFF; padding: 6px 12px; border-radius: 6px;")
+        top.addWidget(refresh_btn)
+        v.addLayout(top)
+
+        lst = QListWidget(dlg)
+        lst.setStyleSheet("background: #09090B; color: #E4E4E7; border: 1px solid #27272A; border-radius: 6px;")
+        v.addWidget(lst, 1)
+
+        dl_btn = QPushButton("📥 Receive Selected File", dlg)
+        dl_btn.setStyleSheet("background: #059669; color: #FFFFFF; padding: 8px 14px; border-radius: 6px; font-weight: 600;")
+        v.addWidget(dl_btn)
+
+        def _req() -> None:
+            lst.clear()
+            lst.addItem("Loading files from remote PC...")
+            self._worker.send_command("list_pc_files", {"folder": folder_box.currentText()})
+
+        def _download_selected() -> None:
+            item = lst.currentItem()
+            if item is None:
+                return
+            fpath = item.data(Qt.ItemDataRole.UserRole)
+            if not fpath:
+                return
+            self._worker.send_command("request_file_transfer", {"path": str(fpath)})
+            self.status_lbl.setText(f"Receiving {item.text()}...")
+            dlg.accept()
+
+        folder_box.currentTextChanged.connect(lambda _: _req())
+        refresh_btn.clicked.connect(_req)
+        dl_btn.clicked.connect(_download_selected)
+        lst.itemDoubleClicked.connect(lambda _: _download_selected())
+
+        self._receive_picker = dlg
+        self._receive_list = lst
+        _req()
+        dlg.exec()
+
+    def _on_pc_files_received(self, payload: dict[str, Any]) -> None:
+        if self._receive_list is None:
+            return
+        self._receive_list.clear()
+        files = payload.get("files") or []
+        if not files:
+            self._receive_list.addItem("(No files found in this folder)")
+            return
+        for f in files:
+            name = str(f.get("name") or "file")
+            size = int(f.get("size") or 0)
+            size_str = f"{size / (1024 * 1024):.1f} MB" if size >= 1024 * 1024 else f"{max(1, size // 1024)} KB"
+            item = QListWidgetItem(f"{name}  ({size_str})")
+            item.setData(Qt.ItemDataRole.UserRole, str(f.get("path") or ""))
+            self._receive_list.addItem(item)
+
+    def _on_file_received(self, filename: str, _saved_path: str) -> None:
+        msg = f"Received {filename} → Downloads/MH-Transfers (Ctrl+V ready)"
+        self.status_lbl.setText(msg)
+        self.fs_pill_lbl.setText(msg)
 
     def _update_frame(self, jpeg_bytes: bytes) -> None:
         pix = QPixmap()

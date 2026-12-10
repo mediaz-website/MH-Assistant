@@ -70,6 +70,67 @@ class VoiceIntentRouter:
                 ),
             )
 
+        if text in {"hi", "hello", "hey", "hii", "namaste", "hello siya", "hey siya", "siya", "hi siya"} or any(
+            g in text for g in ("kaise ho", "how are you", "kya haal")
+        ):
+            pref = (getattr(req, "preferred_language", "") or "").strip().lower()
+            if pref == "hindi" or is_hi:
+                greet_resp = "जी बोलिए, मैं सुन रही हूँ। बताइए क्या करना है?"
+            elif pref == "english":
+                greet_resp = "Hello! I'm listening. How can I help you?"
+            else:
+                greet_resp = "Hello! Boliye, main sun rahi hoon. Kya kaam karna hai?"
+            return VoiceIntentResult(
+                request_id=req.request_id,
+                route=IntentRouteType.LOCAL_ACTION,
+                normalized_text=text,
+                action="greeting",
+                params={},
+                reply_lang="hi-IN" if (pref == "hindi" or is_hi) else "en-IN",
+                spoken_response=greet_resp,
+            )
+
+        site_presets = ("whatsapp", "youtube", "gmail", "google", "chatgpt", "gemini", "claude")
+        for site in site_presets:
+            if site in text and any(
+                v in text for v in ("open", "launch", "start", "kholo", "khol", "chalao", "खोलो", "चलाओ")
+            ):
+                return VoiceIntentResult(
+                    request_id=req.request_id,
+                    route=IntentRouteType.LOCAL_ACTION,
+                    normalized_text=text,
+                    action="browser_open",
+                    params={"site": site},
+                    reply_lang=reply_lang,
+                    spoken_response=f"{site.title()} browser mein open kar diya hai.",
+                )
+
+        if any(k in text for k in ("screen par kya", "screen dekho", "what is on screen", "on my screen", "स्क्रीन")):
+            return VoiceIntentResult(
+                request_id=req.request_id,
+                route=IntentRouteType.LOCAL_ACTION,
+                normalized_text=text,
+                action="read_screen",
+                params={},
+                reply_lang=reply_lang,
+                spoken_response="Screen check kar rahi hoon.",
+            )
+
+        m_folder = re.search(r"(?:create|make|banao)\s+(?:a\s+)?folder\s+(?:named\s+)?(.+)", text)
+        if not m_folder:
+            m_folder = re.search(r"(.+?)\s+(?:naam\s+se\s+)?folder\s+banao", text)
+        if m_folder and m_folder.group(1).strip():
+            fname = m_folder.group(1).strip().strip('"').strip("'")
+            return VoiceIntentResult(
+                request_id=req.request_id,
+                route=IntentRouteType.LOCAL_ACTION,
+                normalized_text=text,
+                action="create_folder",
+                params={"path": f"Desktop/{fname}"},
+                reply_lang=reply_lang,
+                spoken_response=f"{fname} folder ban gaya hai.",
+            )
+
         for alias, target in _APP_ALIASES.items():
             if alias in text and any(
                 verb in text
@@ -88,6 +149,79 @@ class VoiceIntentRouter:
                         else f"Sure, opening {target} on your PC now."
                     ),
                 )
+
+        m_open = re.search(
+            r"^(?:please\s+|bhai\s+|pc\s+mein\s+|laptop\s+mein\s+)?(?:open|launch|start)\s+(.+)$",
+            text,
+        ) or re.search(
+            r"^(?:please\s+|bhai\s+|pc\s+mein\s+|laptop\s+mein\s+)?(.+?)\s+(?:open\s+karo|kholo|khol|chalao|start\s+karo|खोलो|चलाओ)$",
+            text,
+        )
+        if m_open:
+            app_name = m_open.group(1).strip().strip('"').strip("'")
+            if app_name and len(app_name) <= 45:
+                return VoiceIntentResult(
+                    request_id=req.request_id,
+                    route=IntentRouteType.LOCAL_ACTION,
+                    normalized_text=text,
+                    action="launch_app",
+                    params={"app": app_name},
+                    reply_lang=reply_lang,
+                    spoken_response=(
+                        f"जी, {app_name} खोल रहा हूँ।"
+                        if is_hi
+                        else f"{app_name} open kar raha hoon, remote screen par dekh lo."
+                    ),
+                )
+
+        m_close = re.search(
+            r"^(?:close|kill|exit|quit)\s+(.+)$",
+            text,
+        ) or re.search(
+            r"^(.+?)\s+(?:band\s+karo|close\s+karo|बंद\s+करो)$",
+            text,
+        )
+        if m_close:
+            app_name = m_close.group(1).strip().strip('"').strip("'")
+            if app_name and len(app_name) <= 45:
+                return VoiceIntentResult(
+                    request_id=req.request_id,
+                    route=IntentRouteType.LOCAL_ACTION,
+                    normalized_text=text,
+                    action="close_app",
+                    params={"app": app_name},
+                    reply_lang=reply_lang,
+                    spoken_response=f"{app_name} band kar diya hai.",
+                )
+
+        m_term = re.search(
+            r"^(?:run\s+(?:powershell|cmd|command)|powershell|cmd)\s*[:\-]?\s*(.+)$",
+            req.transcript.strip(),
+            flags=re.IGNORECASE,
+        )
+        if m_term and m_term.group(1).strip():
+            shell_type = "cmd" if "cmd" in text.split()[:2] else "powershell"
+            cmd_str = m_term.group(1).strip()
+            return VoiceIntentResult(
+                request_id=req.request_id,
+                route=IntentRouteType.LOCAL_ACTION,
+                normalized_text=text,
+                action="run_terminal",
+                params={"shell": shell_type, "command": cmd_str},
+                reply_lang=reply_lang,
+                spoken_response="Command PC par execute kar diya hai.",
+            )
+
+        if any(k in text for k in ("lock pc", "lock laptop", "pc lock", "laptop lock", "lock screen")):
+            return VoiceIntentResult(
+                request_id=req.request_id,
+                route=IntentRouteType.LOCAL_ACTION,
+                normalized_text=text,
+                action="run_terminal",
+                params={"shell": "cmd", "command": "rundll32.exe user32.dll,LockWorkStation"},
+                reply_lang=reply_lang,
+                spoken_response="PC lock kar diya hai.",
+            )
 
         if any(k in text for k in ("system status", "cpu", "ram", "battery", "status batao", "स्टेटस", "बैटरी")):
             return VoiceIntentResult(

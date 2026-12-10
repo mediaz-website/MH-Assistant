@@ -9,14 +9,13 @@ import 'screens/installed_apps_screen.dart';
 import 'screens/pairing_screen.dart';
 import 'screens/remote_desktop_screen.dart';
 import 'screens/settings_screen.dart';
-import 'screens/smartwatch_manager_screen.dart';
 import 'screens/splash_screen.dart';
 import 'screens/task_center_screen.dart';
 import 'screens/voice_screen.dart';
 import 'services/mobile_host_service.dart';
 import 'services/relay_client.dart';
+import 'package:flutter/services.dart';
 import 'services/secure_store.dart';
-import 'services/smartwatch_manager.dart';
 import 'services/update_service.dart';
 import 'services/wake_service.dart';
 import 'theme/mh_theme.dart';
@@ -44,7 +43,7 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
     with WidgetsBindingObserver {
   final RelayClient _relay = RelayClient();
   final MobileHostService _mobileHost = MobileHostService();
-  final SmartwatchManager _watchManager = SmartwatchManager();
+  static const _siyaStopChannel = MethodChannel('com.mediazzhub.mh_assistant/siya');
   List<PairedDevice> _devices = [];
   final List<TaskItem> _tasks = [];
   RelayConnectionState _connState = RelayConnectionState.disconnected;
@@ -52,6 +51,8 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
 
   int _tabIndex = 0;
   bool _splashDone = false;
+  bool _updateAvailable = false;
+  String _updateMessage = 'Already Updated (v${AppUpdateService.appVersion})';
   AppPreferences _prefs = const AppPreferences();
   bool get _darkMode => _prefs.darkMode;
   bool get _largeTargets => _prefs.largeTargets;
@@ -61,8 +62,7 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
   StreamSubscription? _frameSub;
   StreamSubscription? _errSub;
   StreamSubscription? _taskSub;
-  StreamSubscription? _watchSub;
-  StreamSubscription? _watchVoiceSub;
+  StreamSubscription? _dlSub;
   StreamSubscription<Uri>? _linkSub;
 
   @override
@@ -72,27 +72,8 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
     WidgetsBinding.instance.addObserver(this);
     _loadDevices();
     _initDeepLinks();
-    _watchManager.startListeningEvents();
-    _watchSub = _watchManager.watchActionStream.listen((action) {
-      if (!mounted) return;
-      if (action == 'start_voice') {
-        setState(() => _tabIndex = 3);
-        _watchManager.postWatchControls(isRecording: true);
-      } else if (action == 'stop_voice' || action == 'emergency_stop') {
-        _relay.sendVoiceInterrupt();
-        _relay.sendCancelCommand();
-        _watchManager.postWatchControls(isRecording: false);
-      }
-    });
-    _watchVoiceSub = _relay.voiceResponseStream.listen((reply) {
-      if (reply.text.isNotEmpty) {
-        _watchManager.postAiReplyToWatch(
-          _relay.activeDevice?.hostName ?? 'MH Assistant',
-          reply.text,
-        );
-        _watchManager.postWatchControls(isRecording: false);
-      }
-    });
+    _checkAppUpdate();
+    _siyaStopChannel.invokeMethod('stopSiyaWake').catchError((_) => null);
     _stateSub = _relay.stateStream.listen((s) {
       if (mounted) setState(() => _connState = s);
     });
@@ -105,6 +86,29 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
           ?.showSnackBar(SnackBar(content: Text(msg)));
     });
     _taskSub = _relay.taskStream.listen(_handleTaskUpdate);
+    _dlSub = _relay.downloadedFileStream.listen((fileData) async {
+      final name = (fileData['name'] ?? 'received_file.bin').toString();
+      final bytes = fileData['bytes'] as Uint8List?;
+      if (bytes == null) return;
+      try {
+        const ch = MethodChannel('com.mediazzhub.mh_assistant/bluetooth');
+        final saved = await ch.invokeMethod<String>('saveReceivedFile', {
+          'name': name,
+          'bytes': bytes,
+        });
+        if (mounted) {
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            SnackBar(content: Text('$name received & saved to ${saved ?? "Downloads/MH-Transfers"}!')),
+          );
+        }
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            SnackBar(content: Text('Save failed for $name: $e')),
+          );
+        }
+      }
+    });
   }
 
   void _handleTaskUpdate(Map<String, dynamic> data) {
@@ -230,12 +234,108 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
   }
 
   Future<void> _addPairedDevice(PairedDevice device) async {
+    final hist = await widget.tokenStore.loadPairingHistory();
+    final isBlocked = hist.any((h) => h['hostId'] == device.hostId && h['blocked'] == true);
+    if (isBlocked) return;
+
     final updated = [
       device,
       ..._devices.where((d) => d.hostId != device.hostId),
     ];
     await widget.tokenStore.saveDevices(updated);
+    final nowIso = DateTime.now().toIso8601String();
+    final newHist = [
+      {
+        'hostId': device.hostId,
+        'hostName': device.hostName,
+        'relayUrl': device.relayUrl,
+        'pairedAt': nowIso,
+        'lastSeen': nowIso,
+        'status': 'paired',
+        'blocked': false,
+      },
+      ...hist.where((h) => h['hostId'] != device.hostId),
+    ];
+    await widget.tokenStore.savePairingHistory(newHist);
     if (mounted) setState(() => _devices = updated);
+  }
+
+  Future<void> _openPairingHistoryDialog(BuildContext navContext) async {
+    var hist = await widget.tokenStore.loadPairingHistory();
+    if (hist.isEmpty && _devices.isNotEmpty) {
+      final nowIso = DateTime.now().toIso8601String();
+      hist = _devices
+          .map((d) => {
+                'hostId': d.hostId,
+                'hostName': d.hostName,
+                'relayUrl': d.relayUrl,
+                'pairedAt': nowIso,
+                'lastSeen': nowIso,
+                'status': 'paired',
+                'blocked': false,
+              })
+          .toList();
+      await widget.tokenStore.savePairingHistory(hist);
+    }
+    if (!navContext.mounted) return;
+    showDialog<void>(
+      context: navContext,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          title: const Text('Pairing History'),
+          content: SizedBox(
+            width: 340,
+            height: 280,
+            child: hist.isEmpty
+                ? const Center(child: Text('Koi pairing history nahi mili.'))
+                : ListView.builder(
+                    itemCount: hist.length,
+                    itemBuilder: (_, i) {
+                      final h = hist[i];
+                      final hid = (h['hostId'] ?? '').toString();
+                      final name = (h['hostName'] ?? hid).toString();
+                      final st = (h['status'] ?? 'paired').toString().toUpperCase();
+                      final blocked = h['blocked'] == true;
+                      return ListTile(
+                        dense: true,
+                        title: Text('$name ($st)'),
+                        subtitle: Text('${h['relayUrl'] ?? ''}\n${(h['lastSeen'] ?? '').toString().split('.').first}'),
+                        trailing: PopupMenuButton<String>(
+                          onSelected: (action) async {
+                            if (action == 'unpair') {
+                              final match = _devices.where((d) => d.hostId == hid).toList();
+                              if (match.isNotEmpty) await _revokeDevice(match.first);
+                              h['status'] = 'unpaired';
+                            } else if (action == 'block') {
+                              final match = _devices.where((d) => d.hostId == hid).toList();
+                              if (match.isNotEmpty) await _revokeDevice(match.first);
+                              h['status'] = 'blocked';
+                              h['blocked'] = true;
+                            } else if (action == 'unblock') {
+                              h['status'] = 'unpaired';
+                              h['blocked'] = false;
+                            }
+                            await widget.tokenStore.savePairingHistory(hist);
+                            setDlgState(() {});
+                          },
+                          itemBuilder: (_) => [
+                            const PopupMenuItem(value: 'unpair', child: Text('Unpair')),
+                            if (!blocked)
+                              const PopupMenuItem(value: 'block', child: Text('Block'))
+                            else
+                              const PopupMenuItem(value: 'unblock', child: Text('Unblock')),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _revokeDevice(PairedDevice device) async {
@@ -265,13 +365,90 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
     _frameSub?.cancel();
     _errSub?.cancel();
     _taskSub?.cancel();
-    _watchSub?.cancel();
-    _watchVoiceSub?.cancel();
+    _dlSub?.cancel();
     _linkSub?.cancel();
-    _watchManager.dispose();
     _mobileHost.dispose();
     _relay.dispose();
     super.dispose();
+  }
+
+  Future<void> _checkAppUpdate() async {
+    final res = await AppUpdateService.checkForUpdate(hostUrl: _relay.latestHostLanUrl);
+    if (!mounted) return;
+    setState(() {
+      _updateAvailable = res['updateAvailable'] == true;
+      _updateMessage = (res['message'] ?? _updateMessage).toString();
+    });
+  }
+
+  void _maybeSwitchToRemoteScreen(String command) {
+    if (_connState != RelayConnectionState.connected) return;
+    final low = command.toLowerCase();
+    const pcKeywords = [
+      'laptop',
+      'pc',
+      'computer',
+      'remote screen',
+      'screen par',
+      'photoshop',
+      'premiere',
+      'after effects',
+      'chrome',
+      'excel',
+      'folder',
+      'desktop',
+    ];
+    if (pcKeywords.any(low.contains)) {
+      setState(() => _tabIndex = 2);
+    }
+  }
+
+  Future<void> _onBellPressed(BuildContext navContext) async {
+    await _checkAppUpdate();
+    if (!navContext.mounted) return;
+    if (!_updateAvailable) {
+      showDialog<void>(
+        context: navContext,
+        builder: (ctx) => AlertDialog(
+          title: const Text('App Update'),
+          content: Text(_updateMessage),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK')),
+          ],
+        ),
+      );
+      return;
+    }
+    showDialog<void>(
+      context: navContext,
+      builder: (ctx) => AlertDialog(
+        title: const Text('New Update Available'),
+        content: Text('$_updateMessage\n\nKya aap abhi latest version install karna chahte hain?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Later')),
+          ElevatedButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              try {
+                final msg = await AppUpdateService.downloadAndInstallUpdate(
+                  _relay.latestHostLanUrl,
+                );
+                if (navContext.mounted) {
+                  ScaffoldMessenger.maybeOf(navContext)?.showSnackBar(SnackBar(content: Text(msg)));
+                }
+              } catch (e) {
+                if (navContext.mounted) {
+                  ScaffoldMessenger.maybeOf(navContext)?.showSnackBar(
+                    SnackBar(content: Text('Update check: $e')),
+                  );
+                }
+              }
+            },
+            child: const Text('Update Now'),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -314,6 +491,34 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
                             ][_tabIndex],
                           ),
                           actions: [
+                            IconButton(
+                              tooltip: _updateAvailable ? 'New Update Available' : 'Check Updates',
+                              onPressed: () => _onBellPressed(navContext),
+                              icon: Stack(
+                                clipBehavior: Clip.none,
+                                children: [
+                                  Icon(
+                                    _updateAvailable
+                                        ? Icons.notifications_active
+                                        : Icons.notifications_none,
+                                    color: _updateAvailable ? const Color(0xFFFBBF24) : null,
+                                  ),
+                                  if (_updateAvailable)
+                                    Positioned(
+                                      right: -1,
+                                      top: -1,
+                                      child: Container(
+                                        width: 8,
+                                        height: 8,
+                                        decoration: const BoxDecoration(
+                                          color: Colors.redAccent,
+                                          shape: BoxShape.circle,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
                             if (_tabIndex == 3 && _prefs.showTaskCenterShortcut)
                               IconButton(
                                 tooltip: 'Task Center',
@@ -456,28 +661,16 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
                                       );
                                     },
                                   ),
-                                  ListTile(
-                                    leading: const Icon(Icons.watch_outlined),
-                                    title: const Text('Smartwatch & Device Manager'),
-                                    subtitle: const Text('Universal Wear OS, BLE & Watch Bridge'),
-                                    onTap: () {
-                                      Navigator.pop(navContext);
-                                      Navigator.of(navContext).push(
-                                        MaterialPageRoute(
-                                          builder: (_) => SmartwatchManagerScreen(
-                                            manager: _watchManager,
-                                            onStartVoice: () {
-                                              Navigator.pop(navContext);
-                                              setState(() => _tabIndex = 3);
-                                            },
-                                            onStopVoice: () => _relay.sendVoiceInterrupt(),
-                                            onEmergencyStop: () => _relay.sendCancelCommand(),
-                                          ),
-                                        ),
-                                      );
-                                    },
-                                  ),
                                 const Divider(),
+                                ListTile(
+                                  leading: const Icon(Icons.history_rounded),
+                                  title: const Text('Pairing History (Unpair / Block)'),
+                                  subtitle: const Text('Always-paired devices & access control'),
+                                  onTap: () {
+                                    Navigator.pop(navContext);
+                                    _openPairingHistoryDialog(navContext);
+                                  },
+                                ),
                                 ListTile(
                                   leading: const Icon(Icons.tune_rounded),
                                   title: const Text(
@@ -611,8 +804,151 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
                         cursorScale: _prefs.cursorScale,
                         onSendInput: _relay.sendInput,
                         onChangeQuality: _relay.sendQualityPreset,
-                        onVoiceCommand: _relay.sendVoiceCommand,
+                        onVoiceCommand: (text) {
+                          _relay.sendLifecyclePaused(false);
+                          _relay.sendVoiceCommand(
+                            text,
+                            preferredLanguage: 'Hinglish',
+                            interruptActive: true,
+                          );
+                        },
                         onDisconnect: () => _relay.disconnect(),
+                        onResumeStream: () => _relay.sendLifecyclePaused(false),
+                        onSendFile: () async {
+                          try {
+                            const ch = MethodChannel('com.mediazzhub.mh_assistant/bluetooth');
+                            final res = await ch.invokeMapMethod<String, dynamic>('pickFileForTransfer');
+                            if (res == null) return;
+                            final name = (res['name'] ?? 'file').toString();
+                            final bytes = res['bytes'] as Uint8List?;
+                            if (bytes == null || bytes.isEmpty) return;
+                            await _relay.sendFileTransfer(name, bytes, copyToClipboard: true);
+                            if (navContext.mounted) {
+                              ScaffoldMessenger.maybeOf(navContext)?.showSnackBar(
+                                SnackBar(content: Text('$name sent & copied to laptop clipboard (Ctrl+V to paste)!')),
+                              );
+                            }
+                          } catch (e) {
+                            if (navContext.mounted) {
+                              ScaffoldMessenger.maybeOf(navContext)?.showSnackBar(
+                                SnackBar(content: Text('File transfer error: $e')),
+                              );
+                            }
+                          }
+                        },
+                        onReceiveFile: () {
+                          String selectedFolder = 'Downloads';
+                          _relay.requestPcFiles(folder: selectedFolder);
+                          showModalBottomSheet<void>(
+                            context: navContext,
+                            isScrollControlled: true,
+                            backgroundColor: const Color(0xFF141418),
+                            builder: (sheetCtx) {
+                              return StatefulBuilder(
+                                builder: (ctx, setSheetState) {
+                                  const folders = [
+                                    'Downloads',
+                                    'Desktop',
+                                    'Documents',
+                                    'Pictures',
+                                    'MH-Transfers',
+                                    'Clipboard',
+                                  ];
+                                  return SafeArea(
+                                    child: SizedBox(
+                                      height: MediaQuery.of(ctx).size.height * 0.65,
+                                      child: Column(
+                                        children: [
+                                          Padding(
+                                            padding: const EdgeInsets.fromLTRB(16, 14, 12, 8),
+                                            child: Row(
+                                              children: [
+                                                const Icon(Icons.download, size: 20),
+                                                const SizedBox(width: 8),
+                                                const Expanded(
+                                                  child: Text(
+                                                    'Receive File from PC',
+                                                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                                                  ),
+                                                ),
+                                                IconButton(
+                                                  icon: const Icon(Icons.refresh),
+                                                  onPressed: () => _relay.requestPcFiles(folder: selectedFolder),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          SizedBox(
+                                            height: 40,
+                                            child: ListView.separated(
+                                              scrollDirection: Axis.horizontal,
+                                              padding: const EdgeInsets.symmetric(horizontal: 12),
+                                              itemCount: folders.length,
+                                              separatorBuilder: (_, _) => const SizedBox(width: 8),
+                                              itemBuilder: (_, idx) {
+                                                final f = folders[idx];
+                                                return ChoiceChip(
+                                                  label: Text(f),
+                                                  selected: selectedFolder == f,
+                                                  onSelected: (_) {
+                                                    setSheetState(() => selectedFolder = f);
+                                                    _relay.requestPcFiles(folder: f);
+                                                  },
+                                                );
+                                              },
+                                            ),
+                                          ),
+                                          const SizedBox(height: 8),
+                                          Expanded(
+                                            child: StreamBuilder<Map<String, dynamic>>(
+                                              stream: _relay.pcFilesStream,
+                                              builder: (_, snap) {
+                                                if (!snap.hasData) {
+                                                  return const Center(child: CircularProgressIndicator());
+                                                }
+                                                final files = (snap.data!['files'] as List<dynamic>?) ?? [];
+                                                if (files.isEmpty) {
+                                                  return const Center(
+                                                    child: Text('No files found in this folder.'),
+                                                  );
+                                                }
+                                                return ListView.builder(
+                                                  itemCount: files.length,
+                                                  itemBuilder: (_, i) {
+                                                    final item = files[i] as Map<String, dynamic>;
+                                                    final name = (item['name'] ?? 'file').toString();
+                                                    final fpath = (item['path'] ?? '').toString();
+                                                    final size = (item['size'] as num?)?.toInt() ?? 0;
+                                                    final sizeLabel = size >= 1024 * 1024
+                                                        ? '${(size / (1024 * 1024)).toStringAsFixed(1)} MB'
+                                                        : '${(size / 1024).ceil()} KB';
+                                                    return ListTile(
+                                                      leading: const Icon(Icons.insert_drive_file_outlined),
+                                                      title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                                                      subtitle: Text(sizeLabel),
+                                                      trailing: const Icon(Icons.download_for_offline),
+                                                      onTap: () {
+                                                        _relay.requestFileDownload(fpath);
+                                                        Navigator.of(ctx).pop();
+                                                        ScaffoldMessenger.maybeOf(navContext)?.showSnackBar(
+                                                          SnackBar(content: Text('Receiving $name from PC...')),
+                                                        );
+                                                      },
+                                                    );
+                                                  },
+                                                );
+                                              },
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  );
+                                },
+                              );
+                            },
+                          );
+                        },
                       ),
                       VoiceScreen(
                         isConnected:
@@ -635,6 +971,7 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
                                     : 'Waiting for connection',
                           });
                           _relay.sendVoiceCommand(text);
+                          _maybeSwitchToRemoteScreen(text);
                         },
                         onSubmitVoiceOptions: (text, model, lang) {
                           _handleTaskUpdate({
@@ -655,6 +992,7 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
                             preferredModel: model,
                             preferredLanguage: lang,
                           );
+                          _maybeSwitchToRemoteScreen(text);
                         },
                         onCancelCommand: _relay.sendCancelCommand,
                       ),
@@ -664,6 +1002,23 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
                         largeTargets: _largeTargets,
                         textScale: _textScale,
                         suggestedUpdateUrl: _relay.latestHostLanUrl,
+                        isConnected: _connState == RelayConnectionState.connected,
+                        onRelayUpdate: ({onProgress}) async {
+                          final progSub = _relay.appUpdateProgressStream.listen((p) {
+                            onProgress?.call(p);
+                          });
+                          try {
+                            final futureBytes = _relay.appUpdateBytesStream.first.timeout(
+                              const Duration(seconds: 90),
+                            );
+                            _relay.requestAppUpdateOverRelay();
+                            final bytes = await futureBytes;
+                            onProgress?.call(1.0);
+                            return await AppUpdateService.installApkBytes(bytes);
+                          } finally {
+                            await progSub.cancel();
+                          }
+                        },
                         prefs: _prefs,
                         onUpdatePrefs: (p) => setState(() => _prefs = p),
                         onToggleDarkMode: (v) =>

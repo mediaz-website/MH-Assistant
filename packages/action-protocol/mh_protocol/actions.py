@@ -170,6 +170,41 @@ ALLOWLISTED_ACTIONS: dict[str, ActionDefinition] = {
         requires_approval=True,
         default_timeout_sec=30.0,
     ),
+    "browser_open": ActionDefinition(
+        name="browser_open",
+        risk_level=RiskLevel.L1_REVERSIBLE,
+        description="Open a URL, search query, or web app (Chrome, Edge, WhatsApp Web, etc.) in the browser.",
+        requires_approval=False,
+        default_timeout_sec=10.0,
+    ),
+    "browser_automate": ActionDefinition(
+        name="browser_automate",
+        risk_level=RiskLevel.L1_REVERSIBLE,
+        description="Automate browser tab controls (new_tab, close_tab, refresh, back, forward, find, address_bar).",
+        requires_approval=False,
+        default_timeout_sec=10.0,
+    ),
+    "clipboard_op": ActionDefinition(
+        name="clipboard_op",
+        risk_level=RiskLevel.L1_REVERSIBLE,
+        description="Read or write Windows clipboard text for cross-app workflows.",
+        requires_approval=False,
+        default_timeout_sec=5.0,
+    ),
+    "web_fetch": ActionDefinition(
+        name="web_fetch",
+        risk_level=RiskLevel.L0_READ_ONLY,
+        description="Fetch public webpage title and text content cleanly without opening a terminal.",
+        requires_approval=False,
+        default_timeout_sec=15.0,
+    ),
+    "ai_tool_consult": ActionDefinition(
+        name="ai_tool_consult",
+        risk_level=RiskLevel.L1_REVERSIBLE,
+        description="Consult ChatGPT, Gemini, or Claude via configured API or official browser interface.",
+        requires_approval=False,
+        default_timeout_sec=25.0,
+    ),
 }
 
 

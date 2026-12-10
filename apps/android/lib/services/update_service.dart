@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
@@ -9,8 +10,70 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 /// Downloads the latest APK with streaming % progress, validates it, and launches installer.
 class AppUpdateService {
-  static const String appVersion = '2.02';
+  static const String appVersion = '2.19';
   static const String defaultRelayUrl = 'wss://relay.mediazhub.com';
+  static const String cloudflareHttpBase = 'https://relay.mediazhub.com';
+
+  static bool isNewerVersion(String remoteVer, String localVer) {
+    List<int> parts(String v) => v
+        .trim()
+        .replaceFirst(RegExp(r'^[vV]'), '')
+        .split('.')
+        .map((e) => int.tryParse(e.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0)
+        .toList();
+    final r = parts(remoteVer);
+    final l = parts(localVer);
+    final len = r.length > l.length ? r.length : l.length;
+    for (var i = 0; i < len; i++) {
+      final rv = i < r.length ? r[i] : 0;
+      final lv = i < l.length ? l[i] : 0;
+      if (rv > lv) return true;
+      if (rv < lv) return false;
+    }
+    return false;
+  }
+
+  /// Check Cloudflare first, then LAN host, without throwing when already up to date.
+  static Future<Map<String, dynamic>> checkForUpdate({String? hostUrl}) async {
+    final candidates = <String>[cloudflareHttpBase];
+    if (hostUrl != null && hostUrl.trim().isNotEmpty) {
+      final base = relayToHttpBase(hostUrl);
+      if (!candidates.contains(base)) candidates.add(base);
+    }
+    String latestSeenVersion = appVersion;
+    bool anyReachable = false;
+    for (final base in candidates) {
+      try {
+        final resp = await http
+            .get(Uri.parse('$base/api/app-version'))
+            .timeout(const Duration(seconds: 6));
+        if (resp.statusCode == 200) {
+          anyReachable = true;
+          final data = jsonDecode(resp.body) as Map<String, dynamic>;
+          final avail = data['available'] == true;
+          final remoteVer = (data['version'] ?? '').toString();
+          if (remoteVer.isNotEmpty) latestSeenVersion = remoteVer;
+          if (avail && remoteVer.isNotEmpty && isNewerVersion(remoteVer, appVersion)) {
+            final apkUrl = (data['apk_url'] ?? '$base/api/app-update.apk').toString();
+          return {
+            'updateAvailable': true,
+            'reachable': true,
+            'remoteVersion': remoteVer,
+            'apkUrl': apkUrl,
+            'message': 'New update available: v$remoteVer',
+          };
+        }
+      }
+    } catch (_) {}
+  }
+  return {
+    'updateAvailable': false,
+    'reachable': anyReachable,
+    'remoteVersion': latestSeenVersion,
+    'apkUrl': '',
+    'message': 'Already Updated (v$appVersion)',
+  };
+  }
 
   static String relayToHttpBase(String relayUrl) {
     final trimmed = relayUrl.trim().replaceAll(RegExp(r'/$'), '');
@@ -87,15 +150,20 @@ class AppUpdateService {
     String? fallbackUrl,
     void Function(double progress)? onProgress,
   }) async {
-    String? resolved = await resolveUpdateUrlFromRelay();
+    final check = await checkForUpdate(hostUrl: hostUrl ?? fallbackUrl);
+    if (check['updateAvailable'] != true) {
+      return (check['message'] ?? 'Already Updated (v$appVersion)').toString();
+    }
+    String? resolved = (check['apkUrl'] ?? '').toString();
+    if (resolved.isEmpty) {
+      resolved = await resolveUpdateUrlFromRelay();
+    }
     if (resolved == null || resolved.isEmpty) {
       final candidate = (hostUrl != null && hostUrl.trim().isNotEmpty)
           ? hostUrl.trim()
           : (fallbackUrl ?? '').trim();
-      if (candidate.isEmpty || candidate.contains('relay.mediazhub.com')) {
-        throw Exception(
-          'No live Update Server found on Cloudflare Relay. Make sure your build PC is running MH-Assistant on the same Wi-Fi.',
-        );
+      if (candidate.isEmpty) {
+        return 'Already Updated (v$appVersion)';
       }
       final base = relayToHttpBase(candidate);
       resolved = base.endsWith('/api/app-update.apk')
@@ -143,25 +211,41 @@ class AppUpdateService {
       }
 
       onProgress?.call(1.0);
-      final installPerm = await Permission.requestInstallPackages.status;
-      if (!installPerm.isGranted) {
-        final req = await Permission.requestInstallPackages.request();
-        if (!req.isGranted) {
-          throw Exception(
-            'Please allow "Install unknown apps" permission for MH Assistant in Android Settings.',
-          );
-        }
-      }
-      final result = await OpenFilex.open(
-        apkFile.path,
-        type: 'application/vnd.android.package-archive',
-      );
-      if (result.type != ResultType.done) {
-        throw Exception('Could not open APK installer: ${result.message}');
-      }
-      return result.message;
+      return await installApkFile(apkFile);
     } finally {
       client.close();
     }
+  }
+
+  static Future<String> installApkBytes(Uint8List bytes) async {
+    final dir = await getTemporaryDirectory();
+    final apkFile = File('${dir.path}/mh_update.apk');
+    await apkFile.writeAsBytes(bytes, flush: true);
+    final isZipApk = bytes.length > 1000000 && bytes[0] == 0x50 && bytes[1] == 0x4B;
+    if (!isZipApk) {
+      await apkFile.delete();
+      throw Exception('Downloaded relay update is not a valid APK (${bytes.length} bytes).');
+    }
+    return installApkFile(apkFile);
+  }
+
+  static Future<String> installApkFile(File apkFile) async {
+    final installPerm = await Permission.requestInstallPackages.status;
+    if (!installPerm.isGranted) {
+      final req = await Permission.requestInstallPackages.request();
+      if (!req.isGranted) {
+        throw Exception(
+          'Please allow "Install unknown apps" permission for MH Assistant in Android Settings.',
+        );
+      }
+    }
+    final result = await OpenFilex.open(
+      apkFile.path,
+      type: 'application/vnd.android.package-archive',
+    );
+    if (result.type != ResultType.done) {
+      throw Exception('Could not open APK installer: ${result.message}');
+    }
+    return result.message;
   }
 }

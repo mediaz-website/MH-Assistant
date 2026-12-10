@@ -67,6 +67,12 @@ class SignalingEnvelope(BaseModel):
         "update_lookup",
         "update_info",
         "remote_update",
+        "request_app_update",
+        "file_transfer",
+        "list_pc_files",
+        "pc_files_list",
+        "request_file_transfer",
+        "file_transfer_download",
     ]
     sender_id: str
     target_id: str | None = None

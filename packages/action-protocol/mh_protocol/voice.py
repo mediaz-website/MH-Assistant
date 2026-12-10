@@ -16,8 +16,8 @@ class VoiceCommandRequest(BaseModel):
     request_id: str
     transcript: str
     language_hint: str = "en-IN"
-    preferred_language: str = "Hinglish"
-    preferred_model: str | None = None
+    preferred_language: str = "Auto"
+    preferred_model: str | None = "gemini-3.5-flash-lite"
     conversation_id: str | None = None
     user_name: str = "You"
     interrupt_active: bool = False

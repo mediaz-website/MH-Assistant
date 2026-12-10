@@ -7,11 +7,14 @@ abstract class TokenStore {
   Future<List<PairedDevice>> loadDevices();
   Future<void> saveDevices(List<PairedDevice> devices);
   Future<void> clearAll();
+  Future<List<Map<String, dynamic>>> loadPairingHistory() async => [];
+  Future<void> savePairingHistory(List<Map<String, dynamic>> history) async {}
 }
 
 /// Production secure storage backed by Android Keystore via `flutter_secure_storage`.
 class SecureTokenStore implements TokenStore {
   static const _devicesKey = 'mh_paired_devices_v1';
+  static const _historyKey = 'mh_pairing_history_v1';
   final FlutterSecureStorage _storage;
 
   SecureTokenStore({FlutterSecureStorage? storage})
@@ -40,11 +43,25 @@ class SecureTokenStore implements TokenStore {
   Future<void> clearAll() async {
     await _storage.delete(key: _devicesKey);
   }
+
+  @override
+  Future<List<Map<String, dynamic>>> loadPairingHistory() async {
+    final raw = await _storage.read(key: _historyKey);
+    if (raw == null || raw.isEmpty) return [];
+    final list = jsonDecode(raw) as List<dynamic>;
+    return list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+  }
+
+  @override
+  Future<void> savePairingHistory(List<Map<String, dynamic>> history) async {
+    await _storage.write(key: _historyKey, value: jsonEncode(history));
+  }
 }
 
 /// In-memory store for isolated widget and unit tests.
 class InMemoryTokenStore implements TokenStore {
   List<PairedDevice> _devices = [];
+  List<Map<String, dynamic>> _history = [];
 
   @override
   Future<List<PairedDevice>> loadDevices() async => List.of(_devices);
@@ -57,5 +74,13 @@ class InMemoryTokenStore implements TokenStore {
   @override
   Future<void> clearAll() async {
     _devices = [];
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> loadPairingHistory() async => List.of(_history);
+
+  @override
+  Future<void> savePairingHistory(List<Map<String, dynamic>> history) async {
+    _history = List.of(history);
   }
 }

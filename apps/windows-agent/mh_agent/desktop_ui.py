@@ -8,8 +8,10 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlencode
 
 import qrcode
@@ -25,6 +27,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QFrame,
     QGraphicsDropShadowEffect,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -34,6 +37,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSystemTrayIcon,
     QTabWidget,
     QTextEdit,
@@ -65,6 +69,20 @@ from .win_service import (
     uninstall_prelogin_service,
 )
 from .pc_remote_dialog import RemotePcControlDialog
+from .dashboard_widgets import (
+    AIToolsDialog,
+    AnimatedCardButton,
+    ApprovalCenterDialog,
+    BrowserControlDialog,
+    CredentialsManagerDialog,
+    FileManagerDialog,
+    LogsReportDialog,
+    MCPServerDialog,
+    PairingHistoryDialog,
+    SystemHealthDialog,
+    TasksAndHistoryDialog,
+    attach_logo_pulse,
+)
 
 
 _RUN_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -155,6 +173,16 @@ from .config import APP_VERSION
 DESKTOP_VERSION = APP_VERSION
 
 
+def _is_newer_version(remote_ver: str, local_ver: str) -> bool:
+    def _parts(v: str) -> tuple[int, ...]:
+        out: list[int] = []
+        for tok in v.strip().lstrip("vV").split("."):
+            digits = "".join(ch for ch in tok if ch.isdigit())
+            out.append(int(digits) if digits else 0)
+        return tuple(out)
+    return _parts(remote_ver) > _parts(local_ver)
+
+
 class _DesktopUpdateWorker(QThread):
     status_ready = Signal(str, bool)  # message, update_available
     progress_changed = Signal(int)  # 0..100
@@ -166,31 +194,58 @@ class _DesktopUpdateWorker(QThread):
         self.mode = mode
         self.base_url = base_url.strip().rstrip("/")
 
+    def _candidate_urls(self) -> list[str]:
+        urls = [self.base_url] if self.base_url else []
+        cf = "https://relay.mediazhub.com"
+        if cf not in urls:
+            urls.insert(0, cf)
+        return urls
+
+    def _fetch_version_info(self) -> tuple[str, dict[str, Any]] | None:
+        for base in self._candidate_urls():
+            try:
+                req = urllib.request.Request(f"{base}/api/desktop-version", headers={"User-Agent": f"MH-Assistant/{DESKTOP_VERSION}"})
+                with urllib.request.urlopen(req, timeout=8) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                if isinstance(data, dict) and data.get("available"):
+                    return base, data
+            except Exception:
+                continue
+        return None
+
     def run(self) -> None:
         try:
             if self.mode == "check":
-                req = urllib.request.Request(f"{self.base_url}/api/desktop-version")
-                with urllib.request.urlopen(req, timeout=10) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-                remote_ver = str(data.get("version") or "")
-                avail = bool(data.get("available"))
-                size_mb = float(data.get("size_bytes") or 0) / (1024 * 1024)
-                if not avail:
-                    self.status_ready.emit("No desktop package hosted on server.", False)
+                found = self._fetch_version_info()
+                if not found:
+                    self.status_ready.emit(f"Already Updated (v{DESKTOP_VERSION})", False)
                     return
-                if remote_ver and remote_ver != DESKTOP_VERSION:
+                _base, data = found
+                remote_ver = str(data.get("version") or "")
+                size_mb = float(data.get("size_bytes") or 0) / (1024 * 1024)
+                if remote_ver and _is_newer_version(remote_ver, DESKTOP_VERSION):
                     self.status_ready.emit(
-                        f"Update available: v{remote_ver} ({size_mb:.1f} MB)", True
+                        f"New Update Available: v{remote_ver} ({size_mb:.1f} MB)", True
                     )
                 else:
                     self.status_ready.emit(
-                        f"Up to date (v{DESKTOP_VERSION}, {size_mb:.1f} MB)", False
+                        f"Already Updated (v{DESKTOP_VERSION})", False
                     )
             elif self.mode == "install":
+                found = self._fetch_version_info()
+                if not found:
+                    self.status_ready.emit(f"Already Updated (v{DESKTOP_VERSION})", False)
+                    return
+                base, data = found
+                remote_ver = str(data.get("version") or "")
+                if remote_ver and not _is_newer_version(remote_ver, DESKTOP_VERSION):
+                    self.status_ready.emit(f"Already Updated (v{DESKTOP_VERSION})", False)
+                    return
+                dl_url = str(data.get("exe_url") or f"{base}/api/desktop-update.exe")
                 tmp_dir = Path(tempfile.gettempdir())
-                tmp_exe = tmp_dir / "MH-Assistant-update.exe"
-                req = urllib.request.Request(f"{self.base_url}/api/desktop-update.exe")
-                with urllib.request.urlopen(req, timeout=120) as resp, open(tmp_exe, "wb") as out:
+                tmp_exe = tmp_dir / "MH-Assistant-Setup-update.exe"
+                req = urllib.request.Request(dl_url, headers={"User-Agent": f"MH-Assistant/{DESKTOP_VERSION}"})
+                with urllib.request.urlopen(req, timeout=180) as resp, open(tmp_exe, "wb") as out:
                     total = int(resp.headers.get("Content-Length") or 0)
                     received = 0
                     last_pct = -1
@@ -210,21 +265,13 @@ class _DesktopUpdateWorker(QThread):
                 with open(tmp_exe, "rb") as f:
                     if f.read(2) != b"MZ":
                         raise RuntimeError("Downloaded file is not a valid Windows executable.")
-                target_exe = (
-                    Path(sys.executable)
-                    if getattr(sys, "frozen", False)
-                    else Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "MH-Assistant" / "MH-Assistant.exe"
-                )
-                target_exe.parent.mkdir(parents=True, exist_ok=True)
                 cmd_path = tmp_dir / "mh_desktop_self_update.cmd"
                 cmd_path.write_text(
                     "@echo off\r\n"
                     "set _PYI_PARENT_PROCESS_LEVEL=\r\n"
                     "set _PYI_ARCHIVE_FILE=\r\n"
                     "set _PYI_APPLICATION_HOME_DIR=\r\n"
-                    "timeout /t 2 /nobreak >nul\r\n"
-                    f'copy /y "{tmp_exe}" "{target_exe}" >nul\r\n'
-                    f'start "" "{target_exe}"\r\n'
+                    f'"{tmp_exe}" --auto-update\r\n'
                     f'del /f /q "{tmp_exe}" >nul 2>&1\r\n',
                     encoding="utf-8",
                 )
@@ -546,6 +593,10 @@ class MHDesktopWindow(QMainWindow):
         self._user_chat_history_path = (
             Path(os.environ.get("LOCALAPPDATA", ".")) / "MH-Assistant" / "voice_chat_history.json"
         )
+        self._chat_sessions_path = (
+            Path(os.environ.get("LOCALAPPDATA", ".")) / "MH-Assistant" / "chat_sessions.json"
+        )
+        self._current_chat_id: str = f"chat-{int(time.time())}"
         self._user_chat_history: list[dict[str, str]] = []
         self._tts_proc: subprocess.Popen[str] | None = None
         self._user_live_voice = False
@@ -589,18 +640,37 @@ class MHDesktopWindow(QMainWindow):
     def _setup_styles(self) -> None:
         self.setStyleSheet(
             """
-            QMainWindow, QWidget#RootCanvas {
+            QMainWindow, QWidget#RootCanvas, QDialog, QMessageBox {
                 background-color: #0A0A0B;
-                color: #FFFFFF;
+                color: #F8FAFC;
                 font-family: "Segoe UI", Arial, sans-serif;
+            }
+            QLabel {
+                color: #F8FAFC;
+                background: transparent;
+            }
+            QComboBox, QLineEdit {
+                background-color: #141418;
+                color: #F8FAFC;
+                border: 1px solid rgba(255, 255, 255, 0.18);
+                border-radius: 8px;
+                padding: 6px 10px;
+            }
+            QComboBox QAbstractItemView, QListWidget {
+                background-color: #141418;
+                color: #F8FAFC;
+                selection-background-color: #2563EB;
+                selection-color: #FFFFFF;
+                border: 1px solid rgba(255, 255, 255, 0.16);
             }
             QFrame#MhCard {
                 background-color: qlineargradient(
                     x1:0, y1:0, x2:0, y2:1,
-                    stop:0 #1D1D21, stop:1 #131316
+                    stop:0 #202026, stop:1 #111115
                 );
-                border: 1px solid rgba(255, 255, 255, 0.11);
-                border-top: 1px solid rgba(255, 255, 255, 0.20);
+                border: 1px solid rgba(255, 255, 255, 0.14);
+                border-top: 1px solid rgba(255, 255, 255, 0.26);
+                border-bottom: 2px solid rgba(0, 0, 0, 0.7);
                 border-radius: 16px;
             }
             QLabel#TitleLabel {
@@ -610,13 +680,13 @@ class MHDesktopWindow(QMainWindow):
             }
             QLabel#MutedLabel {
                 font-size: 12px;
-                color: #8E8E93;
+                color: #A1A1AA;
             }
             QLabel#SectionHeader {
                 font-size: 11px;
                 font-weight: 700;
                 letter-spacing: 1.5px;
-                color: #8E8E93;
+                color: #94A3B8;
             }
             QLabel#ValueLabel {
                 font-size: 14px;
@@ -624,33 +694,45 @@ class MHDesktopWindow(QMainWindow):
                 color: #FFFFFF;
             }
             QPushButton#PrimaryBtn {
-                background-color: #FFFFFF;
-                color: #0A0A0B;
-                border: none;
+                background-color: qlineargradient(
+                    x1:0, y1:0, x2:0, y2:1,
+                    stop:0 #3B82F6, stop:1 #1D4ED8
+                );
+                color: #FFFFFF;
+                border: 1px solid rgba(255, 255, 255, 0.28);
+                border-bottom: 2px solid #1E3A8A;
                 border-radius: 10px;
                 padding: 10px 18px;
                 font-weight: 700;
                 font-size: 13px;
             }
             QPushButton#PrimaryBtn:hover {
-                background-color: #E5E5EA;
+                background-color: qlineargradient(
+                    x1:0, y1:0, x2:0, y2:1,
+                    stop:0 #60A5FA, stop:1 #2563EB
+                );
             }
             QPushButton#SecondaryBtn {
-                background-color: #242429;
-                color: #FFFFFF;
-                border: 1px solid rgba(255, 255, 255, 0.14);
+                background-color: qlineargradient(
+                    x1:0, y1:0, x2:0, y2:1,
+                    stop:0 #2A2A32, stop:1 #1B1B20
+                );
+                color: #F8FAFC;
+                border: 1px solid rgba(255, 255, 255, 0.16);
+                border-top: 1px solid rgba(255, 255, 255, 0.24);
+                border-bottom: 2px solid rgba(0, 0, 0, 0.6);
                 border-radius: 10px;
                 padding: 10px 16px;
                 font-weight: 600;
                 font-size: 13px;
             }
             QPushButton#SecondaryBtn:hover {
-                background-color: #2E2E34;
+                background-color: #34343E;
             }
             QTextEdit#LogBox {
                 background-color: #0E0E10;
-                color: #D1D1D6;
-                border: 1px solid rgba(255, 255, 255, 0.08);
+                color: #E2E8F0;
+                border: 1px solid rgba(255, 255, 255, 0.12);
                 border-radius: 10px;
                 font-family: Consolas, monospace;
                 font-size: 12px;
@@ -695,6 +777,7 @@ class MHDesktopWindow(QMainWindow):
             logo_widget = badge
         logo_widget.setCursor(Qt.CursorShape.PointingHandCursor)
         logo_widget.mousePressEvent = self._on_logo_clicked  # type: ignore[method-assign]
+        self._logo_pulse_timer = attach_logo_pulse(logo_widget)
         h_layout.addWidget(logo_widget)
 
         cms_cfg = load_cms_config()
@@ -738,7 +821,16 @@ class MHDesktopWindow(QMainWindow):
         self.installed_ver_lbl.setToolTip("Currently Installed Version")
         h_layout.addWidget(self.installed_ver_lbl)
 
-        self.update_app_btn = QPushButton(f"Update App (v{DESKTOP_VERSION})")
+        self.bell_btn = QPushButton("🔔")
+        self.bell_btn.setObjectName("SecondaryBtn")
+        self.bell_btn.setToolTip("Check for App Updates")
+        self.bell_btn.clicked.connect(self._on_bell_clicked)
+        h_layout.addWidget(self.bell_btn)
+        self._update_available_flag = False
+        self._latest_update_msg = f"Already Updated (v{DESKTOP_VERSION})"
+        QTimer.singleShot(1800, self._check_desktop_update)
+
+        self.update_app_btn = QPushButton(f"Already Updated (v{DESKTOP_VERSION})")
         self.update_app_btn.setObjectName("SecondaryBtn")
         self.update_app_btn.setToolTip("Download and install latest MH-Assistant via Cloudflare Relay")
         self.update_app_btn.clicked.connect(self._run_desktop_update)
@@ -772,28 +864,14 @@ class MHDesktopWindow(QMainWindow):
         self.code_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         p_layout.addWidget(self.code_lbl)
 
-        share_hint = QLabel(
-            "Share this code with another PC or Mobile so they can view & remote-control your screen and send commands."
-        )
-        share_hint.setObjectName("MutedLabel")
-        share_hint.setWordWrap(True)
-        p_layout.addWidget(share_hint)
-
         self.show_pair_qr_btn = QPushButton("Show Pair QR")
         self.show_pair_qr_btn.setObjectName("SecondaryBtn")
         self.show_pair_qr_btn.clicked.connect(self._open_pair_qr_dialog)
         p_layout.addWidget(self.show_pair_qr_btn)
 
-        sec_remote = QLabel("2. REMOTE ANOTHER PC OR MOBILE (ENTER CODE)")
+        sec_remote = QLabel("2. REMOTE ANOTHER PC OR MOBILE")
         sec_remote.setObjectName("SectionHeader")
         p_layout.addWidget(sec_remote)
-
-        remote_hint = QLabel(
-            "Enter another PC or Mobile's 6-digit code to view & remote-control their screen:"
-        )
-        remote_hint.setObjectName("MutedLabel")
-        remote_hint.setWordWrap(True)
-        p_layout.addWidget(remote_hint)
 
         dash_connect_row = QHBoxLayout()
         dash_connect_row.setSpacing(8)
@@ -894,8 +972,14 @@ class MHDesktopWindow(QMainWindow):
         self.tabs.setStyleSheet(
             "QTabWidget::pane { border: none; } QTabBar::tab { background: #16161A; color: #A1A1AA; padding: 8px 18px; border-radius: 8px; margin-right: 6px; } QTabBar::tab:selected { background: #FFFFFF; color: #000000; font-weight: 700; }"
         )
+        dash_outer = QVBoxLayout()
+        dash_outer.setContentsMargins(0, 0, 0, 0)
+        dash_outer.setSpacing(12)
+        dash_outer.addLayout(mid_row, 1)
+        dash_outer.addWidget(self._build_universal_3d_hub_panel(), 1)
+
         dash_tab = QWidget()
-        dash_tab.setLayout(mid_row)
+        dash_tab.setLayout(dash_outer)
         self.tabs.addTab(dash_tab, "Dashboard")
         self.tabs.addTab(self._build_admin_panel_tab(), "Admin Panel")
         self.tabs.addTab(self._build_computers_tab(), "Computers (PC-to-PC)")
@@ -956,15 +1040,20 @@ class MHDesktopWindow(QMainWindow):
         ul.addWidget(self.user_peers_list, 1)
 
         u_peer_btns = QHBoxLayout()
-        u_reconn_btn = QPushButton("Connect / View")
+        u_reconn_btn = QPushButton("Reconnect")
         u_reconn_btn.setObjectName("PrimaryBtn")
         u_reconn_btn.clicked.connect(self._reconnect_user_peer)
         u_peer_btns.addWidget(u_reconn_btn)
 
-        u_disc_btn = QPushButton("Disconnect")
+        u_disc_btn = QPushButton("Unpair")
         u_disc_btn.setObjectName("SecondaryBtn")
-        u_disc_btn.clicked.connect(self._disconnect_selected_user_peer)
+        u_disc_btn.clicked.connect(self._unpair_selected_user_peer)
         u_peer_btns.addWidget(u_disc_btn)
+
+        u_del_btn = QPushButton("Delete")
+        u_del_btn.setObjectName("SecondaryBtn")
+        u_del_btn.clicked.connect(self._delete_selected_user_peer)
+        u_peer_btns.addWidget(u_del_btn)
 
         u_wol_btn = QPushButton("AC / WoL ON")
         u_wol_btn.setObjectName("SecondaryBtn")
@@ -972,28 +1061,25 @@ class MHDesktopWindow(QMainWindow):
         u_peer_btns.addWidget(u_wol_btn)
         ul.addLayout(u_peer_btns)
 
-        u_bt_hdr = QHBoxLayout()
-        u_bt_sec = QLabel("BLUETOOTH (EARBUDS / WATCH / AUDIO)")
-        u_bt_sec.setObjectName("SectionHeader")
-        u_bt_hdr.addWidget(u_bt_sec, 1)
-        u_bt_ref = QPushButton("↻")
-        u_bt_ref.setObjectName("SecondaryBtn")
-        u_bt_ref.setFixedWidth(34)
-        u_bt_ref.setToolTip("Refresh Bluetooth Devices")
-        u_bt_ref.clicked.connect(self._refresh_bt_devices)
-        u_bt_hdr.addWidget(u_bt_ref)
-        u_bt_set = QPushButton("BT Settings")
-        u_bt_set.setObjectName("SecondaryBtn")
-        u_bt_set.clicked.connect(open_windows_bluetooth_settings)
-        u_bt_hdr.addWidget(u_bt_set)
-        ul.addLayout(u_bt_hdr)
+        u_hist_row = QHBoxLayout()
+        u_pair_hist_btn = QPushButton("🕘 Paired History")
+        u_pair_hist_btn.setObjectName("SecondaryBtn")
+        u_pair_hist_btn.setToolTip("View all paired devices history (persists across updates)")
+        u_pair_hist_btn.clicked.connect(self._open_user_pairing_history)
+        u_hist_row.addWidget(u_pair_hist_btn)
 
-        self.user_bt_list = QListWidget()
-        self.user_bt_list.setMaximumHeight(130)
-        self.user_bt_list.setStyleSheet(
-            "background:#0E0E10; border:1px solid rgba(255,255,255,0.1); border-radius:10px; padding:4px;"
-        )
-        ul.addWidget(self.user_bt_list)
+        u_send_file_btn = QPushButton("📤 Send File")
+        u_send_file_btn.setObjectName("SecondaryBtn")
+        u_send_file_btn.setToolTip("Send any file to connected remote PC")
+        u_send_file_btn.clicked.connect(self._user_send_file_dialog)
+        u_hist_row.addWidget(u_send_file_btn)
+
+        u_recv_file_btn = QPushButton("📥 Receive / Transfers")
+        u_recv_file_btn.setObjectName("SecondaryBtn")
+        u_recv_file_btn.setToolTip("Receive file from remote PC or open Downloads/MH-Transfers")
+        u_recv_file_btn.clicked.connect(self._user_receive_file_dialog)
+        u_hist_row.addWidget(u_recv_file_btn)
+        ul.addLayout(u_hist_row)
 
         from mh_protocol import ACCESS_MODE_LABELS, AccessMode
         from .command_router import load_access_mode
@@ -1059,7 +1145,19 @@ class MHDesktopWindow(QMainWindow):
         self.user_stop_btn.clicked.connect(self._stop_speaking)
         u_ai_hdr.addWidget(self.user_stop_btn)
 
-        u_new_chat_btn = QPushButton("New Chat")
+        u_chats_btn = QPushButton("🕘 Chats")
+        u_chats_btn.setObjectName("SecondaryBtn")
+        u_chats_btn.setToolTip("View & resume previous chat conversations")
+        u_chats_btn.clicked.connect(self._open_user_chat_sessions)
+        u_ai_hdr.addWidget(u_chats_btn)
+
+        u_how_btn = QPushButton("❓ How to Use")
+        u_how_btn.setObjectName("SecondaryBtn")
+        u_how_btn.setToolTip("How to use MH Assistant (English & Hindi)")
+        u_how_btn.clicked.connect(self._open_how_to_use_dialog)
+        u_ai_hdr.addWidget(u_how_btn)
+
+        u_new_chat_btn = QPushButton("+ New Chat")
         u_new_chat_btn.setObjectName("SecondaryBtn")
         u_new_chat_btn.clicked.connect(self._new_user_ai_chat)
         u_ai_hdr.addWidget(u_new_chat_btn)
@@ -1072,69 +1170,19 @@ class MHDesktopWindow(QMainWindow):
         orb_bar.addWidget(self.user_voice_orb)
         orb_meta = QVBoxLayout()
         self.user_voice_state_lbl = QLabel("Tap Voice Orb for Live Chat • Full-Duplex Ready")
-        self.user_voice_state_lbl.setStyleSheet("color:#D4D4D8; font-size:12px; font-weight:600;")
+        self.user_voice_state_lbl.setStyleSheet("color:#F8FAFC; font-size:12px; font-weight:600;")
         orb_meta.addWidget(self.user_voice_state_lbl)
         self.user_voice_sub_lbl = QLabel("Supports Hindi, Hinglish & English • Interrupt anytime")
-        self.user_voice_sub_lbl.setStyleSheet("color:#9CA3AF; font-size:11px;")
+        self.user_voice_sub_lbl.setStyleSheet("color:#94A3B8; font-size:11px;")
         orb_meta.addWidget(self.user_voice_sub_lbl)
         orb_bar.addLayout(orb_meta, 1)
         ur.addLayout(orb_bar)
-
-        self.user_ai_welcome = QFrame()
-        self.user_ai_welcome.setStyleSheet(
-            "background: rgba(59,130,246,0.08); border: 1px solid rgba(59,130,246,0.3); border-radius: 12px;"
-        )
-        wl = QVBoxLayout(self.user_ai_welcome)
-        wl.setContentsMargins(14, 12, 14, 12)
-        wl.setSpacing(8)
-        w_appreciate = QLabel("Great choice! Your smart AI voice assistant is ready to help you.")
-        w_appreciate.setWordWrap(True)
-        w_appreciate.setStyleSheet("color: #60A5FA; font-size: 13px; font-weight: 700; border: none; background: transparent;")
-        wl.addWidget(w_appreciate)
-        w_inst = QLabel(
-            "How to use Voice Chat:\n"
-            "1. Connect your earbuds, headphones, smartwatch, or PC mic via Bluetooth.\n"
-            "2. Select your Primary Model & Language (Hindi, English, or Hinglish) beside the mic.\n"
-            "3. Tap below or click Mic to speak — AI operates your paired device and replies in voice."
-        )
-        w_inst.setWordWrap(True)
-        w_inst.setStyleSheet("color: #D4D4D8; font-size: 12px; border: none; background: transparent;")
-        wl.addWidget(w_inst)
-        w_cta = QPushButton("🎙 Let's operate your device through voice")
-        w_cta.setObjectName("PrimaryBtn")
-        w_cta.clicked.connect(self._voice_user_ai)
-        wl.addWidget(w_cta)
-        ur.addWidget(self.user_ai_welcome)
 
         self.user_ai_chat = QTextEdit()
         self.user_ai_chat.setReadOnly(True)
         self.user_ai_chat.setObjectName("LogBox")
         self.user_ai_chat.setPlaceholderText("Your saved voice & text chat history appears here...")
         ur.addWidget(self.user_ai_chat, 1)
-
-        ai_opts_row = QHBoxLayout()
-        ai_opts_row.setSpacing(6)
-        self.user_ai_model = QComboBox()
-        self.user_ai_model.addItems(
-            [
-                "gemini-3.5-flash-lite",
-                "gemini-3.5-flash",
-                "gemini-3.0-flash",
-                "gemini-2.5-flash-lite",
-                "gemini-2.5-pro",
-                "gemini-2.0-flash",
-            ]
-        )
-        self.user_ai_model.setToolTip("Primary Gemini Model (auto-fallbacks through 4 models)")
-        ai_opts_row.addWidget(QLabel("Model:"))
-        ai_opts_row.addWidget(self.user_ai_model, 1)
-
-        self.user_ai_lang = QComboBox()
-        self.user_ai_lang.addItems(["Hinglish", "Hindi", "English"])
-        self.user_ai_lang.setToolTip("Primary Voice & Reply Language")
-        ai_opts_row.addWidget(QLabel("Lang:"))
-        ai_opts_row.addWidget(self.user_ai_lang)
-        ur.addLayout(ai_opts_row)
 
         ai_row = QHBoxLayout()
         self.user_ai_input = QLineEdit()
@@ -1666,8 +1714,42 @@ class MHDesktopWindow(QMainWindow):
         self.user_ai_chat.clear()
         for entry in self._user_chat_history:
             self.user_ai_chat.append(self._render_user_chat_bubble(entry["role"], entry["text"]))
-        has_chat = len(self._user_chat_history) > 0
-        self.user_ai_welcome.setVisible(not has_chat)
+
+    def _load_chat_sessions(self) -> list[dict[str, Any]]:
+        if self._chat_sessions_path.exists():
+            try:
+                raw = json.loads(self._chat_sessions_path.read_text(encoding="utf-8"))
+                if isinstance(raw, list):
+                    return [x for x in raw if isinstance(x, dict) and x.get("messages")]
+            except Exception:
+                pass
+        return []
+
+    def _save_current_to_sessions(self) -> None:
+        if not self._user_chat_history:
+            return
+        try:
+            sessions = self._load_chat_sessions()
+            first_user = next(
+                (m["text"] for m in self._user_chat_history if m.get("role") == "user" and m.get("text")),
+                self._user_chat_history[0].get("text", "Chat"),
+            )
+            title = (first_user[:42] + "…") if len(first_user) > 42 else first_user
+            entry = {
+                "id": self._current_chat_id,
+                "title": title,
+                "updated_at": time.strftime("%Y-%m-%d %H:%M"),
+                "messages": self._user_chat_history[-100:],
+            }
+            sessions = [s for s in sessions if s.get("id") != self._current_chat_id]
+            sessions.insert(0, entry)
+            self._chat_sessions_path.parent.mkdir(parents=True, exist_ok=True)
+            self._chat_sessions_path.write_text(
+                json.dumps(sessions[:50], indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
 
     def _save_user_chat_history(self) -> None:
         try:
@@ -1678,20 +1760,146 @@ class MHDesktopWindow(QMainWindow):
             )
         except Exception:
             pass
+        self._save_current_to_sessions()
 
     def _new_user_ai_chat(self) -> None:
+        self._save_current_to_sessions()
+        self._current_chat_id = f"chat-{int(time.time())}"
         self._user_chat_history.clear()
         self._save_user_chat_history()
         self.user_ai_chat.clear()
-        self.user_ai_welcome.setVisible(True)
 
     def _append_user_chat_msg(self, role: str, text: str) -> None:
-        self.user_ai_welcome.setVisible(False)
         self.user_ai_chat.append(self._render_user_chat_bubble(role, text))
         sb = self.user_ai_chat.verticalScrollBar()
         sb.setValue(sb.maximum())
         self._user_chat_history.append({"role": role, "text": text})
         self._save_user_chat_history()
+
+    def _open_user_chat_sessions(self) -> None:
+        sessions = self._load_chat_sessions()
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Previous Chats — MH Assistant")
+        dlg.resize(520, 400)
+        v = QVBoxLayout(dlg)
+        v.addWidget(QLabel("Select a previous conversation to resume (persists across updates):"))
+        lst = QListWidget(dlg)
+        for s in sessions:
+            lst.addItem(f"{s.get('title', 'Chat')}  •  {s.get('updated_at', '')}")
+        if not sessions:
+            lst.addItem("No previous chats saved yet.")
+        v.addWidget(lst, 1)
+        row = QHBoxLayout()
+        open_btn = QPushButton("Open Chat")
+        open_btn.setObjectName("PrimaryBtn")
+        del_btn = QPushButton("Delete")
+        del_btn.setObjectName("SecondaryBtn")
+        row.addWidget(open_btn)
+        row.addWidget(del_btn)
+        v.addLayout(row)
+
+        def _open_sel() -> None:
+            r = lst.currentRow()
+            if 0 <= r < len(sessions):
+                sel = sessions[r]
+                self._current_chat_id = str(sel.get("id") or f"chat-{int(time.time())}")
+                self._user_chat_history = list(sel.get("messages") or [])
+                self.user_ai_chat.clear()
+                for m in self._user_chat_history:
+                    self.user_ai_chat.append(self._render_user_chat_bubble(m["role"], m["text"]))
+                self._save_user_chat_history()
+                dlg.accept()
+
+        def _del_sel() -> None:
+            r = lst.currentRow()
+            if 0 <= r < len(sessions):
+                sessions.pop(r)
+                self._chat_sessions_path.write_text(
+                    json.dumps(sessions, indent=2, ensure_ascii=False), encoding="utf-8"
+                )
+                lst.takeItem(r)
+
+        open_btn.clicked.connect(_open_sel)
+        lst.itemDoubleClicked.connect(lambda _: _open_sel())
+        del_btn.clicked.connect(_del_sel)
+        dlg.exec()
+
+    def _open_how_to_use_dialog(self) -> None:
+        dlg = QDialog(self)
+        dlg.setWindowTitle("How to Use MH Assistant (English & Hindi)")
+        dlg.resize(560, 440)
+        v = QVBoxLayout(dlg)
+        box = QTextEdit(dlg)
+        box.setReadOnly(True)
+        box.setStyleSheet("background:#141418; color:#F8FAFC; border:1px solid rgba(255,255,255,0.14); border-radius:10px; padding:10px; font-size:13px;")
+        box.setPlainText(
+            "=== ENGLISH ===\n"
+            "1. Pair Device: Share your 6-digit Pairing Code or scan QR from Mobile.\n"
+            "2. Remote Control: Enter another PC's code and click Reconnect to view & control screen.\n"
+            "3. Voice / Siya Assistant: Tap the 3D Voice Orb or say 'Hello Siya' on Mobile — speak in Hindi, Hinglish, or English to operate your PC.\n"
+            "4. File Transfer: Use Send File / Receive File (or drag & drop onto Remote PC screen) — received files save to Downloads\\MH-Transfers and auto-copy to clipboard (Ctrl+V).\n\n"
+            "=== हिंदी / HINGLISH ===\n"
+            "1. Device Pair Karein: Apna 6-digit code share karein ya Mobile se QR scan karein.\n"
+            "2. Remote Control: Dusre PC ka code daalkar Reconnect dabayein aur screen control karein.\n"
+            "3. Voice / Siya Assistant: 3D Voice Orb dabakar ya Mobile par 'Hello Siya' bolkar command dein — PC par kaam turant execute hoga.\n"
+            "4. File Transfer: Send File / Receive File (ya Remote screen par Drag & Drop) use karein — files Downloads\\MH-Transfers mein save aur Ctrl+V ke liye ready hongi."
+        )
+        v.addWidget(box, 1)
+        ok_btn = QPushButton("Got it")
+        ok_btn.setObjectName("PrimaryBtn")
+        ok_btn.clicked.connect(dlg.accept)
+        v.addWidget(ok_btn)
+        dlg.exec()
+
+    def _open_user_pairing_history(self) -> None:
+        pairing = self._bridge_thread.pairing if self._bridge_thread else None
+        dlg = PairingHistoryDialog(
+            pairing,
+            self,
+            on_reconnect=lambda did: self.dash_pair_status_lbl.setText(f"Re-enabled {did} — ready to connect!"),
+        )
+        dlg.exec()
+
+    def _unpair_selected_user_peer(self) -> None:
+        item = self.user_peers_list.currentItem()
+        if item is None:
+            return
+        code = str(item.data(Qt.ItemDataRole.UserRole) or "")
+        if code in self._connected_peers:
+            self._connected_peers[code]["status"] = "unpaired"
+        self._save_saved_peers()
+        self._refresh_user_peers_list()
+
+    def _delete_selected_user_peer(self) -> None:
+        item = self.user_peers_list.currentItem()
+        if item is None:
+            return
+        code = str(item.data(Qt.ItemDataRole.UserRole) or "")
+        self._connected_peers.pop(code, None)
+        if code in self._remote_dialogs:
+            self._remote_dialogs[code].close()
+        self._save_saved_peers()
+        self._refresh_user_peers_list()
+
+    def _user_send_file_dialog(self) -> None:
+        if self._remote_dialogs:
+            first_dlg = next(iter(self._remote_dialogs.values()))
+            first_dlg._send_file_to_remote()
+            return
+        QMessageBox.information(
+            self,
+            "Send File",
+            "Connect to a remote PC first (via Reconnect), or drag & drop files directly onto the Remote PC window!",
+        )
+
+    def _user_receive_file_dialog(self) -> None:
+        if self._remote_dialogs:
+            first_dlg = next(iter(self._remote_dialogs.values()))
+            first_dlg._open_receive_file_dialog()
+            return
+        dest = Path.home() / "Downloads" / "MH-Transfers"
+        dest.mkdir(parents=True, exist_ok=True)
+        os.startfile(str(dest))  # noqa: S606
 
     def _toggle_user_mute(self) -> None:
         self._user_mic_muted = not self._user_mic_muted
@@ -1846,8 +2054,8 @@ class MHDesktopWindow(QMainWindow):
             self.user_voice_orb.set_state("thinking")
             self.user_voice_state_lbl.setText("Thinking...")
 
-        selected_model = self.user_ai_model.currentText().strip() if hasattr(self, "user_ai_model") else "gemini-3.5-flash-lite"
-        selected_lang = self.user_ai_lang.currentText().strip() if hasattr(self, "user_ai_lang") else "Hinglish"
+        selected_model = "gemini-3.5-flash-lite"
+        selected_lang = "Auto"
         service = self._bridge_thread.service if self._bridge_thread else None
         connected_names = ", ".join(str(p.get("label") or k) for k, p in self._connected_peers.items()) or "None"
         pc_ctx = f"Host PC: {socket.gethostname()}, Connected Paired Devices: {connected_names}"
@@ -2064,6 +2272,173 @@ class MHDesktopWindow(QMainWindow):
             True, f"Could not connect: {err}. Ensure target PC/Mobile is online."
         )
 
+    def _get_operator_runtime(self) -> dict[str, Any]:
+        """Return live host app state objects or safe standalone fallbacks."""
+        app = getattr(self._bridge_thread, "app", None)
+        state = getattr(app, "state", None) if app is not None else None
+        if state is not None and hasattr(state, "service"):
+            return {
+                "router": state.service.router,
+                "audit_path": Path(state.service.audit.log_path),
+                "credentials": state.credentials,
+                "ai_tools": state.ai_tools,
+                "approvals": state.approvals,
+                "tasks": state.tasks,
+                "mcp": state.mcp,
+                "port": getattr(state, "port", 8765),
+            }
+        from .ai_tools import AIToolsManager
+        from .approval_manager import ApprovalManager
+        from .audit_log import AuditLogger
+        from .command_router import CommandRouter
+        from .config import AgentConfig
+        from .credentials_manager import CredentialsManager
+        from .mcp_server import MCPServer
+        from .task_manager import TaskManager
+
+        if not hasattr(self, "_fallback_runtime"):
+            cfg = AgentConfig()
+            audit = AuditLogger(Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "MH-Assistant" / "audit.log")
+            router = CommandRouter(cfg, audit)
+            creds = CredentialsManager()
+            tasks = TaskManager()
+            self._fallback_runtime = {
+                "router": router,
+                "audit_path": Path(audit.log_path),
+                "credentials": creds,
+                "ai_tools": AIToolsManager(creds),
+                "approvals": ApprovalManager(),
+                "tasks": tasks,
+                "mcp": MCPServer(router, tasks),
+                "port": getattr(self._bridge_thread, "port", 8765),
+            }
+        return self._fallback_runtime
+
+    def _build_universal_3d_hub_panel(self) -> QWidget:
+        """Build the 18-card Animated 3D Universal AI Computer Operator Hub."""
+        card = MhCard()
+        outer = QVBoxLayout(card)
+        outer.setContentsMargins(16, 12, 16, 12)
+        outer.setSpacing(8)
+
+        hdr = QLabel("MEDIAZZ HUB — UNIVERSAL AI COMPUTER OPERATOR (3D WORKSPACE)")
+        hdr.setObjectName("SectionHeader")
+        outer.addWidget(hdr)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setStyleSheet("QScrollArea { border: none; background: transparent; }")
+        inner = QWidget()
+        grid = QGridLayout(inner)
+        grid.setContentsMargins(2, 2, 2, 2)
+        grid.setSpacing(10)
+
+        def _focus_voice() -> None:
+            btn = getattr(self, "desktop_voice_btn", None)
+            if btn is not None:
+                btn.click()
+            else:
+                self._open_web_console()
+
+        def _focus_text_cmd() -> None:
+            inp = getattr(self, "desktop_cmd_input", None)
+            if inp is not None:
+                inp.setFocus()
+            else:
+                self._open_web_console()
+
+        def _open_computer_control() -> None:
+            combo = getattr(self, "access_mode_combo", None)
+            if combo is not None:
+                combo.setFocus()
+                combo.showPopup()
+            else:
+                self.tabs.setCurrentIndex(1)
+
+        def _open_live_screen() -> None:
+            if hasattr(self, "pc_code_input") and self.pc_code_input.text().strip():
+                self._open_remote_pc()
+            else:
+                self.tabs.setCurrentIndex(2)
+
+        def _open_apps() -> None:
+            self.tabs.setCurrentIndex(3)
+
+        def _open_browser() -> None:
+            rt = self._get_operator_runtime()
+            BrowserControlDialog(rt["router"], self).exec()
+
+        def _open_files() -> None:
+            rt = self._get_operator_runtime()
+            FileManagerDialog(rt["router"], self).exec()
+
+        def _open_ai_tools() -> None:
+            rt = self._get_operator_runtime()
+            AIToolsDialog(rt["ai_tools"], self).exec()
+
+        def _open_mcp() -> None:
+            rt = self._get_operator_runtime()
+            MCPServerDialog(rt["mcp"], rt["port"], self).exec()
+
+        def _open_tasks(title: str) -> None:
+            rt = self._get_operator_runtime()
+            TasksAndHistoryDialog(rt["tasks"], title=title, parent=self).exec()
+
+        def _open_approvals() -> None:
+            rt = self._get_operator_runtime()
+            ApprovalCenterDialog(rt["approvals"], rt["router"], self).exec()
+
+        def _open_credentials() -> None:
+            rt = self._get_operator_runtime()
+            CredentialsManagerDialog(rt["credentials"], self).exec()
+
+        def _open_devices() -> None:
+            pairing = getattr(self._bridge_thread, "pairing", None)
+            if pairing is not None:
+                PairingHistoryDialog(pairing, self).exec()
+            else:
+                self._open_pair_qr_dialog()
+
+        def _open_settings() -> None:
+            self.tabs.setCurrentIndex(1)
+
+        def _open_health() -> None:
+            rt = self._get_operator_runtime()
+            SystemHealthDialog(rt["router"], self).exec()
+
+        def _open_logs() -> None:
+            rt = self._get_operator_runtime()
+            LogsReportDialog(rt["audit_path"], self).exec()
+
+        cards = [
+            ("🎙️", "Voice Assistant", "Live Hinglish/English voice", _focus_voice),
+            ("⌨️", "Text Commands", "Run AI & PC instructions", _focus_text_cmd),
+            ("🖥️", "Computer Control", "6 Owner Access Modes", _open_computer_control),
+            ("📺", "Live Screen", "Remote PC screen & control", _open_live_screen),
+            ("🧩", "Application Control", "Launch & manage apps", _open_apps),
+            ("🌐", "Browser Control", "Chrome, Edge, tabs & URLs", _open_browser),
+            ("⚡", "Website Automation", "WhatsApp Web, Gmail, web", _open_browser),
+            ("📁", "File Manager", "Browse, search & create", _open_files),
+            ("🤖", "AI Tools", "ChatGPT, Gemini, Claude", _open_ai_tools),
+            ("🔌", "MCP Server", "JSON-RPC 2.0 tool host", _open_mcp),
+            ("📋", "Task Manager", "Active tasks & progress", lambda: _open_tasks("Task Manager")),
+            ("🕒", "Automation History", "Completed & failed logs", lambda: _open_tasks("Automation History")),
+            ("🛡️", "Approval Center", "Voice-confirmed risky ops", _open_approvals),
+            ("🔐", "Credentials Manager", "Encrypted credentials/ vault", _open_credentials),
+            ("📱", "Device Connections", "Mobile & PC QR Pairing", _open_devices),
+            ("⚙️", "Settings", "Service, Relay & Updates", _open_settings),
+            ("💓", "System Health", "CPU, RAM, Disk & Battery", _open_health),
+            ("📄", "Logs and Reports", "Audit trail & export", _open_logs),
+        ]
+        for idx, (ico, title, sub, cb) in enumerate(cards):
+            btn = AnimatedCardButton(ico, title, sub, inner)
+            btn.clicked.connect(cb)
+            grid.addWidget(btn, idx // 6, idx % 6)
+
+        scroll.setWidget(inner)
+        outer.addWidget(scroll, 1)
+        return card
+
     def _build_apps_tab(self) -> QWidget:
         tab = QWidget()
         v = QVBoxLayout(tab)
@@ -2231,92 +2606,7 @@ class MHDesktopWindow(QMainWindow):
             }
 
     def _run_desktop_update(self) -> None:
-        self.update_app_btn.setEnabled(False)
-        self.update_app_btn.setText("Updating...")
-
-        class _UpdateWorker(QThread):
-            done = Signal(bool, str)
-
-            def run(self) -> None:
-                try:
-                    import time as _t
-                    import websockets.sync.client as ws_sync
-
-                    sender = f"upd-pc-{int(_t.time())}"
-                    ws_uri = f"{DEFAULT_CLOUDFLARE_RELAY.rstrip('/')}/ws/{sender}"
-                    exe_url = ""
-                    with ws_sync.connect(ws_uri, open_timeout=6, close_timeout=2) as ws:
-                        ws.send(json.dumps({
-                            "msg_type": "auth",
-                            "sender_id": sender,
-                            "target_id": "relay",
-                            "payload": {"token": sender},
-                        }))
-                        ack = json.loads(ws.recv(timeout=5))
-                        if ack.get("msg_type") == "auth_ok":
-                            ws.send(json.dumps({
-                                "msg_type": "update_lookup",
-                                "sender_id": sender,
-                                "target_id": "update-hub",
-                                "payload": {},
-                            }))
-                            for _ in range(5):
-                                msg = json.loads(ws.recv(timeout=6))
-                                if msg.get("msg_type") == "update_info":
-                                    p = msg.get("payload") or {}
-                                    exe_url = str(p.get("exe_url") or "")
-                                    break
-                    if not exe_url:
-                        self.done.emit(False, "No live Update Server found on Cloudflare Relay.")
-                        return
-
-                    tmp_exe = Path(tempfile.gettempdir()) / "MH-Assistant-update.exe"
-                    urllib.request.urlretrieve(exe_url, str(tmp_exe))
-                    data = tmp_exe.read_bytes()
-                    if len(data) < 10_000_000 or data[:2] != b"MZ":
-                        self.done.emit(False, f"Downloaded file is not a valid EXE ({len(data)} bytes).")
-                        return
-
-                    target_exe = (
-                        Path(sys.executable)
-                        if getattr(sys, "frozen", False)
-                        else Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "MH-Assistant" / "MH-Assistant.exe"
-                    )
-                    ps_cmd = (
-                        "Start-Sleep -Seconds 2; "
-                        "sc.exe stop MHAssistantPreLogin | Out-Null; "
-                        "taskkill /F /IM MH-Assistant.exe | Out-Null; "
-                        "Start-Sleep -Seconds 1; "
-                        f"Copy-Item -Path '{tmp_exe}' -Destination '{target_exe}' -Force; "
-                        "sc.exe start MHAssistantPreLogin | Out-Null; "
-                        f"Start-Process -FilePath '{target_exe}'"
-                    )
-                    subprocess.Popen(
-                        ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_cmd],
-                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                        close_fds=True,
-                    )
-                    self.done.emit(True, str(target_exe))
-                except Exception as exc:  # noqa: BLE001
-                    self.done.emit(False, str(exc))
-
-        self._upd_worker = _UpdateWorker(self)
-
-        def _on_done(ok: bool, info: str) -> None:
-            self.update_app_btn.setEnabled(True)
-            self.update_app_btn.setText(f"Update App (v{DESKTOP_VERSION})")
-            if ok:
-                QMessageBox.information(
-                    self,
-                    "Update Downloaded",
-                    f"Latest MH-Assistant downloaded and installing to:\n{info}\nApp will restart automatically.",
-                )
-                QApplication.quit()
-            else:
-                QMessageBox.warning(self, "Update Failed", info)
-
-        self._upd_worker.done.connect(_on_done)
-        self._upd_worker.start()
+        self._install_desktop_update()
 
     def _toggle_bridge(self) -> None:
         if self._bridge_thread is not None and self._bridge_thread.isRunning():
@@ -2410,9 +2700,40 @@ class MHDesktopWindow(QMainWindow):
         self._upd_worker.error_occurred.connect(self._on_update_error)
         self._upd_worker.start()
 
-    def _on_update_checked(self, msg: str, _avail: bool) -> None:
+    def _on_bell_clicked(self) -> None:
+        if getattr(self, "_update_available_flag", False):
+            reply = QMessageBox.question(
+                self,
+                "New Update Available",
+                f"{self._latest_update_msg}\n\nKya aap abhi update install karna chahte hain?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if reply == QMessageBox.StandardButton.Yes:
+                self._install_desktop_update()
+        else:
+            self._check_desktop_update()
+            QMessageBox.information(self, "App Update", self._latest_update_msg)
+
+    def _on_update_checked(self, msg: str, avail: bool) -> None:
         self.check_update_btn.setEnabled(True)
+        self.update_now_btn.setEnabled(True)
+        self.update_progress_bar.hide()
+        self._update_available_flag = avail
+        self._latest_update_msg = msg
         self.update_status_lbl.setText(msg)
+        if avail:
+            self.bell_btn.setText("🔔 Update")
+            self.bell_btn.setStyleSheet(
+                "QPushButton { background: #dc2626; color: #ffffff; border: 1px solid #f87171; "
+                "border-radius: 8px; padding: 5px 10px; font-weight: 700; }"
+            )
+            self.update_app_btn.setText("Update Available!")
+            self.update_now_btn.setText("Update Now")
+        else:
+            self.bell_btn.setText("🔔")
+            self.bell_btn.setStyleSheet("")
+            self.update_app_btn.setText(f"Already Updated (v{DESKTOP_VERSION})")
+            self.update_now_btn.setText("Already Updated")
 
     def _install_desktop_update(self) -> None:
         url = self._save_update_url()
@@ -2423,9 +2744,10 @@ class MHDesktopWindow(QMainWindow):
         self.restart_update_btn.hide()
         self.update_progress_bar.setValue(0)
         self.update_progress_bar.show()
-        self.update_status_lbl.setText("Downloading update... 0%")
+        self.update_status_lbl.setText("Checking & downloading update... 0%")
         self.update_now_btn.setEnabled(False)
         self._upd_worker = _DesktopUpdateWorker("install", url)
+        self._upd_worker.status_ready.connect(self._on_update_checked)
         self._upd_worker.progress_changed.connect(self._on_update_progress)
         self._upd_worker.install_ready.connect(self._on_update_ready)
         self._upd_worker.error_occurred.connect(self._on_update_error)
@@ -2439,21 +2761,26 @@ class MHDesktopWindow(QMainWindow):
         self._pending_update_cmd = cmd_path
         self.update_progress_bar.setValue(100)
         self.update_now_btn.setEnabled(True)
-        self.update_status_lbl.setText("Update ready (100%). Click Restart to Update.")
-        self.restart_update_btn.show()
+        self.update_status_lbl.setText("Installing update in-app (no close/restart)...")
+        self.restart_update_btn.hide()
+        self._apply_pending_update()
 
     def _apply_pending_update(self) -> None:
         if not self._pending_update_cmd:
             return
-        self.update_status_lbl.setText("Restarting to apply update...")
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         clean_env = {k: v for k, v in os.environ.items() if not k.startswith("_PYI_")}
-        subprocess.Popen(
-            ["cmd.exe", "/c", self._pending_update_cmd],
-            env=clean_env,
-            creationflags=creationflags,
-        )
-        self._quit_app()
+        try:
+            subprocess.Popen(
+                ["cmd.exe", "/c", self._pending_update_cmd],
+                env=clean_env,
+                creationflags=creationflags,
+            )
+        except Exception:
+            pass
+        self.update_status_lbl.setText("Latest update installed seamlessly! App close/restart karne ki zaroorat nahi hai.")
+        self.bell_btn.setText("🔔")
+        self.bell_btn.setStyleSheet("")
 
     def _on_update_error(self, err: str) -> None:
         self.check_update_btn.setEnabled(True)

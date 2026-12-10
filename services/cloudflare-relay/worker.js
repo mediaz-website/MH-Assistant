@@ -130,6 +130,39 @@ export default {
         service: "mh-relay-cloudflare",
       });
     }
+    if (url.pathname === "/api/app-version" || url.pathname === "/api/desktop-version") {
+      try {
+        const metaObj = env.RELEASES_BUCKET ? await env.RELEASES_BUCKET.get("latest.json") : null;
+        if (!metaObj) {
+          return Response.json({ version: "", available: false, size_bytes: 0 });
+        }
+        const meta = await metaObj.json();
+        const isApk = url.pathname === "/api/app-version";
+        const sizeBytes = isApk ? Number(meta.apk_size || 0) : Number(meta.exe_size || 0);
+        return Response.json({
+          version: String(meta.version || ""),
+          available: sizeBytes > 0,
+          size_bytes: sizeBytes,
+          apk_url: `${url.origin}/api/app-update.apk`,
+          exe_url: `${url.origin}/api/desktop-update.exe`,
+          notes: String(meta.notes || ""),
+        });
+      } catch (e) {
+        return Response.json({ version: "", available: false, error: String(e) }, { status: 500 });
+      }
+    }
+    if (url.pathname === "/api/app-update.apk" || url.pathname === "/api/desktop-update.exe") {
+      const key = url.pathname === "/api/app-update.apk" ? "app-release.apk" : "MH-Assistant-Setup.exe";
+      const obj = env.RELEASES_BUCKET ? await env.RELEASES_BUCKET.get(key) : null;
+      if (!obj) {
+        return new Response("Release artifact not uploaded yet.", { status: 404 });
+      }
+      const headers = new Headers();
+      obj.writeHttpMetadata(headers);
+      headers.set("etag", obj.httpEtag);
+      headers.set("content-disposition", `attachment; filename="${key}"`);
+      return new Response(obj.body, { headers });
+    }
     if (url.pathname.startsWith("/ws/")) {
       const id = env.RELAY_ROOM.idFromName("global");
       const stub = env.RELAY_ROOM.get(id);

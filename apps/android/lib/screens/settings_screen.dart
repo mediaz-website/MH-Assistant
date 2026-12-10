@@ -13,6 +13,8 @@ class SettingsScreen extends StatefulWidget {
   final bool largeTargets;
   final double textScale;
   final String? suggestedUpdateUrl;
+  final bool isConnected;
+  final Future<String> Function({void Function(double progress)? onProgress})? onRelayUpdate;
   final AppPreferences prefs;
   final ValueChanged<AppPreferences>? onUpdatePrefs;
   final ValueChanged<bool> onToggleDarkMode;
@@ -28,6 +30,8 @@ class SettingsScreen extends StatefulWidget {
     required this.largeTargets,
     required this.textScale,
     this.suggestedUpdateUrl,
+    this.isConnected = false,
+    this.onRelayUpdate,
     this.prefs = const AppPreferences(),
     this.onUpdatePrefs,
     required this.onToggleDarkMode,
@@ -44,6 +48,7 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   PermissionStatus _micStatus = PermissionStatus.denied;
   bool _updating = false;
+  bool _alreadyUpdated = false;
   double _updateProgress = 0.0;
 
   @override
@@ -58,13 +63,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _updateProgress = 0.0;
     });
     try {
-      await AppUpdateService.downloadAndInstallUpdate(
-        null,
-        fallbackUrl: widget.suggestedUpdateUrl,
-        onProgress: (p) {
-          if (mounted) setState(() => _updateProgress = p);
-        },
+      final check = await AppUpdateService.checkForUpdate(
+        hostUrl: widget.suggestedUpdateUrl,
       );
+      if (check['updateAvailable'] == true) {
+        await AppUpdateService.downloadAndInstallUpdate(
+          null,
+          fallbackUrl: widget.suggestedUpdateUrl,
+          onProgress: (p) {
+            if (mounted) setState(() => _updateProgress = p);
+          },
+        );
+      } else if (check['reachable'] != true && widget.isConnected && widget.onRelayUpdate != null) {
+        await widget.onRelayUpdate!(
+          onProgress: (p) {
+            if (mounted) setState(() => _updateProgress = p);
+          },
+        );
+      } else {
+        if (mounted) {
+          setState(() => _alreadyUpdated = true);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                (check['message'] ?? 'Already Updated (v${AppUpdateService.appVersion})').toString(),
+              ),
+            ),
+          );
+        }
+        return;
+      }
       if (!mounted) return;
       await showDialog<void>(
         context: context,
@@ -419,7 +447,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Text(
-                    'App Updates (Over Wi-Fi)',
+                    'App Updates (Cloudflare / Wi-Fi)',
                     style: Theme.of(context)
                         .textTheme
                         .titleSmall
@@ -445,7 +473,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               const SizedBox(height: 6),
               const Text(
-                'Download and install the latest APK directly from your connected PC in one tap.',
+                'Download and install the latest APK directly from Cloudflare (or connected PC) in one tap.',
                 style: TextStyle(color: MhTheme.mutedGrey, fontSize: 12),
               ),
               const SizedBox(height: 10),
@@ -467,7 +495,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       : Icons.system_update_alt),
                   label: Text(_updating
                       ? 'Updating ${(_updateProgress * 100).toStringAsFixed(0)}%'
-                      : 'Update Now'),
+                      : (_alreadyUpdated ? 'Already Updated' : 'Update Now')),
                 ),
               ),
             ],

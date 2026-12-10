@@ -239,6 +239,21 @@ class SetupWizardDialog(QDialog):
 
 
 def main() -> int:
+    if "--auto-update" in sys.argv or "--silent" in sys.argv:
+        install_dir = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Programs" / "MH-Assistant"
+        install_dir.mkdir(parents=True, exist_ok=True)
+        target_exe = install_dir / "MH-Assistant.exe"
+        payload_exe = _resource_path("payload", "MH-Assistant.exe")
+        if not payload_exe.exists():
+            payload_exe = Path(__file__).resolve().parents[2] / "dist" / "MH-Assistant.exe"
+        if payload_exe.exists():
+            try:
+                shutil.copy2(payload_exe, target_exe)
+            except PermissionError:
+                # Current running process holds lock; stage next-launch binary beside it cleanly.
+                shutil.copy2(payload_exe, install_dir / "MH-Assistant.exe.new")
+        return 0
+
     app = QApplication.instance() or QApplication(sys.argv)
     dlg = SetupWizardDialog()
     dlg.show()

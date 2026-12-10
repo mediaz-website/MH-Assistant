@@ -1,0 +1,108 @@
+"""Task lifecycle tracker, execution history, and duplicate-command guard (Phase 5/10)."""
+
+from __future__ import annotations
+
+import hashlib
+import time
+import uuid
+from dataclasses import dataclass, field
+from typing import Any
+
+
+@dataclass
+class TaskRecord:
+    """Tracks a single autonomous or manual PC operation."""
+
+    task_id: str
+    command: str
+    source: str = "desktop"
+    status: str = "received"  # received | understanding | working | verifying | waiting_approval | completed | failed | cancelled
+    active_operation: str = ""
+    progress: int = 10
+    result_summary: str = ""
+    error: str = ""
+    created_at: float = field(default_factory=time.time)
+    updated_at: float = field(default_factory=time.time)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "task_id": self.task_id,
+            "command": self.command,
+            "source": self.source,
+            "status": self.status,
+            "active_operation": self.active_operation,
+            "progress": self.progress,
+            "result_summary": self.result_summary,
+            "error": self.error,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        }
+
+
+class TaskManager:
+    """Tracks active tasks, history, and prevents accidental duplicate execution."""
+
+    def __init__(self, dedup_window_sec: float = 2.5) -> None:
+        self.dedup_window_sec = dedup_window_sec
+        self._tasks: list[TaskRecord] = []
+        self._recent_hashes: dict[str, float] = {}
+
+    def is_duplicate(self, command: str, source: str = "desktop") -> bool:
+        """Return True if the exact same command arrived within dedup_window_sec."""
+        norm = " ".join(command.strip().lower().split())
+        if not norm:
+            return False
+        digest = hashlib.sha256(f"{source}:{norm}".encode("utf-8")).hexdigest()
+        now = time.time()
+        last = self._recent_hashes.get(digest)
+        if last is not None and (now - last) < self.dedup_window_sec:
+            return True
+        self._recent_hashes[digest] = now
+        return False
+
+    def start_task(self, command: str, source: str = "desktop") -> TaskRecord:
+        rec = TaskRecord(
+            task_id=f"tsk-{uuid.uuid4().hex[:8]}",
+            command=command,
+            source=source,
+            status="understanding",
+            active_operation="Command received → Understanding",
+            progress=20,
+        )
+        self._tasks.append(rec)
+        if len(self._tasks) > 200:
+            self._tasks = self._tasks[-200:]
+        return rec
+
+    def update_task(
+        self,
+        task_id: str,
+        *,
+        status: str | None = None,
+        active_operation: str | None = None,
+        progress: int | None = None,
+        result_summary: str | None = None,
+        error: str | None = None,
+    ) -> TaskRecord | None:
+        for rec in reversed(self._tasks):
+            if rec.task_id == task_id:
+                if status is not None:
+                    rec.status = status
+                if active_operation is not None:
+                    rec.active_operation = active_operation
+                if progress is not None:
+                    rec.progress = max(0, min(100, progress))
+                if result_summary is not None:
+                    rec.result_summary = result_summary
+                if error is not None:
+                    rec.error = error
+                rec.updated_at = time.time()
+                return rec
+        return None
+
+    def list_tasks(self, limit: int = 50) -> list[dict[str, Any]]:
+        return [t.to_dict() for t in reversed(self._tasks[-limit:])]
+
+    def active_tasks(self) -> list[dict[str, Any]]:
+        active_states = {"received", "understanding", "working", "verifying", "waiting_approval"}
+        return [t.to_dict() for t in reversed(self._tasks) if t.status in active_states]

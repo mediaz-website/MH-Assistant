@@ -88,7 +88,17 @@ def _active_input_desktop():
 
 
 class MssCaptureBackend:
-    """Windows desktop capture using mss.MSS with active-desktop binding and fresh-thread fallback."""
+    """Windows desktop capture using thread-local mss.MSS with active-desktop fallback."""
+
+    def __init__(self) -> None:
+        self._tls = threading.local()
+
+    def _get_sct(self) -> mss.mss:
+        sct = getattr(self._tls, "sct", None)
+        if sct is None:
+            sct = mss.MSS()
+            self._tls.sct = sct
+        return sct
 
     def list_monitors(self) -> list[dict[str, Any]]:
         with _active_input_desktop(), mss.MSS() as sct:
@@ -104,6 +114,17 @@ class MssCaptureBackend:
             ]
 
     def _grab_once(self, monitor_index: int) -> tuple[int, Image.Image]:
+        # Fast path: reuse thread-local MSS without Win32 SetThreadDesktop overhead
+        try:
+            sct = self._get_sct()
+            monitors = sct.monitors
+            idx = monitor_index if monitor_index < len(monitors) else 1
+            mon = monitors[idx]
+            raw = sct.grab(mon)
+            return idx, Image.frombytes("RGB", raw.size, raw.rgb)
+        except Exception:
+            self._tls.sct = None
+        # Fallback path: attach to active input desktop (handles UAC / Lock screen)
         with _active_input_desktop():
             try:
                 with mss.MSS() as sct:
@@ -213,7 +234,7 @@ class ScreenCaptureManager:
             img = img.resize(target_size, Image.Resampling.BILINEAR)
 
         buf = io.BytesIO()
-        img.save(buf, format="JPEG", quality=self.profile.jpeg_quality, optimize=True)
+        img.save(buf, format="JPEG", quality=min(60, self.profile.jpeg_quality), optimize=False)
         payload = buf.getvalue()
 
         self._frame_counter += 1

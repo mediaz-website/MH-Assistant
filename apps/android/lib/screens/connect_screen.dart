@@ -524,7 +524,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
                                           minimumSize: Size(0, minHeight),
                                         ),
                                         icon: const Icon(Icons.link_off),
-                                        label: const Text('Disconnect'),
+                                        label: const Text('Unpair'),
                                       ),
                                     ),
                                     if (widget.onOpenApps != null) ...[
@@ -539,20 +539,40 @@ class _ConnectScreenState extends State<ConnectScreen> {
                                         label: const Text('Apps'),
                                       ),
                                     ],
+                                    const SizedBox(width: 8),
+                                    IconButton.outlined(
+                                      tooltip: 'Delete from History',
+                                      onPressed: () => onRevokeDevice(dev),
+                                      icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+                                    ),
                                   ],
                                 )
-                              : FilledButton.icon(
-                                  onPressed: isConnecting
-                                      ? null
-                                      : () => onConnect(dev),
-                                  style: FilledButton.styleFrom(
-                                    minimumSize: Size(0, minHeight),
-                                  ),
-                                  icon: Icon(isConnecting
-                                      ? Icons.hourglass_top
-                                      : Icons.play_arrow_rounded),
-                                  label: Text(
-                                      isConnecting ? 'Connecting' : 'Connect'),
+                              : Row(
+                                  children: [
+                                    Expanded(
+                                      child: FilledButton.icon(
+                                        onPressed: isConnecting
+                                            ? null
+                                            : () => onConnect(dev),
+                                        style: FilledButton.styleFrom(
+                                          minimumSize: Size(0, minHeight),
+                                        ),
+                                        icon: Icon(isConnecting
+                                            ? Icons.hourglass_top
+                                            : Icons.refresh_rounded),
+                                        label: Text(
+                                            isConnecting ? 'Connecting...' : 'Reconnect'),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    OutlinedButton(
+                                      onPressed: () => onRevokeDevice(dev),
+                                      style: OutlinedButton.styleFrom(
+                                        minimumSize: Size(0, minHeight),
+                                      ),
+                                      child: const Text('Delete'),
+                                    ),
+                                  ],
                                 ),
                         ),
                       ],

@@ -60,6 +60,14 @@ def _read_windows_user_env(name: str) -> str | None:
 
 def _read_saved_gemini_key() -> str | None:
     try:
+        from .credentials_manager import CredentialsManager
+
+        cred_val = CredentialsManager().get_secret("gemini")
+        if cred_val and cred_val.strip():
+            return cred_val.strip()
+    except Exception:
+        pass
+    try:
         import keyring
 
         val = keyring.get_password("MHComputerAssistant", "gemini_api_key")
@@ -93,10 +101,26 @@ DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 GEMINI_FALLBACK_MODELS = (
     "gemini-3.5-flash-lite",
     "gemini-3.5-flash",
-    "gemini-3.0-flash",
-    "gemini-2.5-flash-lite",
-    "gemini-2.0-flash",
+    "gemini-3.6-flash",
 )
+_WORKING_MODEL_CACHE: str | None = None
+
+
+def _detect_auto_language_rule(goal: str) -> tuple[str, str]:
+    """Auto-detect Hindi (Devanagari), Roman Hinglish, or English from user input."""
+    has_devanagari = bool(re.search(r"[\u0900-\u097F]", goal))
+    if has_devanagari:
+        return (
+            "Write spoken_reply in natural conversational Hindi (Devanagari script) and set reply_lang='hi-IN'.",
+            "hi-IN",
+        )
+    return (
+        "Automatically match the user's language and style from their message: "
+        "if they used Roman Hinglish (Hindi+English mix like 'karo', 'kya', 'hai', 'kholo', 'batao'), "
+        "reply in natural Indian Hinglish (Latin script) with reply_lang='en-IN'; "
+        "if they used pure English, reply in natural conversational English with reply_lang='en-IN'.",
+        "en-IN",
+    )
 
 
 _CONVERSATION_MEMORY: dict[str, list[dict[str, str]]] = {}
@@ -173,7 +197,11 @@ class CloudLLMPlannerProvider:
             or _read_windows_user_env("GEMINI_API_KEY")
             or _read_saved_gemini_key()
         )
-        self.model = (model or DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
+        raw_model = (model or _WORKING_MODEL_CACHE or DEFAULT_GEMINI_MODEL).strip()
+        if not raw_model or any(old in raw_model for old in ("2.0", "2.5", "3.0")):
+            self.model = DEFAULT_GEMINI_MODEL
+        else:
+            self.model = raw_model
 
     def _model_candidates(self) -> list[str]:
         return [self.model] + [m for m in GEMINI_FALLBACK_MODELS if m != self.model]
@@ -237,6 +265,8 @@ class CloudLLMPlannerProvider:
                             continue
                         text = str(cands[0]["content"]["parts"][0]["text"]).strip()
                         if text:
+                            global _WORKING_MODEL_CACHE
+                            _WORKING_MODEL_CACHE = mdl
                             self.model = mdl
                             return text
                     except Exception as exc:  # noqa: BLE001
@@ -253,31 +283,46 @@ class CloudLLMPlannerProvider:
         self,
         goal: str,
         safe_context: str,
-        language_mode: str = "Hinglish",
+        language_mode: str = "Auto",
         conversation_id: str | None = None,
     ) -> ExecutionPlan:
         plan_id = f"plan-{abs(hash(goal)) % 100000}"
-        lang_norm = (language_mode or "Hinglish").strip().lower()
-        has_hindi = bool(re.search(r"[\u0900-\u097F]", goal)) or lang_norm == "hindi"
+        lang_norm = (language_mode or "Auto").strip().lower()
+        auto_rule, auto_lang = _detect_auto_language_rule(goal)
+        has_hindi = auto_lang == "hi-IN" or lang_norm == "hindi"
         default_lang = "hi-IN" if has_hindi else "en-IN"
         if not self.api_key:
+            low_g = goal.strip().lower()
+            steps: list[PlannedStep] = []
+            reply = "PC par kaam execute kar raha hoon."
+            if any(k in low_g for k in ("open ", "kholo", "launch ", "start ")):
+                target = re.sub(r"\b(open|launch|start|kholo|khol|chalao|please|pc|laptop|mein)\b", "", low_g).strip()
+                if target:
+                    steps = [PlannedStep(step_id="s1", action="launch_app", params={"app": target}, rationale="Launch requested app")]
+                    reply = f"{target} open kar raha hoon."
+            elif any(k in low_g for k in ("close ", "band karo")):
+                target = re.sub(r"\b(close|band|karo|please|pc|laptop|mein)\b", "", low_g).strip()
+                if target:
+                    steps = [PlannedStep(step_id="s1", action="close_app", params={"app": target}, rationale="Close requested app")]
+                    reply = f"{target} band kar raha hoon."
+            elif any(k in low_g for k in ("type ", "likho ")):
+                txt = re.sub(r"^(type|likho)\s+", "", goal.strip(), flags=re.IGNORECASE).strip()
+                steps = [PlannedStep(step_id="s1", action="gui_input", params={"event_type": "key_text", "text": txt}, rationale="Type text on PC")]
+                reply = "Text type kar diya hai."
+            elif any(k in low_g for k in ("powershell", "cmd", "winget", "ipconfig", "ping ", "dir ")):
+                cmd = re.sub(r"^(run\s+)?(powershell|cmd)\s*[:\-]?\s*", "", goal.strip(), flags=re.IGNORECASE).strip()
+                steps = [PlannedStep(step_id="s1", action="run_terminal", params={"shell": "powershell", "command": cmd}, rationale="Run terminal command")]
+                reply = "Command PC par run ho gaya hai."
+            else:
+                steps = [PlannedStep(step_id="s1", action="read_screen", params={}, rationale="Check PC state")]
+                reply = "मैंने आपके पीसी का स्टेटस चेक किया है।" if has_hindi else "PC status check kar liya hai."
             return ExecutionPlan(
                 plan_id=plan_id,
                 goal=goal,
-                steps=[
-                    PlannedStep(
-                        step_id="s1",
-                        action="system_status",
-                        rationale="No cloud AI key configured; checking system status safely.",
-                    )
-                ],
-                spoken_reply=(
-                    "मैंने आपके पीसी का स्टेटस चेक किया है।"
-                    if has_hindi
-                    else "I checked your PC status for you."
-                ),
+                steps=steps,
+                spoken_reply=reply,
                 reply_lang=default_lang,
-                warnings=["MH_AI_API_KEY / GEMINI_API_KEY not set; using safe local fallback."],
+                warnings=["MH_AI_API_KEY / GEMINI_API_KEY not set; using local Antigravity-style fallback."],
             )
 
         if lang_norm == "hindi":
@@ -285,7 +330,7 @@ class CloudLLMPlannerProvider:
         elif lang_norm == "english":
             lang_rule = "Write spoken_reply in clear, natural conversational Indian English and set reply_lang='en-IN'."
         else:
-            lang_rule = "Write spoken_reply in natural Indian Hinglish (friendly Hindi+English mix in Latin script) and set reply_lang='en-IN'."
+            lang_rule = auto_rule
 
         history_ctx = get_conversation_context(conversation_id) if conversation_id else ""
         screen_ctx = read_screen_context()
@@ -393,7 +438,7 @@ class CloudLLMPlannerProvider:
         goal: str,
         results: list[ActionResult],
         default_reply: str,
-        language_mode: str = "Hinglish",
+        language_mode: str = "Auto",
         conversation_id: str | None = None,
     ) -> str:
         """Verify executed PC tool outputs and convert them into a natural spoken response."""
@@ -421,11 +466,17 @@ class CloudLLMPlannerProvider:
                 append_conversation_turn(conversation_id, "Assistant", reply)
             return reply
         try:
-            lang_norm = (language_mode or "Hinglish").strip().lower()
-            lang_inst = (
-                "Hindi (Devanagari)" if lang_norm == "hindi"
-                else ("Indian English" if lang_norm == "english" else "Hinglish (Hindi+English)")
-            )
+            lang_norm = (language_mode or "Auto").strip().lower()
+            if lang_norm == "hindi":
+                lang_inst = "Hindi (Devanagari)"
+            elif lang_norm == "english":
+                lang_inst = "Indian English"
+            else:
+                lang_inst = (
+                    "Hindi (Devanagari)"
+                    if re.search(r"[\u0900-\u097F]", goal)
+                    else "the SAME language and style as the user's message (Hinglish if Hinglish, English if English)"
+                )
             prompt = (
                 "You are MH Assistant AI Computer Operator replying in voice to the user on mobile/desktop. "
                 f"User asked: {goal}\n"
