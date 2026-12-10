@@ -1,14 +1,16 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
-/// Mediazz Hub monochrome design system (Dark & Light modes).
+/// Mediazz Hub Figma-aligned Midnight Navy & Electric Blue design system.
 class MhTheme {
-  static const Color blackSurface = Color(0xFF0A0A0B);
-  static const Color charcoalSurface = Color(0xFF141416);
-  static const Color elevatedCharcoal = Color(0xFF1D1D21);
-  static const Color mutedGrey = Color(0xFF8E8E93);
-  static const Color borderDark = Color(0xFF2C2C32);
+  static const Color blackSurface = Color(0xFF080B12);
+  static const Color charcoalSurface = Color(0xFF0C111C);
+  static const Color elevatedCharcoal = Color(0xFF101726);
+  static const Color mutedGrey = Color(0xFF94A3B8);
+  static const Color borderDark = Color(0xFF1E293B);
   static const Color electricBlue = Color(0xFF3B82F6);
+  static const Color cyanAccent = Color(0xFF38BDF8);
+  static const Color emeraldAccent = Color(0xFF10B981);
   static const Color silverAccent = Color(0xFFE5E7EB);
 
   static const Color lightCanvas = Color(0xFFF4F4F6);

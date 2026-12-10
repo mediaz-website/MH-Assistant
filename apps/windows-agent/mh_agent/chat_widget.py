@@ -1,0 +1,353 @@
+"""Futuristic Glassmorphism Chat Section Widget for MH Assistant AI Operator."""
+
+from __future__ import annotations
+
+import time
+from typing import Any, Callable
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QGraphicsDropShadowEffect,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
+
+
+def _infer_task_card(text: str) -> tuple[str, str, str] | None:
+    """Detect PC task execution context from AI reply for a compact task status card."""
+    low = text.lower()
+    if any(k in low for k in ("error", "dikkat", "not found", "failed", "nahi ho paya", "blocked")):
+        return ("PC Task Execution", "Needs Attention", "error")
+    if any(k in low for k in ("open ho", "opened", "khol ", "launch", "foreground", "creative cloud", "photoshop", "chrome", "notepad")):
+        return ("Application Control", "Executed", "success")
+    if any(k in low for k in ("folder", "file", "desktop", "downloads", "documents", "created", "deleted", "moved")):
+        return ("File & Folder Manager", "Completed", "success")
+    if any(k in low for k in ("ram", "cpu", "battery", "chal rah", "status", "windows", "system")):
+        return ("Live PC Diagnostics", "Verified", "success")
+    if any(k in low for k in ("command", "powershell", "cmd", "script", "executed", "run ")):
+        return ("Terminal & Automation", "Completed", "success")
+    return None
+
+
+class _ChatMessageRow(QWidget):
+    """Single message row: right-aligned gradient user bubble or left-aligned glass AI card."""
+
+    def __init__(
+        self,
+        role: str,
+        text: str,
+        ts: str = "",
+        on_speak: Callable[[str], None] | None = None,
+        on_regenerate: Callable[[], None] | None = None,
+        is_processing: bool = False,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._text = text
+        is_user = role == "user"
+        stamp = ts or time.strftime("%H:%M")
+
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(6, 4, 6, 4)
+        outer.setSpacing(10)
+
+        if is_user:
+            outer.addStretch(1)
+
+        # Avatar
+        avatar = QLabel("You" if is_user else "AI")
+        avatar.setFixedSize(30, 30)
+        avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        if is_user:
+            avatar.setStyleSheet(
+                "background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #38BDF8, stop:1 #7C3AED);"
+                "color:#FFFFFF; border-radius:15px; font-size:10px; font-weight:800;"
+                "border: 1px solid rgba(255,255,255,0.28);"
+            )
+        else:
+            avatar.setStyleSheet(
+                "background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #0F172A, stop:1 #1E293B);"
+                "color:#38BDF8; border-radius:15px; font-size:10px; font-weight:800;"
+                "border: 1px solid rgba(56,189,248,0.55);"
+            )
+
+        col = QVBoxLayout()
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(4)
+
+        # Sender + subtle timestamp
+        sender_name = "You"
+        display_text = text
+        if is_user and text.startswith("[Mobile]"):
+            sender_name = "You • Mobile"
+            display_text = text.removeprefix("[Mobile]").strip()
+        elif not is_user:
+            sender_name = "MH Assistant"
+
+        meta = QLabel(f"{sender_name}  •  {stamp}")
+        meta.setStyleSheet("color: #64748B; font-size: 10px; font-weight: 600;")
+        meta.setAlignment(Qt.AlignmentFlag.AlignRight if is_user else Qt.AlignmentFlag.AlignLeft)
+        col.addWidget(meta)
+
+        # Bubble / Glass Card
+        bubble = QFrame()
+        bubble.setMaximumWidth(640)
+        bubble.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Minimum)
+        bl = QVBoxLayout(bubble)
+        bl.setContentsMargins(14, 10, 14, 10)
+        bl.setSpacing(8)
+
+        if is_user:
+            bubble.setStyleSheet(
+                "QFrame {"
+                "  background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #0EA5E9, stop:0.55 #3B82F6, stop:1 #7C3AED);"
+                "  border: 1px solid rgba(255,255,255,0.22);"
+                "  border-top-left-radius: 16px; border-top-right-radius: 16px;"
+                "  border-bottom-left-radius: 16px; border-bottom-right-radius: 4px;"
+                "}"
+            )
+        else:
+            border_col = "rgba(56,189,248,0.34)" if not is_processing else "rgba(245,158,11,0.45)"
+            bubble.setStyleSheet(
+                "QFrame {"
+                "  background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 rgba(19,27,46,242), stop:1 rgba(13,19,34,242));"
+                f"  border: 1px solid {border_col};"
+                "  border-top-left-radius: 4px; border-top-right-radius: 16px;"
+                "  border-bottom-left-radius: 16px; border-bottom-right-radius: 16px;"
+                "}"
+            )
+
+        shadow = QGraphicsDropShadowEffect(bubble)
+        shadow.setBlurRadius(18)
+        shadow.setOffset(0, 4)
+        shadow.setColor(QColor(14, 165, 233, 45) if is_user else QColor(0, 0, 0, 110))
+        bubble.setGraphicsEffect(shadow)
+
+        msg_lbl = QLabel(display_text)
+        msg_lbl.setWordWrap(True)
+        msg_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        msg_lbl.setStyleSheet(
+            "color: #F8FAFC; font-size: 13px; line-height: 1.45; background: transparent; border: none;"
+        )
+        bl.addWidget(msg_lbl)
+
+        # Optional Task Execution Card inside AI response
+        if not is_user and not is_processing:
+            task_info = _infer_task_card(display_text)
+            if task_info is not None:
+                task_title, task_badge, status_kind = task_info
+                tcard = QFrame()
+                badge_bg, badge_fg, dot_char = {
+                    "success": ("rgba(16,185,129,0.16)", "#34D399", "●"),
+                    "error": ("rgba(239,68,68,0.16)", "#F87171", "●"),
+                    "processing": ("rgba(56,189,248,0.16)", "#38BDF8", "◌"),
+                }.get(status_kind, ("rgba(56,189,248,0.16)", "#38BDF8", "●"))
+                tcard.setStyleSheet(
+                    "QFrame { background: rgba(8,12,22,190); border: 1px solid rgba(148,163,184,0.16); border-radius: 10px; }"
+                )
+                tl = QHBoxLayout(tcard)
+                tl.setContentsMargins(10, 6, 10, 6)
+                tl.setSpacing(8)
+                t_lbl = QLabel(f"⚡ {task_title}")
+                t_lbl.setStyleSheet("color: #CBD5E1; font-size: 11px; font-weight: 600; border: none; background: transparent;")
+                tl.addWidget(t_lbl, 1)
+                b_lbl = QLabel(f"{dot_char} {task_badge}")
+                b_lbl.setStyleSheet(
+                    f"background: {badge_bg}; color: {badge_fg}; border-radius: 8px; padding: 2px 8px; font-size: 10px; font-weight: 700; border: none;"
+                )
+                tl.addWidget(b_lbl)
+                bl.addWidget(tcard)
+
+            # Action icons row: Copy, Speak, Regenerate
+            act_row = QHBoxLayout()
+            act_row.setContentsMargins(0, 2, 0, 0)
+            act_row.setSpacing(6)
+            act_style = (
+                "QPushButton { background: rgba(255,255,255,0.04); color: #94A3B8; "
+                "border: 1px solid rgba(255,255,255,0.08); border-radius: 7px; padding: 3px 8px; font-size: 10px; font-weight: 600; }"
+                "QPushButton:hover { background: rgba(56,189,248,0.16); color: #F8FAFC; border-color: rgba(56,189,248,0.4); }"
+            )
+
+            copy_btn = QPushButton("📋 Copy")
+            copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            copy_btn.setStyleSheet(act_style)
+
+            def _do_copy() -> None:
+                QApplication.clipboard().setText(display_text)
+                copy_btn.setText("✓ Copied")
+
+            copy_btn.clicked.connect(_do_copy)
+            act_row.addWidget(copy_btn)
+
+            if on_speak is not None:
+                spk_btn = QPushButton("🔊 Speak")
+                spk_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                spk_btn.setStyleSheet(act_style)
+                spk_btn.clicked.connect(lambda: on_speak(display_text))
+                act_row.addWidget(spk_btn)
+
+            if on_regenerate is not None:
+                reg_btn = QPushButton("↻ Regenerate")
+                reg_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                reg_btn.setStyleSheet(act_style)
+                reg_btn.clicked.connect(on_regenerate)
+                act_row.addWidget(reg_btn)
+
+            act_row.addStretch(1)
+            bl.addLayout(act_row)
+
+        col.addWidget(bubble, alignment=Qt.AlignmentFlag.AlignRight if is_user else Qt.AlignmentFlag.AlignLeft)
+
+        if is_user:
+            outer.addLayout(col)
+            outer.addWidget(avatar, alignment=Qt.AlignmentFlag.AlignTop)
+        else:
+            outer.addWidget(avatar, alignment=Qt.AlignmentFlag.AlignTop)
+            outer.addLayout(col)
+            outer.addStretch(1)
+
+
+class ChatSectionWidget(QWidget):
+    """Drop-in futuristic Chat Section + rounded composer for the AI Operator screen."""
+
+    send_requested = Signal(str)
+    mic_requested = Signal()
+    speak_requested = Signal(str)
+    regenerate_requested = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._processing_row: _ChatMessageRow | None = None
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(10)
+
+        # Glass chat viewport container
+        chat_frame = QFrame()
+        chat_frame.setStyleSheet(
+            "QFrame { background: #090D16; border: 1px solid rgba(56,189,248,0.16); border-radius: 16px; }"
+        )
+        cf_l = QVBoxLayout(chat_frame)
+        cf_l.setContentsMargins(8, 8, 8, 8)
+        cf_l.setSpacing(0)
+
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setStyleSheet("QScrollArea { border: none; background: transparent; }")
+
+        self._container = QWidget()
+        self._container.setStyleSheet("background: transparent;")
+        self._msg_layout = QVBoxLayout(self._container)
+        self._msg_layout.setContentsMargins(6, 6, 6, 6)
+        self._msg_layout.setSpacing(8)
+        self._msg_layout.addStretch(1)
+
+        self.scroll.setWidget(self._container)
+        cf_l.addWidget(self.scroll, 1)
+        root.addWidget(chat_frame, 1)
+
+        # Modern Rounded Bottom Input Composer
+        composer = QFrame()
+        composer.setStyleSheet(
+            "QFrame {"
+            "  background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #0E1526, stop:1 #121B30);"
+            "  border: 1px solid rgba(56,189,248,0.30);"
+            "  border-radius: 24px;"
+            "}"
+        )
+        comp_shadow = QGraphicsDropShadowEffect(composer)
+        comp_shadow.setBlurRadius(20)
+        comp_shadow.setOffset(0, 4)
+        comp_shadow.setColor(QColor(59, 130, 246, 45))
+        composer.setGraphicsEffect(comp_shadow)
+
+        comp_l = QHBoxLayout(composer)
+        comp_l.setContentsMargins(16, 6, 8, 6)
+        comp_l.setSpacing(8)
+
+        self.input_box = QLineEdit()
+        self.input_box.setPlaceholderText("Ask MH Assistant anything, or tap Mic (Hindi, Hinglish, English)...")
+        self.input_box.setStyleSheet(
+            "QLineEdit { background: transparent; border: none; color: #F8FAFC; font-size: 13px; padding: 6px 2px; }"
+        )
+        self.input_box.returnPressed.connect(self._emit_send)
+        comp_l.addWidget(self.input_box, 1)
+
+        self.mic_btn = QPushButton("🎙")
+        self.mic_btn.setFixedSize(36, 36)
+        self.mic_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.mic_btn.setToolTip("Speak command")
+        self.mic_btn.setStyleSheet(
+            "QPushButton { background: rgba(255,255,255,0.06); color: #E2E8F0; border: 1px solid rgba(255,255,255,0.14); border-radius: 18px; font-size: 15px; }"
+            "QPushButton:hover { background: rgba(56,189,248,0.20); border-color: #38BDF8; }"
+        )
+        self.mic_btn.clicked.connect(self.mic_requested.emit)
+        comp_l.addWidget(self.mic_btn)
+
+        self.send_btn = QPushButton("Ask AI  →")
+        self.send_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.send_btn.setStyleSheet(
+            "QPushButton {"
+            "  background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #0EA5E9, stop:0.5 #3B82F6, stop:1 #7C3AED);"
+            "  color: #FFFFFF; border: none; border-radius: 18px; padding: 8px 18px; font-weight: 700; font-size: 12px;"
+            "}"
+            "QPushButton:hover {"
+            "  background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #38BDF8, stop:0.5 #60A5FA, stop:1 #8B5CF6);"
+            "}"
+        )
+        self.send_btn.clicked.connect(self._emit_send)
+        comp_l.addWidget(self.send_btn)
+
+        root.addWidget(composer)
+
+    def _emit_send(self) -> None:
+        self.send_requested.emit(self.input_box.text())
+
+    def clear(self) -> None:
+        self._clear_processing()
+        while self._msg_layout.count() > 1:
+            item = self._msg_layout.takeAt(0)
+            if item and item.widget():
+                item.widget().deleteLater()
+
+    def _clear_processing(self) -> None:
+        if self._processing_row is not None:
+            self._msg_layout.removeWidget(self._processing_row)
+            self._processing_row.deleteLater()
+            self._processing_row = None
+
+    def show_processing(self, text: str = "Working on your PC...") -> None:
+        self._clear_processing()
+        row = _ChatMessageRow("ai", text, is_processing=True, parent=self._container)
+        self._processing_row = row
+        self._msg_layout.insertWidget(self._msg_layout.count() - 1, row)
+        self.scroll_to_bottom()
+
+    def add_message(self, role: str, text: str, ts: str = "") -> None:
+        if role != "user":
+            self._clear_processing()
+        row = _ChatMessageRow(
+            role=role,
+            text=text,
+            ts=ts,
+            on_speak=(lambda t: self.speak_requested.emit(t)) if role != "user" else None,
+            on_regenerate=(lambda: self.regenerate_requested.emit()) if role != "user" else None,
+            parent=self._container,
+        )
+        self._msg_layout.insertWidget(self._msg_layout.count() - 1, row)
+        self.scroll_to_bottom()
+
+    def scroll_to_bottom(self) -> None:
+        sb = self.scroll.verticalScrollBar()
+        sb.setValue(sb.maximum())

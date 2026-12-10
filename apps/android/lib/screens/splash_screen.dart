@@ -1,6 +1,6 @@
-import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 import '../theme/mh_theme.dart';
+import '../widgets/mh_robot_3d.dart';
 
 class MhSplashScreen extends StatefulWidget {
   final VoidCallback onFinished;
@@ -20,7 +20,7 @@ class _MhSplashScreenState extends State<MhSplashScreen>
     super.initState();
     _ctrl = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1600),
+      duration: const Duration(milliseconds: 1850),
     )..forward();
     _ctrl.addStatusListener((status) {
       if (status == AnimationStatus.completed && mounted) {
@@ -39,76 +39,78 @@ class _MhSplashScreenState extends State<MhSplashScreen>
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: MhTheme.blackSurface,
-      body: Center(
-        child: AnimatedBuilder(
-          animation: _ctrl,
-          builder: (context, _) {
-            final t = Curves.easeOutCubic.transform(_ctrl.value);
-            final rotY = (1 - t) * math.pi * 0.45;
-            final scale = 0.85 + 0.15 * t;
-            return Opacity(
-              opacity: (t * 1.4).clamp(0.0, 1.0),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Transform(
-                    alignment: Alignment.center,
-                    transform: Matrix4.identity()
-                      ..setEntry(3, 2, 0.0018)
-                      ..rotateY(rotY)
-                      ..scaleByDouble(scale, scale, scale, 1.0),
-                    child: Container(
-                      padding: const EdgeInsets.all(6),
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        boxShadow: [
-                          BoxShadow(
-                            color: MhTheme.electricBlue.withValues(alpha: 0.35),
-                            blurRadius: 34,
-                            spreadRadius: 4,
+      body: Container(
+        decoration: const BoxDecoration(
+          gradient: RadialGradient(
+            center: Alignment(0, -0.25),
+            radius: 0.95,
+            colors: [
+              Color(0xFF102042),
+              MhTheme.blackSurface,
+            ],
+          ),
+        ),
+        child: Center(
+          child: AnimatedBuilder(
+            animation: _ctrl,
+            builder: (context, _) {
+              final t = Curves.easeOutCubic.transform(_ctrl.value);
+              final scale = 0.82 + 0.18 * t;
+              return Opacity(
+                opacity: (t * 1.45).clamp(0.0, 1.0),
+                child: Transform.scale(
+                  scale: scale,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const MhRobot3D(size: 168, state: 'speaking'),
+                      const SizedBox(height: 18),
+                      const Text(
+                        'MH ASSISTANT',
+                        style: TextStyle(
+                          fontSize: 28,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 1.4,
+                          color: Colors.white,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      const Text(
+                        'by Mediazz Hub',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: MhTheme.mutedGrey,
+                          letterSpacing: 0.8,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      const Text(
+                        'Your computer. Intelligently operated.',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: MhTheme.cyanAccent,
+                        ),
+                      ),
+                      const SizedBox(height: 24),
+                      SizedBox(
+                        width: 170,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(4),
+                          child: LinearProgressIndicator(
+                            value: _ctrl.value,
+                            minHeight: 4,
+                            backgroundColor: MhTheme.elevatedCharcoal,
+                            valueColor: const AlwaysStoppedAnimation<Color>(MhTheme.electricBlue),
                           ),
-                        ],
+                        ),
                       ),
-                      child: const MhLogoBadge(size: 108),
-                    ),
+                    ],
                   ),
-                  const SizedBox(height: 24),
-                  ShaderMask(
-                    shaderCallback: (bounds) {
-                      final sweep = (_ctrl.value * 2.0) - 0.5;
-                      return LinearGradient(
-                        begin: Alignment(sweep - 0.4, 0),
-                        end: Alignment(sweep + 0.4, 0),
-                        colors: const [
-                          Color(0xFFA1A1AA),
-                          Colors.white,
-                          Color(0xFFA1A1AA),
-                        ],
-                      ).createShader(bounds);
-                    },
-                    child: const Text(
-                      'MH Assistant',
-                      style: TextStyle(
-                        fontSize: 30,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 0.6,
-                        color: Colors.white,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  const Text(
-                    'Intelligent Remote Control',
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: MhTheme.mutedGrey,
-                      letterSpacing: 0.8,
-                    ),
-                  ),
-                ],
-              ),
-            );
-          },
+                ),
+              );
+            },
+          ),
         ),
       ),
     );

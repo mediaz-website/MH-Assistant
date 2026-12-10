@@ -63,19 +63,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _updateProgress = 0.0;
     });
     try {
-      final check = await AppUpdateService.checkForUpdate(
-        hostUrl: widget.suggestedUpdateUrl,
-      );
+      final check = await AppUpdateService.checkForUpdate();
       if (check['updateAvailable'] == true) {
         await AppUpdateService.downloadAndInstallUpdate(
           null,
-          fallbackUrl: widget.suggestedUpdateUrl,
-          onProgress: (p) {
-            if (mounted) setState(() => _updateProgress = p);
-          },
-        );
-      } else if (check['reachable'] != true && widget.isConnected && widget.onRelayUpdate != null) {
-        await widget.onRelayUpdate!(
           onProgress: (p) {
             if (mounted) setState(() => _updateProgress = p);
           },

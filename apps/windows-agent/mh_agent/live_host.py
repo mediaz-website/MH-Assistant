@@ -29,6 +29,7 @@ from mh_protocol import (
     WakeStatus,
 )
 from mh_relay.server import create_relay_app
+from .ai_agent import AutonomousAIAgent
 from .ai_planner import CloudLLMPlannerProvider, SafePlanExecutor
 from .apps_discovery import discover_installed_apps, launch_discovered_app, serialize_apps
 from .config import AgentConfig
@@ -388,7 +389,7 @@ def build_live_host_app(
                     await _push_stage(res.status.value, spoken, spoken_msg=spoken)
                 elif vintent.route == IntentRouteType.AI_PLANNER:
                     provider = CloudLLMPlannerProvider(model=vreq.preferred_model)
-                    executor = SafePlanExecutor(service.router, service.audit)
+                    agent = AutonomousAIAgent(service.router, service.audit, provider=provider)
                     conv_id = vreq.conversation_id or env.sender_id
                     reply_lang = "hi-IN" if vreq.preferred_language.strip().lower() == "hindi" else vintent.reply_lang
                     try:
@@ -396,32 +397,25 @@ def build_live_host_app(
                             f"Host PC: {pairing.host_name} ({resolved_host_id}), "
                             f"Access Mode: {service.router.access_mode.value}, OS: Windows"
                         )
-                        plan = await provider.generate_plan(
-                            vreq.transcript,
-                            pc_ctx,
-                            language_mode=vreq.preferred_language,
-                            conversation_id=conv_id,
-                        )
-                        reply_lang = plan.reply_lang or reply_lang
-                        if not plan.steps:
-                            last_status = "complete"
-                            msg = plan.spoken_reply or vintent.spoken_response
-                        else:
-                            step_names = ", ".join(s.action for s in plan.steps[:3])
-                            await _push_stage("executing", f"Working on PC ({step_names})...")
-                            record_operator_event(
-                                source="pc",
-                                kind="progress",
-                                text=f"Running: {step_names}",
-                                stage="Working on PC → Verifying",
-                                active_app=step_names,
-                                request_id=vreq.request_id,
-                            )
 
-                            async def _approve_if_safe(step) -> bool:
-                                # Allow non-destructive file_write/terminal in Advanced/Full Owner,
-                                # but require explicit voice/owner approval for file_delete or destructive commands.
-                                if step.action == "file_delete":
+                        async def _approve_if_safe(step) -> bool:
+                            if step.action == "file_delete":
+                                approval_mgr.create(
+                                    ActionRequest(
+                                        request_id=f"{vreq.request_id}-{step.step_id}",
+                                        action=step.action,
+                                        params=step.params,
+                                        approved=False,
+                                    ),
+                                    summary=f"Delete file {step.params.get('path', '')}",
+                                    reason="Permanent file deletion requires owner voice confirmation.",
+                                    risk_level="L2",
+                                    source="mobile_voice",
+                                )
+                                return False
+                            if step.action == "run_terminal":
+                                cmd_low = str(step.params.get("command") or "").lower()
+                                if any(bad in cmd_low for bad in ("remove-item", "del ", "rmdir", "format", "shutdown", "restart-computer")):
                                     approval_mgr.create(
                                         ActionRequest(
                                             request_id=f"{vreq.request_id}-{step.step_id}",
@@ -429,67 +423,42 @@ def build_live_host_app(
                                             params=step.params,
                                             approved=False,
                                         ),
-                                        summary=f"Delete file {step.params.get('path', '')}",
-                                        reason="Permanent file deletion requires owner voice confirmation.",
-                                        risk_level="L2",
+                                        summary=f"Run destructive command: {str(step.params.get('command', ''))[:60]}",
+                                        reason="Destructive system command requires owner voice confirmation.",
+                                        risk_level="L3",
                                         source="mobile_voice",
                                     )
                                     return False
-                                if step.action == "run_terminal":
-                                    cmd_low = str(step.params.get("command") or "").lower()
-                                    if any(bad in cmd_low for bad in ("remove-item", "del ", "rmdir", "format", "shutdown", "restart-computer")):
-                                        approval_mgr.create(
-                                            ActionRequest(
-                                                request_id=f"{vreq.request_id}-{step.step_id}",
-                                                action=step.action,
-                                                params=step.params,
-                                                approved=False,
-                                            ),
-                                            summary=f"Run destructive command: {str(step.params.get('command', ''))[:60]}",
-                                            reason="Destructive system command requires owner voice confirmation.",
-                                            risk_level="L3",
-                                            source="mobile_voice",
-                                        )
-                                        return False
-                                return service.router.access_mode in {AccessMode.STANDARD, AccessMode.ADVANCED, AccessMode.FULL_OWNER}
+                            return service.router.access_mode in {AccessMode.STANDARD, AccessMode.ADVANCED, AccessMode.FULL_OWNER}
 
-                            results = await executor.execute_plan(plan, approval_callback=_approve_if_safe)
-                            last_status = results[-1].status.value if results else "complete"
-                            if last_status == "waiting_approval":
-                                msg = (
-                                    "Ye risky action hai, bina confirmation ke nahi karunga. "
-                                    "Confirm karne ke liye 'haan approve' bolen ya 'nahi cancel' bolen."
-                                )
-                                task_mgr.update_task(
-                                    active_task.task_id,
-                                    status="waiting_approval",
-                                    active_operation="Waiting for voice approval",
-                                    progress=60,
-                                    result_summary=msg,
-                                )
-                            else:
-                                fallback_msg = plan.spoken_reply or f"Done, completed {len(results)} step(s)."
-                                _no_summarize_actions = {
-                                    "launch_app", "browser_open", "browser_automate",
-                                    "create_folder", "clipboard_op", "focus_window",
-                                    "close_app", "gui_input", "set_volume",
-                                }
-                                all_ok = bool(results) and all(r.status == ActionStatus.COMPLETED for r in results)
-                                needs_summary = any(s.action not in _no_summarize_actions for s in plan.steps)
-                                if all_ok and plan.spoken_reply:
-                                    msg = plan.spoken_reply
-                                elif results and results[-1].data and results[-1].data.get("stdout"):
-                                    out_txt = str(results[-1].data.get("stdout")).strip()
-                                    msg = out_txt[:240] if out_txt else fallback_msg
-                                else:
-                                    msg = fallback_msg
-                                task_mgr.update_task(
-                                    active_task.task_id,
-                                    status="completed" if last_status == "completed" else last_status,
-                                    active_operation="Completed",
-                                    progress=100,
-                                    result_summary=msg,
-                                )
+                        async def _on_agent_progress(stage: str, detail: str) -> None:
+                            await _push_stage(stage, detail)
+                            record_operator_event(
+                                source="pc",
+                                kind="progress",
+                                text=detail,
+                                stage=stage,
+                                request_id=vreq.request_id,
+                            )
+
+                        agent_res = await agent.run(
+                            vreq.transcript,
+                            pc_context=pc_ctx,
+                            language_mode=vreq.preferred_language,
+                            conversation_id=conv_id,
+                            approval_callback=_approve_if_safe,
+                            on_progress=_on_agent_progress,
+                        )
+                        reply_lang = agent_res.reply_lang or reply_lang
+                        last_status = agent_res.status
+                        msg = agent_res.spoken_reply
+                        task_mgr.update_task(
+                            active_task.task_id,
+                            status="completed" if last_status == "complete" else last_status,
+                            active_operation="Completed" if last_status == "complete" else last_status,
+                            progress=100 if last_status == "complete" else 60,
+                            result_summary=msg,
+                        )
                     except Exception as exc:  # noqa: BLE001
                         last_status = "failed"
                         raw_err = str(exc)

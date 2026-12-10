@@ -686,9 +686,23 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
                             ),
                           ),
                         ),
-                  body: IndexedStack(
-                    index: _tabIndex,
-                    children: [
+                  body: TweenAnimationBuilder<double>(
+                    key: ValueKey(_tabIndex),
+                    tween: Tween(begin: 0.0, end: 1.0),
+                    duration: const Duration(milliseconds: 220),
+                    curve: Curves.easeOutCubic,
+                    builder: (context, t, child) {
+                      return Opacity(
+                        opacity: t,
+                        child: Transform.translate(
+                          offset: Offset(0, (1 - t) * 8),
+                          child: child,
+                        ),
+                      );
+                    },
+                    child: IndexedStack(
+                      index: _tabIndex,
+                      children: [
                       HomeDashboardScreen(
                         devices: _devices,
                         activeDevice: _relay.activeDevice,
@@ -1031,6 +1045,7 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
                         onSignOutAll: _signOutAll,
                       ),
                     ],
+                  ),
                   ),
                   bottomNavigationBar: isRemoteLandscape
                       ? null

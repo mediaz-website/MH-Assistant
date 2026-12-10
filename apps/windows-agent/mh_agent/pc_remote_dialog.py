@@ -195,8 +195,11 @@ class _PcRelayWorker(QThread):
 
     def stop(self) -> None:
         self._stop = True
-        if self._loop and self._loop.is_running():
-            self._loop.call_soon_threadsafe(self._loop.stop)
+        if self._loop and self._loop.is_running() and self._ws is not None:
+            try:
+                asyncio.run_coroutine_threadsafe(self._ws.close(), self._loop)
+            except Exception:
+                pass
 
 
 class _RemoteScreenCanvas(QLabel):
@@ -718,10 +721,18 @@ class RemotePcControlDialog(QDialog):
         super().keyPressEvent(event)
 
     def reject(self) -> None:
-        # Esc toggles fullscreen instead of closing the remote session
-        self._toggle_fullscreen()
+        if self._is_fullscreen or self.isFullScreen():
+            self._exit_fullscreen()
+            return
+        super().reject()
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
+        try:
+            self._worker.send_command("stream_control", {"paused": True})
+        except Exception:
+            pass
         self._worker.stop()
-        self._worker.wait(1500)
+        if not self._worker.wait(1200):
+            self._worker.terminate()
+            self._worker.wait(500)
         super().closeEvent(event)

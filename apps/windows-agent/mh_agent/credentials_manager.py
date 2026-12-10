@@ -21,7 +21,7 @@ def resolve_credentials_dir(base_dir: Path | None = None) -> Path:
     if env_dir:
         return Path(env_dir)
     if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve().parent / "credentials"
+        return Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "MH-Assistant" / "credentials"
     return Path(__file__).resolve().parents[3] / "credentials"
 
 
@@ -37,6 +37,13 @@ class CredentialProviderSpec:
 
 
 SUPPORTED_PROVIDERS: dict[str, CredentialProviderSpec] = {
+    "groq": CredentialProviderSpec(
+        provider_id="groq",
+        display_name="Groq AI (Primary Fast Agent)",
+        env_vars=("GROQ_API_KEY",),
+        description="Ultra-fast primary LLM for autonomous AI Computer Operator.",
+        optional_mode_note="Falls back to Google Gemini or local/browser mode if unset.",
+    ),
     "gemini": CredentialProviderSpec(
         provider_id="gemini",
         display_name="Google Gemini",

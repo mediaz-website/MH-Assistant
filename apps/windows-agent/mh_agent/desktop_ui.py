@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -38,12 +39,14 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
+    QStackedWidget,
     QSystemTrayIcon,
     QTabWidget,
     QTextEdit,
     QVBoxLayout,
     QWidget,
 )
+import psutil
 
 from .admin_panel import AdminPanelWindow, load_cms_config
 from .apps_discovery import discover_installed_apps
@@ -68,7 +71,10 @@ from .win_service import (
     save_prelogin_config,
     uninstall_prelogin_service,
 )
+from .chat_widget import ChatSectionWidget
+from .figma_theme import FIGMA_DARK_QSS
 from .pc_remote_dialog import RemotePcControlDialog
+from .robot_widget import Robot3DWidget
 from .dashboard_widgets import (
     AIToolsDialog,
     AnimatedCardButton,
@@ -638,317 +644,692 @@ class MHDesktopWindow(QMainWindow):
         self.start_bridge()
 
     def _setup_styles(self) -> None:
-        self.setStyleSheet(
-            """
-            QMainWindow, QWidget#RootCanvas, QDialog, QMessageBox {
-                background-color: #0A0A0B;
-                color: #F8FAFC;
-                font-family: "Segoe UI", Arial, sans-serif;
-            }
-            QLabel {
-                color: #F8FAFC;
-                background: transparent;
-            }
-            QComboBox, QLineEdit {
-                background-color: #141418;
-                color: #F8FAFC;
-                border: 1px solid rgba(255, 255, 255, 0.18);
-                border-radius: 8px;
-                padding: 6px 10px;
-            }
-            QComboBox QAbstractItemView, QListWidget {
-                background-color: #141418;
-                color: #F8FAFC;
-                selection-background-color: #2563EB;
-                selection-color: #FFFFFF;
-                border: 1px solid rgba(255, 255, 255, 0.16);
-            }
-            QFrame#MhCard {
-                background-color: qlineargradient(
-                    x1:0, y1:0, x2:0, y2:1,
-                    stop:0 #202026, stop:1 #111115
-                );
-                border: 1px solid rgba(255, 255, 255, 0.14);
-                border-top: 1px solid rgba(255, 255, 255, 0.26);
-                border-bottom: 2px solid rgba(0, 0, 0, 0.7);
-                border-radius: 16px;
-            }
-            QLabel#TitleLabel {
-                font-size: 20px;
-                font-weight: 700;
-                color: #FFFFFF;
-            }
-            QLabel#MutedLabel {
-                font-size: 12px;
-                color: #A1A1AA;
-            }
-            QLabel#SectionHeader {
-                font-size: 11px;
-                font-weight: 700;
-                letter-spacing: 1.5px;
-                color: #94A3B8;
-            }
-            QLabel#ValueLabel {
-                font-size: 14px;
-                font-weight: 600;
-                color: #FFFFFF;
-            }
-            QPushButton#PrimaryBtn {
-                background-color: qlineargradient(
-                    x1:0, y1:0, x2:0, y2:1,
-                    stop:0 #3B82F6, stop:1 #1D4ED8
-                );
-                color: #FFFFFF;
-                border: 1px solid rgba(255, 255, 255, 0.28);
-                border-bottom: 2px solid #1E3A8A;
-                border-radius: 10px;
-                padding: 10px 18px;
-                font-weight: 700;
-                font-size: 13px;
-            }
-            QPushButton#PrimaryBtn:hover {
-                background-color: qlineargradient(
-                    x1:0, y1:0, x2:0, y2:1,
-                    stop:0 #60A5FA, stop:1 #2563EB
-                );
-            }
-            QPushButton#SecondaryBtn {
-                background-color: qlineargradient(
-                    x1:0, y1:0, x2:0, y2:1,
-                    stop:0 #2A2A32, stop:1 #1B1B20
-                );
-                color: #F8FAFC;
-                border: 1px solid rgba(255, 255, 255, 0.16);
-                border-top: 1px solid rgba(255, 255, 255, 0.24);
-                border-bottom: 2px solid rgba(0, 0, 0, 0.6);
-                border-radius: 10px;
-                padding: 10px 16px;
-                font-weight: 600;
-                font-size: 13px;
-            }
-            QPushButton#SecondaryBtn:hover {
-                background-color: #34343E;
-            }
-            QTextEdit#LogBox {
-                background-color: #0E0E10;
-                color: #E2E8F0;
-                border: 1px solid rgba(255, 255, 255, 0.12);
-                border-radius: 10px;
-                font-family: Consolas, monospace;
-                font-size: 12px;
-                padding: 8px;
-            }
-            """
-        )
+        self.setStyleSheet(FIGMA_DARK_QSS)
 
     def _build_ui(self) -> None:
+        from datetime import datetime
+        from mh_protocol import ACCESS_MODE_LABELS, AccessMode
+        from .command_router import load_access_mode
+
         root = QWidget()
         root.setObjectName("RootCanvas")
-        layout = QVBoxLayout(root)
-        layout.setContentsMargins(24, 20, 24, 20)
-        layout.setSpacing(16)
+        shell = QHBoxLayout(root)
+        shell.setContentsMargins(0, 0, 0, 0)
+        shell.setSpacing(0)
 
-        # Header Card
-        header = MhCard()
-        h_layout = QHBoxLayout(header)
-        h_layout.setContentsMargins(18, 14, 18, 14)
-        h_layout.setSpacing(14)
+        # ---------------- LEFT SIDEBAR (Figma: 220px) ----------------
+        sidebar = QFrame()
+        sidebar.setObjectName("SidebarFrame")
+        sidebar.setFixedWidth(226)
+        sb_layout = QVBoxLayout(sidebar)
+        sb_layout.setContentsMargins(14, 16, 14, 16)
+        sb_layout.setSpacing(10)
 
+        brand_row = QHBoxLayout()
+        brand_row.setSpacing(10)
         logo_path = _resolve_logo_path()
         if logo_path is not None and logo_path.suffix.lower() == ".png":
             lbl_logo = QLabel()
-            lbl_logo.setFixedSize(52, 52)
+            lbl_logo.setFixedSize(36, 36)
             lbl_logo.setPixmap(
                 QPixmap(str(logo_path)).scaled(
-                    52, 52, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+                    36, 36, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
                 )
             )
             logo_widget: QWidget = lbl_logo
         elif logo_path is not None:
             logo_widget = QSvgWidget(str(logo_path))
-            logo_widget.setFixedSize(52, 52)
+            logo_widget.setFixedSize(36, 36)
         else:
             badge = QLabel("MH")
             badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            badge.setFixedSize(52, 52)
+            badge.setFixedSize(36, 36)
             badge.setStyleSheet(
-                "background:#111; border:2px solid #fff; border-radius:26px; font-weight:700; font-size:18px;"
+                "background:#2563EB; color:#FFF; border-radius:10px; font-weight:800; font-size:14px;"
             )
             logo_widget = badge
         logo_widget.setCursor(Qt.CursorShape.PointingHandCursor)
         logo_widget.mousePressEvent = self._on_logo_clicked  # type: ignore[method-assign]
-        self._logo_pulse_timer = attach_logo_pulse(logo_widget)
-        h_layout.addWidget(logo_widget)
+        brand_row.addWidget(logo_widget)
 
         cms_cfg = load_cms_config()
-        title_col = QVBoxLayout()
-        self.title_lbl = QLabel(str(cms_cfg.get("app_title") or "MH Assistant"))
-        self.title_lbl.setObjectName("TitleLabel")
-        sub_text = str(cms_cfg.get("announcement") or "").strip() or str(
-            cms_cfg.get("app_subtitle") or "Intelligent Remote Control • Secure Desktop & Voice Host"
+        brand_col = QVBoxLayout()
+        brand_col.setSpacing(1)
+        self.title_lbl = QLabel(str(cms_cfg.get("app_title") or "MH ASSISTANT").upper())
+        self.title_lbl.setStyleSheet("font-size: 13px; font-weight: 800; color: #F8FAFC; letter-spacing: 0.6px;")
+        self.sub_lbl = QLabel("by Mediazz Hub")
+        self.sub_lbl.setStyleSheet("font-size: 11px; color: #64748B;")
+        brand_col.addWidget(self.title_lbl)
+        brand_col.addWidget(self.sub_lbl)
+        brand_row.addLayout(brand_col, 1)
+        sb_layout.addLayout(brand_row)
+
+        sb_hdr = QLabel("COMMAND CENTER")
+        sb_hdr.setObjectName("SectionHeader")
+        sb_hdr.setContentsMargins(6, 10, 0, 2)
+        sb_layout.addWidget(sb_hdr)
+
+        self._nav_buttons: list[QPushButton] = []
+        nav_items = [
+            ("🏠  Home", 0),
+            ("🤖  AI Operator", 1),
+            ("🖥️  Remote & Files", 2),
+            ("🧩  Tools & Automation", 3),
+            ("🛡️  Activity & Security", 4),
+            ("⚙️  Settings", 5),
+        ]
+        for label, idx in nav_items:
+            btn = QPushButton(label)
+            btn.setObjectName("SidebarNavBtn")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setProperty("active", idx == 0)
+            btn.clicked.connect(lambda _=False, i=idx: self._switch_page(i))
+            sb_layout.addWidget(btn)
+            self._nav_buttons.append(btn)
+
+        sb_layout.addStretch(1)
+
+        # Sidebar bottom Relay card
+        sb_relay = QFrame()
+        sb_relay.setObjectName("SubTile")
+        sbr_l = QVBoxLayout(sb_relay)
+        sbr_l.setContentsMargins(12, 10, 12, 10)
+        sbr_l.setSpacing(2)
+        self.sb_relay_title = QLabel("● Relay connected")
+        self.sb_relay_title.setStyleSheet("color: #10B981; font-size: 12px; font-weight: 700;")
+        self.sb_relay_sub = QLabel("Encrypted • Cloudflare WSS")
+        self.sb_relay_sub.setStyleSheet("color: #64748B; font-size: 11px;")
+        sbr_l.addWidget(self.sb_relay_title)
+        sbr_l.addWidget(self.sb_relay_sub)
+        sb_layout.addWidget(sb_relay)
+
+        # Sidebar bottom Owner profile
+        sb_user = QFrame()
+        sb_user.setObjectName("SubTile")
+        sbu_l = QHBoxLayout(sb_user)
+        sbu_l.setContentsMargins(10, 8, 10, 8)
+        sbu_l.setSpacing(10)
+        av = QLabel("MH")
+        av.setFixedSize(30, 30)
+        av.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        av.setStyleSheet("background: #1D4ED8; color: #FFF; border-radius: 15px; font-weight: 700; font-size: 11px;")
+        sbu_l.addWidget(av)
+        ucol = QVBoxLayout()
+        ucol.setSpacing(0)
+        un = QLabel(os.environ.get("USERNAME", "Owner"))
+        un.setStyleSheet("font-size: 12px; font-weight: 700; color: #F8FAFC;")
+        self.sb_role_sub = QLabel("Owner • Full access")
+        self.sb_role_sub.setStyleSheet("font-size: 10px; color: #64748B;")
+        ucol.addWidget(un)
+        ucol.addWidget(self.sb_role_sub)
+        sbu_l.addLayout(ucol, 1)
+        sb_layout.addWidget(sb_user)
+
+        shell.addWidget(sidebar)
+
+        # ---------------- RIGHT MAIN AREA (TopBar + Stacked Pages) ----------------
+        right_area = QWidget()
+        right_layout = QVBoxLayout(right_area)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.setSpacing(0)
+
+        topbar = QFrame()
+        topbar.setObjectName("TopBarFrame")
+        topbar.setFixedHeight(54)
+        tb = QHBoxLayout(topbar)
+        tb.setContentsMargins(20, 8, 20, 8)
+        tb.setSpacing(10)
+
+        self.top_relay_pill = QLabel("● Relay connecting...")
+        self.top_relay_pill.setStyleSheet(
+            "background: rgba(16,185,129,0.14); color: #34D399; border: 1px solid rgba(16,185,129,0.35); "
+            "border-radius: 12px; padding: 4px 12px; font-size: 11px; font-weight: 700;"
         )
-        self.sub_lbl = QLabel(sub_text)
-        self.sub_lbl.setObjectName("MutedLabel")
-        title_col.addWidget(self.title_lbl)
-        title_col.addWidget(self.sub_lbl)
-        h_layout.addLayout(title_col, 1)
+        tb.addWidget(self.top_relay_pill)
 
-        self.role_btn = QPushButton("Account: User")
-        self.role_btn.setObjectName("SecondaryBtn")
-        self.role_btn.clicked.connect(self._open_login_dialog)
-        self.role_btn.setVisible(False)
-        h_layout.addWidget(self.role_btn)
+        self.top_latency_lbl = QLabel("Cloudflare WSS")
+        self.top_latency_lbl.setStyleSheet("color: #64748B; font-size: 11px;")
+        tb.addWidget(self.top_latency_lbl)
+        tb.addStretch(1)
 
-        self.web_btn = QPushButton("Open in Browser")
-        self.web_btn.setObjectName("SecondaryBtn")
-        self.web_btn.clicked.connect(lambda: __import__("webbrowser").open("https://relay.mediazhub.com/"))
-        self.web_btn.setVisible(False)
-        h_layout.addWidget(self.web_btn)
-
-        self.autostart_btn = QPushButton(
-            "Auto-Start: ON" if is_windows_autostart_enabled() else "Auto-Start: OFF"
+        cur_mode = load_access_mode()
+        self.top_mode_pill = QLabel(f"🛡 Owner Access Mode: {cur_mode.value.upper()}")
+        self.top_mode_pill.setStyleSheet(
+            "background: #131C2E; color: #E2E8F0; border: 1px solid rgba(255,255,255,0.10); "
+            "border-radius: 10px; padding: 4px 10px; font-size: 11px; font-weight: 600;"
         )
-        self.autostart_btn.setObjectName("SecondaryBtn")
-        self.autostart_btn.clicked.connect(self._toggle_autostart)
-        self.autostart_btn.setVisible(False)
-        h_layout.addWidget(self.autostart_btn)
+        tb.addWidget(self.top_mode_pill)
 
         self.installed_ver_lbl = QLabel(f"v{DESKTOP_VERSION}")
         self.installed_ver_lbl.setStyleSheet(
             "background: rgba(59,130,246,0.16); color: #93C5FD; border: 1px solid rgba(59,130,246,0.35); "
             "border-radius: 8px; padding: 4px 10px; font-size: 11px; font-weight: 700;"
         )
-        self.installed_ver_lbl.setToolTip("Currently Installed Version")
-        h_layout.addWidget(self.installed_ver_lbl)
+        tb.addWidget(self.installed_ver_lbl)
 
         self.bell_btn = QPushButton("🔔")
         self.bell_btn.setObjectName("SecondaryBtn")
         self.bell_btn.setToolTip("Check for App Updates")
         self.bell_btn.clicked.connect(self._on_bell_clicked)
-        h_layout.addWidget(self.bell_btn)
+        tb.addWidget(self.bell_btn)
+
         self._update_available_flag = False
         self._latest_update_msg = f"Already Updated (v{DESKTOP_VERSION})"
         QTimer.singleShot(1800, self._check_desktop_update)
 
         self.update_app_btn = QPushButton(f"Already Updated (v{DESKTOP_VERSION})")
         self.update_app_btn.setObjectName("SecondaryBtn")
-        self.update_app_btn.setToolTip("Download and install latest MH-Assistant via Cloudflare Relay")
         self.update_app_btn.clicked.connect(self._run_desktop_update)
-        h_layout.addWidget(self.update_app_btn)
+        tb.addWidget(self.update_app_btn)
 
-        self.toggle_btn = QPushButton("Stop Bridge")
-        self.toggle_btn.setObjectName("PrimaryBtn")
-        self.toggle_btn.clicked.connect(self._toggle_bridge)
-        self.toggle_btn.setVisible(False)
-        h_layout.addWidget(self.toggle_btn)
+        self.role_btn = QPushButton("MH Admin ▾")
+        self.role_btn.setObjectName("SecondaryBtn")
+        self.role_btn.clicked.connect(self._open_login_dialog)
+        tb.addWidget(self.role_btn)
 
-        layout.addWidget(header)
+        right_layout.addWidget(topbar)
 
-        # Middle Two-Column Row
-        mid_row = QHBoxLayout()
-        mid_row.setSpacing(16)
+        self.nav_stack = QStackedWidget()
+        right_layout.addWidget(self.nav_stack, 1)
+        shell.addWidget(right_area, 1)
 
-        # Left: Connection & Pairing Card (Two-Way: Share Your Code OR Enter Remote Code)
+        # Compatibility hidden containers for legacy references
+        self.tabs = QTabWidget()
+        self.tabs.hide()
+        self.user_mode_card = QWidget()
+        self.user_mode_card.hide()
+
+        # ---------------- PAGE 0: HOME (FIGMA COMMAND CENTER) ----------------
+        home_scroll = QScrollArea()
+        home_scroll.setWidgetResizable(True)
+        home_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        home_scroll.setStyleSheet("QScrollArea { border: none; background: transparent; }")
+        home_page = QWidget()
+        hp = QVBoxLayout(home_page)
+        hp.setContentsMargins(24, 18, 24, 24)
+        hp.setSpacing(16)
+
+        welcome_row = QHBoxLayout()
+        w_col = QVBoxLayout()
+        w_col.setSpacing(2)
+        w_kicker = QLabel("✦  PERSONAL COMMAND CENTER")
+        w_kicker.setStyleSheet("color: #3B82F6; font-size: 11px; font-weight: 700; letter-spacing: 1.2px;")
+        w_title = QLabel("Hello! Welcome to MH Assistant")
+        w_title.setObjectName("TitleLabel")
+        w_sub = QLabel("Your intelligent computer assistant is ready.")
+        w_sub.setObjectName("MutedLabel")
+        w_col.addWidget(w_kicker)
+        w_col.addWidget(w_title)
+        w_col.addWidget(w_sub)
+        welcome_row.addLayout(w_col, 1)
+        date_lbl = QLabel(datetime.now().strftime("🕒  %A, %d %B"))
+        date_lbl.setStyleSheet("color: #94A3B8; font-size: 12px;")
+        welcome_row.addWidget(date_lbl, alignment=Qt.AlignmentFlag.AlignBottom)
+        hp.addLayout(welcome_row)
+
+        # Row 1: Hero Card + Pair & Connect Card
+        row1 = QHBoxLayout()
+        row1.setSpacing(16)
+
+        hero_card = QFrame()
+        hero_card.setObjectName("HeroCard")
+        hero_l = QHBoxLayout(hero_card)
+        hero_l.setContentsMargins(26, 22, 22, 22)
+        hero_l.setSpacing(16)
+
+        hero_left = QVBoxLayout()
+        hero_left.setSpacing(10)
+        ai_badge = QLabel("●  AI operator online")
+        ai_badge.setFixedWidth(142)
+        ai_badge.setStyleSheet(
+            "background: rgba(16,185,129,0.14); color: #34D399; border: 1px solid rgba(16,185,129,0.35); "
+            "border-radius: 12px; padding: 4px 10px; font-size: 11px; font-weight: 700;"
+        )
+        hero_left.addWidget(ai_badge)
+        hero_left.addStretch(1)
+
+        h_t1 = QLabel("Your computer.")
+        h_t1.setStyleSheet("font-size: 30px; font-weight: 800; color: #F8FAFC;")
+        h_t2 = QLabel("Intelligently operated.")
+        h_t2.setStyleSheet("font-size: 30px; font-weight: 800; color: #38BDF8;")
+        h_desc = QLabel("Speak naturally and let MH Assistant handle everyday work across your PC securely.")
+        h_desc.setWordWrap(True)
+        h_desc.setStyleSheet("font-size: 13px; color: #94A3B8;")
+        hero_left.addWidget(h_t1)
+        hero_left.addWidget(h_t2)
+        hero_left.addWidget(h_desc)
+        hero_left.addSpacing(8)
+
+        hero_btns = QHBoxLayout()
+        hero_btns.setSpacing(10)
+        start_ai_btn = QPushButton("✦  Start AI Assistant")
+        start_ai_btn.setObjectName("PrimaryBtn")
+        start_ai_btn.clicked.connect(lambda: self._switch_page(1))
+        voice_cmd_btn = QPushButton("🎙  Voice command")
+        voice_cmd_btn.setObjectName("SecondaryBtn")
+        voice_cmd_btn.clicked.connect(self._hero_start_voice)
+        hero_btns.addWidget(start_ai_btn)
+        hero_btns.addWidget(voice_cmd_btn)
+        hero_btns.addStretch(1)
+        hero_left.addLayout(hero_btns)
+        hero_left.addStretch(1)
+        hero_l.addLayout(hero_left, 3)
+
+        self.hero_robot = Robot3DWidget(compact=False, parent=hero_card)
+        hero_l.addWidget(self.hero_robot, 2)
+        row1.addWidget(hero_card, 2)
+
+        # Right: Pair & Connect Card
         pair_card = MhCard()
-        p_layout = QVBoxLayout(pair_card)
-        p_layout.setContentsMargins(18, 16, 18, 16)
-        p_layout.setSpacing(8)
+        pair_card.setMinimumWidth(280)
+        pair_card.setMaximumWidth(350)
+        pc_l = QVBoxLayout(pair_card)
+        pc_l.setContentsMargins(20, 18, 20, 18)
+        pc_l.setSpacing(10)
 
-        sec1 = QLabel("1. YOUR PAIRING CODE (SHARE THIS SCREEN)")
-        sec1.setObjectName("SectionHeader")
-        p_layout.addWidget(sec1)
+        pc_hdr = QHBoxLayout()
+        pc_title_col = QVBoxLayout()
+        pc_title_col.setSpacing(1)
+        pc_t = QLabel("Pair & Connect")
+        pc_t.setStyleSheet("font-size: 15px; font-weight: 700; color: #F8FAFC;")
+        pc_s = QLabel("Secure device pairing")
+        pc_s.setStyleSheet("font-size: 11px; color: #64748B;")
+        pc_title_col.addWidget(pc_t)
+        pc_title_col.addWidget(pc_s)
+        pc_hdr.addLayout(pc_title_col, 1)
+        pc_l.addLayout(pc_hdr)
 
-        self.code_lbl = QLabel("Pairing Code: —")
-        self.code_lbl.setObjectName("ValueLabel")
-        self.code_lbl.setFont(QFont("Consolas", 22, QFont.Weight.Bold))
-        self.code_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        p_layout.addWidget(self.code_lbl)
+        id_box = QFrame()
+        id_box.setObjectName("SubTile")
+        id_l = QVBoxLayout(id_box)
+        id_l.setContentsMargins(14, 12, 14, 12)
+        id_l.setSpacing(4)
+        id_cap = QLabel("THIS DEVICE PAIR ID")
+        id_cap.setObjectName("SectionHeader")
+        id_l.addWidget(id_cap)
+        id_row = QHBoxLayout()
+        self.user_code_lbl = QLabel("—")
+        self.user_code_lbl.setFont(QFont("Consolas", 24, QFont.Weight.Bold))
+        self.user_code_lbl.setStyleSheet("color: #F8FAFC; letter-spacing: 3px;")
+        self.user_code_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        id_row.addWidget(self.user_code_lbl, 1)
+        copy_id_btn = QPushButton("Copy")
+        copy_id_btn.setObjectName("SecondaryBtn")
+        copy_id_btn.clicked.connect(self._copy_pair_code)
+        id_row.addWidget(copy_id_btn)
+        id_l.addLayout(id_row)
+        pc_l.addWidget(id_box)
 
-        self.show_pair_qr_btn = QPushButton("Show Pair QR")
+        self.show_pair_qr_btn = QPushButton("📱  Show QR code  ›")
         self.show_pair_qr_btn.setObjectName("SecondaryBtn")
         self.show_pair_qr_btn.clicked.connect(self._open_pair_qr_dialog)
-        p_layout.addWidget(self.show_pair_qr_btn)
+        pc_l.addWidget(self.show_pair_qr_btn)
 
-        sec_remote = QLabel("2. REMOTE ANOTHER PC OR MOBILE")
-        sec_remote.setObjectName("SectionHeader")
-        p_layout.addWidget(sec_remote)
+        div_lbl = QLabel("or connect another device")
+        div_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        div_lbl.setStyleSheet("color: #64748B; font-size: 11px;")
+        pc_l.addWidget(div_lbl)
 
-        dash_connect_row = QHBoxLayout()
-        dash_connect_row.setSpacing(8)
         self.dash_code_input = QLineEdit()
         self.dash_code_input.setMaxLength(10)
-        self.dash_code_input.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.dash_code_input.setPlaceholderText("e.g. 482910")
-        self.dash_code_input.setStyleSheet(
-            "background:#0E0E10; color:#FFF; border:1px solid rgba(255,255,255,0.22); border-radius:8px; padding:8px; font-size:16px; font-weight:700; letter-spacing:3px;"
-        )
-        self.dash_code_input.returnPressed.connect(
-            lambda: self._start_remote_connect(self.dash_code_input.text())
-        )
-        self.dash_connect_btn = QPushButton("Connect & Remote")
+        self.dash_code_input.setPlaceholderText("Enter 6-digit ID")
+        self.dash_code_input.returnPressed.connect(lambda: self._start_remote_connect(self.dash_code_input.text()))
+        pc_l.addWidget(self.dash_code_input)
+
+        self.dash_connect_btn = QPushButton("⚡  Connect device")
         self.dash_connect_btn.setObjectName("PrimaryBtn")
-        self.dash_connect_btn.clicked.connect(
-            lambda: self._start_remote_connect(self.dash_code_input.text())
-        )
-        dash_connect_row.addWidget(self.dash_code_input, 1)
-        dash_connect_row.addWidget(self.dash_connect_btn)
-        p_layout.addLayout(dash_connect_row)
+        self.dash_connect_btn.clicked.connect(lambda: self._start_remote_connect(self.dash_code_input.text()))
+        pc_l.addWidget(self.dash_connect_btn)
 
         self.dash_pair_status_lbl = QLabel("")
         self.dash_pair_status_lbl.setObjectName("MutedLabel")
         self.dash_pair_status_lbl.setWordWrap(True)
-        p_layout.addWidget(self.dash_pair_status_lbl)
+        pc_l.addWidget(self.dash_pair_status_lbl)
 
-        upd_hdr = QLabel(f"SOFTWARE UPDATE (CURRENT: v{DESKTOP_VERSION})")
-        upd_hdr.setObjectName("SectionHeader")
-        p_layout.addWidget(upd_hdr)
+        self.code_lbl = QLabel("Pairing Code: —")
+        self.code_lbl.hide()
 
-        upd_row = QHBoxLayout()
-        self.check_update_btn = QPushButton("Check for Updates")
-        self.check_update_btn.setObjectName("SecondaryBtn")
-        self.check_update_btn.clicked.connect(self._check_desktop_update)
-        self.update_now_btn = QPushButton("Update Now")
-        self.update_now_btn.setObjectName("PrimaryBtn")
-        self.update_now_btn.clicked.connect(self._install_desktop_update)
-        upd_row.addWidget(self.check_update_btn)
-        upd_row.addWidget(self.update_now_btn)
-        p_layout.addLayout(upd_row)
+        row1.addWidget(pair_card, 1)
+        hp.addLayout(row1)
 
-        self.update_progress_bar = QProgressBar()
-        self.update_progress_bar.setRange(0, 100)
-        self.update_progress_bar.setValue(0)
-        self.update_progress_bar.setFormat("%p%")
-        self.update_progress_bar.setStyleSheet(
-            "QProgressBar { background:#0E0E10; border:1px solid rgba(255,255,255,0.12); border-radius:6px; height:16px; text-align:center; color:#FFF; font-size:11px; }"
-            "QProgressBar::chunk { background:#3B82F6; border-radius:5px; }"
+        # Row 2: Live System Health + Connected Devices + Quick Actions
+        row2 = QHBoxLayout()
+        row2.setSpacing(16)
+
+        # Card 2A: Live System Health
+        health_card = MhCard()
+        hc_l = QVBoxLayout(health_card)
+        hc_l.setContentsMargins(18, 16, 18, 16)
+        hc_l.setSpacing(10)
+        hc_hdr = QHBoxLayout()
+        hc_t = QLabel("Live System Health")
+        hc_t.setStyleSheet("font-size: 15px; font-weight: 700;")
+        hc_pill = QLabel("● Healthy")
+        hc_pill.setFixedHeight(24)
+        hc_pill.setStyleSheet(
+            "background: rgba(16,185,129,0.14); color: #34D399; border-radius: 10px; padding: 2px 10px; font-size: 11px; font-weight: 700;"
         )
-        self.update_progress_bar.hide()
-        p_layout.addWidget(self.update_progress_bar)
+        hc_hdr.addWidget(hc_t, 1)
+        hc_hdr.addWidget(hc_pill)
+        hc_l.addLayout(hc_hdr)
 
-        self.restart_update_btn = QPushButton("Restart to Update")
-        self.restart_update_btn.setObjectName("PrimaryBtn")
-        self.restart_update_btn.clicked.connect(self._apply_pending_update)
-        self.restart_update_btn.hide()
-        p_layout.addWidget(self.restart_update_btn)
-        self._pending_update_cmd = ""
+        hg = QGridLayout()
+        hg.setSpacing(8)
+        self.home_cpu_lbl, self.home_cpu_bar = self._make_metric_tile(hg, 0, 0, "CPU")
+        self.home_ram_lbl, self.home_ram_bar = self._make_metric_tile(hg, 0, 1, "RAM")
+        self.home_disk_lbl, self.home_disk_bar = self._make_metric_tile(hg, 1, 0, "Disk")
+        self.home_batt_lbl, self.home_batt_bar = self._make_metric_tile(hg, 1, 1, "Battery")
+        hc_l.addLayout(hg)
+        row2.addWidget(health_card, 1)
 
-        self.update_status_lbl = QLabel("Update Status: Ready")
-        self.update_status_lbl.setObjectName("MutedLabel")
-        p_layout.addWidget(self.update_status_lbl)
+        # Card 2B: Connected Devices
+        dev_card = MhCard()
+        dc_l = QVBoxLayout(dev_card)
+        dc_l.setContentsMargins(18, 16, 18, 16)
+        dc_l.setSpacing(10)
+        dc_hdr = QHBoxLayout()
+        dc_t = QLabel("Connected Devices")
+        dc_t.setStyleSheet("font-size: 15px; font-weight: 700;")
+        dc_mgr = QPushButton("Manage all ›")
+        dc_mgr.setStyleSheet("background:transparent; border:none; color:#3B82F6; font-weight:600; font-size:12px;")
+        dc_mgr.setCursor(Qt.CursorShape.PointingHandCursor)
+        dc_mgr.clicked.connect(lambda: self._switch_page(2))
+        dc_hdr.addWidget(dc_t, 1)
+        dc_hdr.addWidget(dc_mgr)
+        dc_l.addLayout(dc_hdr)
 
-        p_layout.addStretch(1)
+        self.home_devices_list = QListWidget()
+        self.home_devices_list.setStyleSheet("background:#0B101B; border:1px solid rgba(255,255,255,0.06); border-radius:10px;")
+        dc_l.addWidget(self.home_devices_list, 1)
+        row2.addWidget(dev_card, 1)
 
-        mid_row.addWidget(pair_card, 1)
+        # Card 2C: Quick Actions
+        qa_card = MhCard()
+        qa_l = QVBoxLayout(qa_card)
+        qa_l.setContentsMargins(18, 16, 18, 16)
+        qa_l.setSpacing(10)
+        qa_t = QLabel("Quick Actions")
+        qa_t.setStyleSheet("font-size: 15px; font-weight: 700;")
+        qa_s = QLabel("Frequently used commands")
+        qa_s.setStyleSheet("font-size: 11px; color: #64748B;")
+        qa_l.addWidget(qa_t)
+        qa_l.addWidget(qa_s)
 
-        # Right: Session Status & Audit Logs Card
+        qg = QGridLayout()
+        qg.setSpacing(8)
+        qa_items = [
+            ("🎙  Start Voice AI", 0, 0, self._hero_start_voice),
+            ("🖥️  Open Remote Screen", 0, 1, lambda: self._switch_page(2)),
+            ("📤  Send File", 1, 0, self._user_send_file_dialog),
+            ("🛡️  Manage Approvals", 1, 1, lambda: self._switch_page(4)),
+        ]
+        for q_lbl, r, c, q_cb in qa_items:
+            qb = QPushButton(q_lbl)
+            qb.setObjectName("SecondaryBtn")
+            qb.setMinimumHeight(46)
+            qb.clicked.connect(q_cb)
+            qg.addWidget(qb, r, c)
+        qa_l.addLayout(qg)
+        row2.addWidget(qa_card, 1)
+
+        hp.addLayout(row2)
+
+        # Row 3: Recent Automation Tasks
+        tasks_card = MhCard()
+        tc_l = QVBoxLayout(tasks_card)
+        tc_l.setContentsMargins(18, 14, 18, 14)
+        tc_l.setSpacing(8)
+        tc_hdr = QHBoxLayout()
+        tc_t = QLabel("Recent Automation Tasks")
+        tc_t.setStyleSheet("font-size: 15px; font-weight: 700;")
+        tc_hist = QPushButton("View full history ›")
+        tc_hist.setStyleSheet("background:transparent; border:none; color:#3B82F6; font-weight:600; font-size:12px;")
+        tc_hist.setCursor(Qt.CursorShape.PointingHandCursor)
+        tc_hist.clicked.connect(lambda: self._switch_page(4))
+        tc_hdr.addWidget(tc_t, 1)
+        tc_hdr.addWidget(tc_hist)
+        tc_l.addLayout(tc_hdr)
+
+        self.home_tasks_list = QListWidget()
+        self.home_tasks_list.setMaximumHeight(150)
+        self.home_tasks_list.setStyleSheet("background:#0B101B; border:1px solid rgba(255,255,255,0.06); border-radius:10px;")
+        tc_l.addWidget(self.home_tasks_list)
+        hp.addWidget(tasks_card)
+
+        home_scroll.setWidget(home_page)
+        self.nav_stack.addWidget(home_scroll)
+
+        # ---------------- PAGE 1: AI OPERATOR (VOICE & CHAT) ----------------
+        ai_page = QWidget()
+        ai_p_l = QVBoxLayout(ai_page)
+        ai_p_l.setContentsMargins(24, 18, 24, 20)
+        ai_p_l.setSpacing(12)
+
+        ai_card = MhCard()
+        ur = QVBoxLayout(ai_card)
+        ur.setContentsMargins(20, 18, 20, 18)
+        ur.setSpacing(10)
+
+        u_ai_hdr = QHBoxLayout()
+        u_ai_sec = QLabel("AI OPERATOR — REAL-TIME VOICE & TEXT")
+        u_ai_sec.setObjectName("SectionHeader")
+        u_ai_hdr.addWidget(u_ai_sec, 1)
+
+        self.user_viewer_lbl = QLabel("Live Screen Viewer: None")
+        self.user_viewer_lbl.setStyleSheet("color:#94A3B8; font-size:11px;")
+        u_ai_hdr.addWidget(self.user_viewer_lbl)
+
+        self.user_mute_btn = QPushButton("🎙 Unmuted")
+        self.user_mute_btn.setObjectName("SecondaryBtn")
+        self.user_mute_btn.clicked.connect(self._toggle_user_mute)
+        u_ai_hdr.addWidget(self.user_mute_btn)
+
+        self.user_stop_btn = QPushButton("⏹ Stop")
+        self.user_stop_btn.setObjectName("DangerBtn")
+        self.user_stop_btn.clicked.connect(self._stop_speaking)
+        u_ai_hdr.addWidget(self.user_stop_btn)
+
+        u_chats_btn = QPushButton("🕘 Chats")
+        u_chats_btn.setObjectName("SecondaryBtn")
+        u_chats_btn.clicked.connect(self._open_user_chat_sessions)
+        u_ai_hdr.addWidget(u_chats_btn)
+
+        u_how_btn = QPushButton("❓ How to Use")
+        u_how_btn.setObjectName("SecondaryBtn")
+        u_how_btn.clicked.connect(self._open_how_to_use_dialog)
+        u_ai_hdr.addWidget(u_how_btn)
+
+        u_new_chat_btn = QPushButton("+ New Chat")
+        u_new_chat_btn.setObjectName("SecondaryBtn")
+        u_new_chat_btn.clicked.connect(self._new_user_ai_chat)
+        u_ai_hdr.addWidget(u_new_chat_btn)
+        ur.addLayout(u_ai_hdr)
+
+        orb_bar = QHBoxLayout()
+        self.user_voice_orb = VoiceOrbWidget(self)
+        self.user_voice_orb.clicked.connect(self._toggle_live_voice_mode)
+        orb_bar.addWidget(self.user_voice_orb)
+        orb_meta = QVBoxLayout()
+        self.user_voice_state_lbl = QLabel("Tap Voice Orb for Live Chat • Auto Language Ready")
+        self.user_voice_state_lbl.setStyleSheet("color:#F8FAFC; font-size:13px; font-weight:700;")
+        orb_meta.addWidget(self.user_voice_state_lbl)
+        self.user_voice_sub_lbl = QLabel("Supports Hindi, Hinglish & English automatically • Powered by gemini-3.5-flash-lite")
+        self.user_voice_sub_lbl.setStyleSheet("color:#94A3B8; font-size:11px;")
+        orb_meta.addWidget(self.user_voice_sub_lbl)
+        orb_bar.addLayout(orb_meta, 1)
+        self.ai_robot = Robot3DWidget(compact=True, parent=ai_card)
+        orb_bar.addWidget(self.ai_robot)
+        ur.addLayout(orb_bar)
+
+        self.user_ai_chat = ChatSectionWidget(self)
+        self.user_ai_input = self.user_ai_chat.input_box
+        self.user_voice_btn = self.user_ai_chat.mic_btn
+        self.user_ai_chat.send_requested.connect(lambda _txt: self._ask_user_ai(speak_reply=False))
+        self.user_ai_chat.mic_requested.connect(self._voice_user_ai)
+        self.user_ai_chat.speak_requested.connect(lambda txt: self._speak_text(txt))
+        self.user_ai_chat.regenerate_requested.connect(self._regenerate_last_user_ai)
+        ur.addWidget(self.user_ai_chat, 1)
+
+        self._load_user_chat_history()
+        ai_p_l.addWidget(ai_card, 1)
+        self.nav_stack.addWidget(ai_page)
+
+        # ---------------- PAGE 2: REMOTE & FILES ----------------
+        remote_page = QWidget()
+        rp_l = QVBoxLayout(remote_page)
+        rp_l.setContentsMargins(24, 18, 24, 20)
+        rp_l.setSpacing(14)
+
+        rem_top = QHBoxLayout()
+        rem_top.setSpacing(14)
+
+        peers_card = MhCard()
+        pl_l = QVBoxLayout(peers_card)
+        pl_l.setContentsMargins(18, 16, 18, 16)
+        pl_l.setSpacing(8)
+        pl_l.addWidget(QLabel("PAIRED DEVICES & TWO-WAY FILE TRANSFER"))
+
+        u_conn_row = QHBoxLayout()
+        self.user_code_input = QLineEdit()
+        self.user_code_input.setPlaceholderText("Enter Fixed Pair ID (6 digits)")
+        self.user_code_input.setMaxLength(10)
+        self.user_code_input.returnPressed.connect(lambda: self._start_remote_connect(self.user_code_input.text()))
+        u_conn_row.addWidget(self.user_code_input, 1)
+        self.user_connect_btn = QPushButton("Connect")
+        self.user_connect_btn.setObjectName("PrimaryBtn")
+        self.user_connect_btn.clicked.connect(lambda: self._start_remote_connect(self.user_code_input.text()))
+        u_conn_row.addWidget(self.user_connect_btn)
+        pl_l.addLayout(u_conn_row)
+
+        self.user_peers_list = QListWidget()
+        self.user_peers_list.itemDoubleClicked.connect(lambda _: self._reconnect_user_peer())
+        pl_l.addWidget(self.user_peers_list, 1)
+
+        u_peer_btns = QHBoxLayout()
+        for b_txt, b_obj, b_cb in (
+            ("Reconnect", "PrimaryBtn", self._reconnect_user_peer),
+            ("Unpair", "SecondaryBtn", self._unpair_selected_user_peer),
+            ("Delete", "DangerBtn", self._delete_selected_user_peer),
+            ("AC / WoL ON", "SecondaryBtn", self._wake_user_peer),
+        ):
+            b = QPushButton(b_txt)
+            b.setObjectName(b_obj)
+            b.clicked.connect(b_cb)
+            u_peer_btns.addWidget(b)
+        pl_l.addLayout(u_peer_btns)
+
+        u_hist_row = QHBoxLayout()
+        for h_txt, h_cb in (
+            ("🕘 Paired History", self._open_user_pairing_history),
+            ("📤 Send File", self._user_send_file_dialog),
+            ("📥 Receive / Transfers", self._user_receive_file_dialog),
+        ):
+            hb = QPushButton(h_txt)
+            hb.setObjectName("SecondaryBtn")
+            hb.clicked.connect(h_cb)
+            u_hist_row.addWidget(hb)
+        pl_l.addLayout(u_hist_row)
+        rem_top.addWidget(peers_card, 1)
+
+        pc_card = MhCard()
+        pc_card_l = QVBoxLayout(pc_card)
+        pc_card_l.setContentsMargins(14, 14, 14, 14)
+        pc_card_l.addWidget(self._build_computers_tab(), 1)
+        rem_top.addWidget(pc_card, 2)
+
+        rp_l.addLayout(rem_top, 1)
+        self.nav_stack.addWidget(remote_page)
+
+        # ---------------- PAGE 3: TOOLS & AUTOMATION ----------------
+        tools_page = QWidget()
+        tp_l = QVBoxLayout(tools_page)
+        tp_l.setContentsMargins(24, 18, 24, 20)
+        tp_l.setSpacing(14)
+
+        tools_grid_card = MhCard()
+        tg_outer = QVBoxLayout(tools_grid_card)
+        tg_outer.setContentsMargins(18, 16, 18, 16)
+        tg_hdr = QLabel("TOOLS & AUTOMATION SUITE")
+        tg_hdr.setObjectName("SectionHeader")
+        tg_outer.addWidget(tg_hdr)
+
+        tg = QGridLayout()
+        tg.setSpacing(10)
+        tool_cards = [
+            ("🌐", "Browser & Web", "Chrome, Edge, WhatsApp Web, Gmail", lambda: BrowserControlDialog(self._get_operator_runtime()["router"], self).exec()),
+            ("📁", "File Manager", "Browse, search, create & move files", lambda: FileManagerDialog(self._get_operator_runtime()["router"], self).exec()),
+            ("🔌", "MCP Server", "JSON-RPC 2.0 tool host (/mcp)", lambda: MCPServerDialog(self._get_operator_runtime()["mcp"], self._get_operator_runtime()["port"], self).exec()),
+            ("🤖", "AI Tools", "ChatGPT, Gemini & Claude", lambda: AIToolsDialog(self._get_operator_runtime()["ai_tools"], self).exec()),
+            ("💓", "System Health", "CPU, RAM, Disk & Battery diagnostics", lambda: SystemHealthDialog(self._get_operator_runtime()["router"], self).exec()),
+            ("🔐", "Credentials Vault", "Encrypted API keys & tokens", lambda: CredentialsManagerDialog(self._get_operator_runtime()["credentials"], self).exec()),
+        ]
+        for idx, (ico, t_title, t_sub, t_cb) in enumerate(tool_cards):
+            btn = AnimatedCardButton(ico, t_title, t_sub, tools_grid_card)
+            btn.clicked.connect(t_cb)
+            tg.addWidget(btn, idx // 3, idx % 3)
+        tg_outer.addLayout(tg)
+        tp_l.addWidget(tools_grid_card)
+
+        apps_card = MhCard()
+        ac_l = QVBoxLayout(apps_card)
+        ac_l.setContentsMargins(14, 14, 14, 14)
+        ac_l.addWidget(self._build_apps_tab(), 1)
+        tp_l.addWidget(apps_card, 1)
+        self.nav_stack.addWidget(tools_page)
+
+        # ---------------- PAGE 4: ACTIVITY & SECURITY ----------------
+        sec_page = QWidget()
+        sp_l = QVBoxLayout(sec_page)
+        sp_l.setContentsMargins(24, 18, 24, 20)
+        sp_l.setSpacing(14)
+
+        access_card = MhCard()
+        acc_l = QVBoxLayout(access_card)
+        acc_l.setContentsMargins(18, 16, 18, 16)
+        acc_l.setSpacing(10)
+        acc_hdr = QLabel("OWNER ACCESS MODE (6 LEVELS)")
+        acc_hdr.setObjectName("SectionHeader")
+        acc_l.addWidget(acc_hdr)
+        acc_row = QHBoxLayout()
+        self.user_access_combo = QComboBox()
+        for m in AccessMode:
+            self.user_access_combo.addItem(ACCESS_MODE_LABELS[m], m.value)
+        idx_mode = self.user_access_combo.findData(cur_mode.value)
+        if idx_mode >= 0:
+            self.user_access_combo.setCurrentIndex(idx_mode)
+        self.user_access_combo.currentIndexChanged.connect(self._on_access_mode_changed)
+        acc_row.addWidget(self.user_access_combo, 1)
+
+        rev_btn = QPushButton("Emergency Revoke (Observer)")
+        rev_btn.setObjectName("DangerBtn")
+        rev_btn.clicked.connect(self._revoke_access_mode)
+        acc_row.addWidget(rev_btn)
+
+        app_btn = QPushButton("🛡️ Approval Center")
+        app_btn.setObjectName("SecondaryBtn")
+        app_btn.clicked.connect(lambda: ApprovalCenterDialog(self._get_operator_runtime()["approvals"], self._get_operator_runtime()["router"], self).exec())
+        acc_row.addWidget(app_btn)
+
+        task_btn = QPushButton("📋 Task History")
+        task_btn.setObjectName("SecondaryBtn")
+        task_btn.clicked.connect(lambda: TasksAndHistoryDialog(self._get_operator_runtime()["tasks"], title="Task History", parent=self).exec())
+        acc_row.addWidget(task_btn)
+        acc_l.addLayout(acc_row)
+        sp_l.addWidget(access_card)
+
         log_card = MhCard()
         l_layout = QVBoxLayout(log_card)
         l_layout.setContentsMargins(18, 16, 18, 16)
-        l_layout.setSpacing(10)
-
+        l_layout.setSpacing(8)
+        l_hdr_row = QHBoxLayout()
         sec2 = QLabel("LIVE SESSION & AUDIT LOG")
         sec2.setObjectName("SectionHeader")
-        l_layout.addWidget(sec2)
+        l_hdr_row.addWidget(sec2, 1)
+        exp_btn = QPushButton("📄 Export Logs")
+        exp_btn.setObjectName("SecondaryBtn")
+        exp_btn.clicked.connect(lambda: LogsReportDialog(self._get_operator_runtime()["audit_path"], self).exec())
+        l_hdr_row.addWidget(exp_btn)
+        l_layout.addLayout(l_hdr_row)
 
         self.status_lbl = QLabel("Bridge: Starting on port 8765...")
         self.status_lbl.setObjectName("ValueLabel")
@@ -965,255 +1346,112 @@ class MHDesktopWindow(QMainWindow):
         self.log_box.setObjectName("LogBox")
         self.log_box.setReadOnly(True)
         l_layout.addWidget(self.log_box, 1)
+        sp_l.addWidget(log_card, 1)
+        self.nav_stack.addWidget(sec_page)
 
-        mid_row.addWidget(log_card, 1)
+        # ---------------- PAGE 5: SETTINGS & ADMIN ----------------
+        set_page = QWidget()
+        stp_l = QVBoxLayout(set_page)
+        stp_l.setContentsMargins(24, 18, 24, 20)
+        stp_l.setSpacing(14)
 
-        self.tabs = QTabWidget()
-        self.tabs.setStyleSheet(
-            "QTabWidget::pane { border: none; } QTabBar::tab { background: #16161A; color: #A1A1AA; padding: 8px 18px; border-radius: 8px; margin-right: 6px; } QTabBar::tab:selected { background: #FFFFFF; color: #000000; font-weight: 700; }"
-        )
-        dash_outer = QVBoxLayout()
-        dash_outer.setContentsMargins(0, 0, 0, 0)
-        dash_outer.setSpacing(12)
-        dash_outer.addLayout(mid_row, 1)
-        dash_outer.addWidget(self._build_universal_3d_hub_panel(), 1)
+        upd_card = MhCard()
+        uc_l = QVBoxLayout(upd_card)
+        uc_l.setContentsMargins(18, 16, 18, 16)
+        uc_l.setSpacing(10)
+        upd_hdr = QLabel(f"SOFTWARE UPDATE & SYSTEM CONTROLS (v{DESKTOP_VERSION})")
+        upd_hdr.setObjectName("SectionHeader")
+        uc_l.addWidget(upd_hdr)
 
-        dash_tab = QWidget()
-        dash_tab.setLayout(dash_outer)
-        self.tabs.addTab(dash_tab, "Dashboard")
-        self.tabs.addTab(self._build_admin_panel_tab(), "Admin Panel")
-        self.tabs.addTab(self._build_computers_tab(), "Computers (PC-to-PC)")
-        self.tabs.addTab(self._build_apps_tab(), "Installed Apps")
+        upd_row = QHBoxLayout()
+        self.check_update_btn = QPushButton("Check for Updates")
+        self.check_update_btn.setObjectName("SecondaryBtn")
+        self.check_update_btn.clicked.connect(self._check_desktop_update)
+        self.update_now_btn = QPushButton("Update Now")
+        self.update_now_btn.setObjectName("PrimaryBtn")
+        self.update_now_btn.clicked.connect(self._install_desktop_update)
+        self.autostart_btn = QPushButton("Auto-Start: ON" if is_windows_autostart_enabled() else "Auto-Start: OFF")
+        self.autostart_btn.setObjectName("SecondaryBtn")
+        self.autostart_btn.clicked.connect(self._toggle_autostart)
+        self.web_btn = QPushButton("Open Web Console")
+        self.web_btn.setObjectName("SecondaryBtn")
+        self.web_btn.clicked.connect(lambda: __import__("webbrowser").open("https://relay.mediazhub.com/"))
+        self.toggle_btn = QPushButton("Stop Bridge")
+        self.toggle_btn.setObjectName("DangerBtn")
+        self.toggle_btn.clicked.connect(self._toggle_bridge)
+        for w in (self.check_update_btn, self.update_now_btn, self.autostart_btn, self.web_btn, self.toggle_btn):
+            upd_row.addWidget(w)
+        uc_l.addLayout(upd_row)
 
-        self.user_mode_card = QWidget()
-        u_row = QHBoxLayout(self.user_mode_card)
-        u_row.setContentsMargins(0, 0, 0, 0)
-        u_row.setSpacing(16)
+        self.update_progress_bar = QProgressBar()
+        self.update_progress_bar.setRange(0, 100)
+        self.update_progress_bar.setValue(0)
+        self.update_progress_bar.hide()
+        uc_l.addWidget(self.update_progress_bar)
 
-        u_left = MhCard()
-        ul = QVBoxLayout(u_left)
-        ul.setContentsMargins(18, 16, 18, 16)
-        ul.setSpacing(10)
+        self.restart_update_btn = QPushButton("Restart to Update")
+        self.restart_update_btn.setObjectName("PrimaryBtn")
+        self.restart_update_btn.clicked.connect(self._apply_pending_update)
+        self.restart_update_btn.hide()
+        uc_l.addWidget(self.restart_update_btn)
+        self._pending_update_cmd = ""
 
-        u_sec1 = QLabel("YOUR FIXED PAIR ID & QR")
-        u_sec1.setObjectName("SectionHeader")
-        ul.addWidget(u_sec1)
+        self.update_status_lbl = QLabel("Update Status: Ready")
+        self.update_status_lbl.setObjectName("MutedLabel")
+        uc_l.addWidget(self.update_status_lbl)
+        stp_l.addWidget(upd_card)
 
-        pair_top = QHBoxLayout()
-        self.user_code_lbl = QLabel("Pair ID: —")
-        self.user_code_lbl.setFont(QFont("Consolas", 20, QFont.Weight.Bold))
-        self.user_code_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        pair_top.addWidget(self.user_code_lbl, 1)
+        admin_card = MhCard()
+        ad_l = QVBoxLayout(admin_card)
+        ad_l.setContentsMargins(14, 14, 14, 14)
+        ad_l.addWidget(self._build_admin_panel_tab(), 1)
+        stp_l.addWidget(admin_card, 1)
+        self.nav_stack.addWidget(set_page)
 
-        u_qr_btn = QPushButton("Show QR")
-        u_qr_btn.setObjectName("SecondaryBtn")
-        u_qr_btn.clicked.connect(self._open_pair_qr_dialog)
-        pair_top.addWidget(u_qr_btn)
-        ul.addLayout(pair_top)
-
-        u_sec2 = QLabel("CONNECT TO ANOTHER PC / MOBILE")
-        u_sec2.setObjectName("SectionHeader")
-        ul.addWidget(u_sec2)
-
-        u_conn_row = QHBoxLayout()
-        self.user_code_input = QLineEdit()
-        self.user_code_input.setPlaceholderText("Enter Fixed Pair ID (6 digits)")
-        self.user_code_input.setMaxLength(10)
-        self.user_code_input.returnPressed.connect(lambda: self._start_remote_connect(self.user_code_input.text()))
-        u_conn_row.addWidget(self.user_code_input, 1)
-
-        self.user_connect_btn = QPushButton("Connect")
-        self.user_connect_btn.setObjectName("PrimaryBtn")
-        self.user_connect_btn.clicked.connect(lambda: self._start_remote_connect(self.user_code_input.text()))
-        u_conn_row.addWidget(self.user_connect_btn)
-        ul.addLayout(u_conn_row)
-
-        u_sec3 = QLabel("PAIRED DEVICES (CONNECT / VIEW WINDOW / DISCONNECT)")
-        u_sec3.setObjectName("SectionHeader")
-        ul.addWidget(u_sec3)
-
-        self.user_peers_list = QListWidget()
-        self.user_peers_list.setStyleSheet(
-            "background:#0E0E10; border:1px solid rgba(255,255,255,0.1); border-radius:10px; padding:4px;"
-        )
-        self.user_peers_list.itemDoubleClicked.connect(lambda _: self._reconnect_user_peer())
-        ul.addWidget(self.user_peers_list, 1)
-
-        u_peer_btns = QHBoxLayout()
-        u_reconn_btn = QPushButton("Reconnect")
-        u_reconn_btn.setObjectName("PrimaryBtn")
-        u_reconn_btn.clicked.connect(self._reconnect_user_peer)
-        u_peer_btns.addWidget(u_reconn_btn)
-
-        u_disc_btn = QPushButton("Unpair")
-        u_disc_btn.setObjectName("SecondaryBtn")
-        u_disc_btn.clicked.connect(self._unpair_selected_user_peer)
-        u_peer_btns.addWidget(u_disc_btn)
-
-        u_del_btn = QPushButton("Delete")
-        u_del_btn.setObjectName("SecondaryBtn")
-        u_del_btn.clicked.connect(self._delete_selected_user_peer)
-        u_peer_btns.addWidget(u_del_btn)
-
-        u_wol_btn = QPushButton("AC / WoL ON")
-        u_wol_btn.setObjectName("SecondaryBtn")
-        u_wol_btn.clicked.connect(self._wake_user_peer)
-        u_peer_btns.addWidget(u_wol_btn)
-        ul.addLayout(u_peer_btns)
-
-        u_hist_row = QHBoxLayout()
-        u_pair_hist_btn = QPushButton("🕘 Paired History")
-        u_pair_hist_btn.setObjectName("SecondaryBtn")
-        u_pair_hist_btn.setToolTip("View all paired devices history (persists across updates)")
-        u_pair_hist_btn.clicked.connect(self._open_user_pairing_history)
-        u_hist_row.addWidget(u_pair_hist_btn)
-
-        u_send_file_btn = QPushButton("📤 Send File")
-        u_send_file_btn.setObjectName("SecondaryBtn")
-        u_send_file_btn.setToolTip("Send any file to connected remote PC")
-        u_send_file_btn.clicked.connect(self._user_send_file_dialog)
-        u_hist_row.addWidget(u_send_file_btn)
-
-        u_recv_file_btn = QPushButton("📥 Receive / Transfers")
-        u_recv_file_btn.setObjectName("SecondaryBtn")
-        u_recv_file_btn.setToolTip("Receive file from remote PC or open Downloads/MH-Transfers")
-        u_recv_file_btn.clicked.connect(self._user_receive_file_dialog)
-        u_hist_row.addWidget(u_recv_file_btn)
-        ul.addLayout(u_hist_row)
-
-        from mh_protocol import ACCESS_MODE_LABELS, AccessMode
-        from .command_router import load_access_mode
-
-        acc_hdr = QLabel("OWNER ACCESS MODE (6 LEVELS)")
-        acc_hdr.setObjectName("SectionHeader")
-        ul.addWidget(acc_hdr)
-        acc_row = QHBoxLayout()
-        self.user_access_combo = QComboBox()
-        for m in AccessMode:
-            self.user_access_combo.addItem(ACCESS_MODE_LABELS[m], m.value)
-        cur_mode = load_access_mode()
-        idx_mode = self.user_access_combo.findData(cur_mode.value)
-        if idx_mode >= 0:
-            self.user_access_combo.setCurrentIndex(idx_mode)
-        self.user_access_combo.currentIndexChanged.connect(self._on_access_mode_changed)
-        acc_row.addWidget(self.user_access_combo, 1)
-        rev_btn = QPushButton("Revoke")
-        rev_btn.setObjectName("SecondaryBtn")
-        rev_btn.setToolTip("Restrict immediately to Observer (Read-Only)")
-        rev_btn.clicked.connect(self._revoke_access_mode)
-        acc_row.addWidget(rev_btn)
-        ul.addLayout(acc_row)
-
-        u_right = MhCard()
-        ur = QVBoxLayout(u_right)
-        ur.setContentsMargins(18, 16, 18, 16)
-        ur.setSpacing(10)
-
-        viewer_hdr = QHBoxLayout()
-        self.user_pulse_dot = QLabel("●")
-        self.user_pulse_dot.setStyleSheet("color: #34D399; font-size: 16px;")
-        from PySide6.QtCore import QPropertyAnimation
-        from PySide6.QtWidgets import QGraphicsOpacityEffect
-
-        self._pulse_fx = QGraphicsOpacityEffect(self.user_pulse_dot)
-        self.user_pulse_dot.setGraphicsEffect(self._pulse_fx)
-        self._pulse_anim = QPropertyAnimation(self._pulse_fx, b"opacity", self)
-        self._pulse_anim.setDuration(1400)
-        self._pulse_anim.setStartValue(0.35)
-        self._pulse_anim.setEndValue(1.0)
-        self._pulse_anim.setLoopCount(-1)
-        self._pulse_anim.start()
-        viewer_hdr.addWidget(self.user_pulse_dot)
-
-        self.user_viewer_lbl = QLabel("Who's Viewing Your Screen: None")
-        self.user_viewer_lbl.setStyleSheet("font-size: 14px; font-weight: 600;")
-        viewer_hdr.addWidget(self.user_viewer_lbl, 1)
-        ur.addLayout(viewer_hdr)
-
-        u_ai_hdr = QHBoxLayout()
-        u_ai_sec = QLabel("AI ASSISTANT (REAL-TIME VOICE & TEXT)")
-        u_ai_sec.setObjectName("SectionHeader")
-        u_ai_hdr.addWidget(u_ai_sec, 1)
-        self.user_mute_btn = QPushButton("🎙 Unmuted")
-        self.user_mute_btn.setObjectName("SecondaryBtn")
-        self.user_mute_btn.clicked.connect(self._toggle_user_mute)
-        u_ai_hdr.addWidget(self.user_mute_btn)
-
-        self.user_stop_btn = QPushButton("⏹ Stop")
-        self.user_stop_btn.setObjectName("SecondaryBtn")
-        self.user_stop_btn.setToolTip("Interrupt AI speech & cancel active voice turn")
-        self.user_stop_btn.clicked.connect(self._stop_speaking)
-        u_ai_hdr.addWidget(self.user_stop_btn)
-
-        u_chats_btn = QPushButton("🕘 Chats")
-        u_chats_btn.setObjectName("SecondaryBtn")
-        u_chats_btn.setToolTip("View & resume previous chat conversations")
-        u_chats_btn.clicked.connect(self._open_user_chat_sessions)
-        u_ai_hdr.addWidget(u_chats_btn)
-
-        u_how_btn = QPushButton("❓ How to Use")
-        u_how_btn.setObjectName("SecondaryBtn")
-        u_how_btn.setToolTip("How to use MH Assistant (English & Hindi)")
-        u_how_btn.clicked.connect(self._open_how_to_use_dialog)
-        u_ai_hdr.addWidget(u_how_btn)
-
-        u_new_chat_btn = QPushButton("+ New Chat")
-        u_new_chat_btn.setObjectName("SecondaryBtn")
-        u_new_chat_btn.clicked.connect(self._new_user_ai_chat)
-        u_ai_hdr.addWidget(u_new_chat_btn)
-        ur.addLayout(u_ai_hdr)
-
-        orb_bar = QHBoxLayout()
-        self.user_voice_orb = VoiceOrbWidget(self)
-        self.user_voice_orb.setToolTip("Tap Orb for ChatGPT-style Continuous Live Voice (tap again to interrupt/stop)")
-        self.user_voice_orb.clicked.connect(self._toggle_live_voice_mode)
-        orb_bar.addWidget(self.user_voice_orb)
-        orb_meta = QVBoxLayout()
-        self.user_voice_state_lbl = QLabel("Tap Voice Orb for Live Chat • Full-Duplex Ready")
-        self.user_voice_state_lbl.setStyleSheet("color:#F8FAFC; font-size:12px; font-weight:600;")
-        orb_meta.addWidget(self.user_voice_state_lbl)
-        self.user_voice_sub_lbl = QLabel("Supports Hindi, Hinglish & English • Interrupt anytime")
-        self.user_voice_sub_lbl.setStyleSheet("color:#94A3B8; font-size:11px;")
-        orb_meta.addWidget(self.user_voice_sub_lbl)
-        orb_bar.addLayout(orb_meta, 1)
-        ur.addLayout(orb_bar)
-
-        self.user_ai_chat = QTextEdit()
-        self.user_ai_chat.setReadOnly(True)
-        self.user_ai_chat.setObjectName("LogBox")
-        self.user_ai_chat.setPlaceholderText("Your saved voice & text chat history appears here...")
-        ur.addWidget(self.user_ai_chat, 1)
-
-        ai_row = QHBoxLayout()
-        self.user_ai_input = QLineEdit()
-        self.user_ai_input.setPlaceholderText("Ask AI or tap Mic (e.g. Open Chrome, check status)...")
-        self.user_ai_input.returnPressed.connect(lambda: self._ask_user_ai(speak_reply=False))
-        ai_row.addWidget(self.user_ai_input, 1)
-
-        ai_btn = QPushButton("Ask AI")
-        ai_btn.setObjectName("PrimaryBtn")
-        ai_btn.clicked.connect(lambda: self._ask_user_ai(speak_reply=False))
-        ai_row.addWidget(ai_btn)
-
-        self.user_voice_btn = QPushButton("🎙 Mic")
-        self.user_voice_btn.setObjectName("SecondaryBtn")
-        self.user_voice_btn.setToolTip("Speak command — AI runs tools and speaks the answer back")
-        self.user_voice_btn.clicked.connect(self._voice_user_ai)
-        ai_row.addWidget(self.user_voice_btn)
-        ur.addLayout(ai_row)
-
-        self._load_user_chat_history()
         self._refresh_bt_devices()
-
-        u_row.addWidget(u_left, 1)
-        u_row.addWidget(u_right, 1)
-        self.user_mode_card.hide()
-
-        layout.addWidget(self.tabs, 1)
-        layout.addWidget(self.user_mode_card, 1)
         self._apply_role_ui()
-
         self.setCentralWidget(root)
+
+    def _make_metric_tile(self, grid: QGridLayout, row: int, col: int, title: str) -> tuple[QLabel, QProgressBar]:
+        tile = QFrame()
+        tile.setObjectName("SubTile")
+        tl = QVBoxLayout(tile)
+        tl.setContentsMargins(10, 8, 10, 8)
+        tl.setSpacing(6)
+        top = QHBoxLayout()
+        lbl_t = QLabel(title)
+        lbl_t.setStyleSheet("color: #94A3B8; font-size: 11px; font-weight: 600;")
+        lbl_v = QLabel("0%")
+        lbl_v.setStyleSheet("color: #F8FAFC; font-size: 13px; font-weight: 700;")
+        top.addWidget(lbl_t, 1)
+        top.addWidget(lbl_v)
+        tl.addLayout(top)
+        bar = QProgressBar()
+        bar.setRange(0, 100)
+        bar.setValue(0)
+        bar.setTextVisible(False)
+        tl.addWidget(bar)
+        grid.addWidget(tile, row, col)
+        return lbl_v, bar
+
+    def _switch_page(self, index: int) -> None:
+        if hasattr(self, "nav_stack"):
+            self.nav_stack.setCurrentIndex(index)
+        for i, btn in enumerate(getattr(self, "_nav_buttons", [])):
+            btn.setProperty("active", i == index)
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+    def _copy_pair_code(self) -> None:
+        txt = self.user_code_lbl.text().replace(" ", "").replace("PairID:", "").strip()
+        if txt and txt != "—":
+            QApplication.clipboard().setText(txt)
+            self.dash_pair_status_lbl.setText(f"Pair ID {txt} copied to clipboard.")
+
+    def _hero_start_voice(self) -> None:
+        self._switch_page(1)
+        if not getattr(self, "_user_live_voice", False):
+            self._toggle_live_voice_mode()
 
     def _build_admin_panel_tab(self) -> QWidget:
         tab = QWidget()
@@ -1342,12 +1580,9 @@ class MHDesktopWindow(QMainWindow):
 
     def _apply_role_ui(self) -> None:
         is_admin = self._role == "admin"
-        self.role_btn.setVisible(False)
-        self.autostart_btn.setVisible(False)
-        self.web_btn.setVisible(False)
-        self.toggle_btn.setVisible(False)
-        self.tabs.setVisible(is_admin)
-        self.user_mode_card.setVisible(not is_admin)
+        self.role_btn.setText("MH Admin ▾" if is_admin else "Owner ▾")
+        if hasattr(self, "sb_role_sub"):
+            self.sb_role_sub.setText("Admin • Studio Unlocked" if is_admin else "Owner • Full access")
 
     def _build_computers_tab(self) -> QWidget:
         tab = QWidget()
@@ -1713,7 +1948,7 @@ class MHDesktopWindow(QMainWindow):
                 self._user_chat_history = []
         self.user_ai_chat.clear()
         for entry in self._user_chat_history:
-            self.user_ai_chat.append(self._render_user_chat_bubble(entry["role"], entry["text"]))
+            self.user_ai_chat.add_message(entry["role"], entry["text"])
 
     def _load_chat_sessions(self) -> list[dict[str, Any]]:
         if self._chat_sessions_path.exists():
@@ -1770,11 +2005,19 @@ class MHDesktopWindow(QMainWindow):
         self.user_ai_chat.clear()
 
     def _append_user_chat_msg(self, role: str, text: str) -> None:
-        self.user_ai_chat.append(self._render_user_chat_bubble(role, text))
-        sb = self.user_ai_chat.verticalScrollBar()
-        sb.setValue(sb.maximum())
+        self.user_ai_chat.add_message(role, text)
         self._user_chat_history.append({"role": role, "text": text})
         self._save_user_chat_history()
+
+    def _regenerate_last_user_ai(self) -> None:
+        last_q = next(
+            (m["text"] for m in reversed(self._user_chat_history) if m.get("role") == "user" and m.get("text")),
+            "",
+        )
+        if last_q:
+            clean_q = last_q.removeprefix("[Mobile]").strip()
+            self.user_ai_input.setText(clean_q)
+            self._ask_user_ai(speak_reply=False)
 
     def _open_user_chat_sessions(self) -> None:
         sessions = self._load_chat_sessions()
@@ -1806,7 +2049,7 @@ class MHDesktopWindow(QMainWindow):
                 self._user_chat_history = list(sel.get("messages") or [])
                 self.user_ai_chat.clear()
                 for m in self._user_chat_history:
-                    self.user_ai_chat.append(self._render_user_chat_bubble(m["role"], m["text"]))
+                    self.user_ai_chat.add_message(m["role"], m["text"])
                 self._save_user_chat_history()
                 dlg.accept()
 
@@ -2036,7 +2279,7 @@ class MHDesktopWindow(QMainWindow):
                 if hasattr(self, "user_voice_orb"):
                     self.user_voice_orb.set_state("idle")
                     self.user_voice_state_lbl.setText("Tap Voice Orb for Live Chat")
-                self.user_ai_chat.append("<i>Didn't catch that — please try again or type below.</i><br>")
+                self.user_ai_chat.add_message("ai", "Didn't catch that — please try again or type below.")
                 return
             self.user_ai_input.setText(txt)
             self._ask_user_ai(speak_reply=True)
@@ -2064,7 +2307,7 @@ class MHDesktopWindow(QMainWindow):
         wait_timer.setSingleShot(True)
 
         def _on_slow() -> None:
-            self.user_ai_chat.append("<i>⏳ Thoda time lag raha hai, please wait...</i><br>")
+            self.user_ai_chat.show_processing("Working on your PC, please wait...")
             if speak_reply:
                 self._speak_text("Thoda time lag raha hai, please wait.")
 
@@ -2077,7 +2320,8 @@ class MHDesktopWindow(QMainWindow):
             def run(self) -> None:
                 import asyncio as _aio
                 from mh_protocol import ActionRequest, VoiceCommandRequest
-                from .ai_planner import CloudLLMPlannerProvider, SafePlanExecutor
+                from .ai_agent import AutonomousAIAgent
+                from .ai_planner import CloudLLMPlannerProvider
                 from .voice_router import IntentRouteType, VoiceIntentRouter
 
                 async def _exec() -> str:
@@ -2113,20 +2357,18 @@ class MHDesktopWindow(QMainWindow):
                         return res.error or vintent.spoken_response
 
                     provider = CloudLLMPlannerProvider(model=selected_model)
-                    plan = await provider.generate_plan(
-                        q, pc_ctx, language_mode=selected_lang, conversation_id="desktop-user"
-                    )
-                    if plan.steps and service:
-                        executor = SafePlanExecutor(service.router, service.audit)
-                        results = await executor.execute_plan(plan)
-                        fallback = plan.spoken_reply or f"Done, completed {len(results)} step(s)."
-                        return await provider.summarize_tool_results(
+                    if service:
+                        agent = AutonomousAIAgent(service.router, service.audit, provider=provider)
+                        res = await agent.run(
                             q,
-                            results,
-                            fallback,
+                            pc_context=pc_ctx,
                             language_mode=selected_lang,
                             conversation_id="desktop-user",
                         )
+                        return res.spoken_reply or vintent.spoken_response
+                    plan = await provider.generate_plan(
+                        q, pc_ctx, language_mode=selected_lang, conversation_id="desktop-user"
+                    )
                     return plan.spoken_reply or vintent.spoken_response
 
                 try:
@@ -2630,9 +2872,14 @@ class MHDesktopWindow(QMainWindow):
         )
         self._pair_link = f"mhpair://pair?{query}"
         self.code_lbl.setText(f"Pairing Code: {code}")
+        formatted_code = f"{code[:3]} {code[3:]}" if len(code) == 6 else code
         if hasattr(self, "user_code_lbl"):
-            self.user_code_lbl.setText(f"Pair ID: {code}")
+            self.user_code_lbl.setText(formatted_code)
         self.status_lbl.setText("Bridge: Connected to Cloudflare Relay (wss://)")
+        if hasattr(self, "top_relay_pill"):
+            self.top_relay_pill.setText("● Relay connected")
+        if hasattr(self, "sb_relay_title"):
+            self.sb_relay_title.setText("● Relay connected")
 
     def _open_pair_qr_dialog(self) -> None:
         if not self._pair_qr_png:
@@ -2862,6 +3109,48 @@ class MHDesktopWindow(QMainWindow):
             self.paired_lbl.setText(
                 "Paired Devices: " + (", ".join(active_devs) if active_devs else "None")
             )
+            if hasattr(self, "home_devices_list"):
+                self.home_devices_list.clear()
+                host_name = self._bridge_thread.service.config.host_name
+                self.home_devices_list.addItem(f"🖥️  {host_name} (This PC)  •  ● Online")
+                for d in devs:
+                    if not d.revoked:
+                        self.home_devices_list.addItem(f"📱  {d.device_name} ({d.device_id})  •  ● Online")
+
+        # Update Figma Home System Health gauges & Recent Tasks
+        try:
+            if hasattr(self, "home_cpu_lbl"):
+                cpu_v = int(psutil.cpu_percent(interval=None))
+                ram_v = int(psutil.virtual_memory().percent)
+                disk_v = int(psutil.disk_usage(os.environ.get("SystemDrive", "C:") + "\\").percent)
+                batt = psutil.sensors_battery()
+                batt_v = int(batt.percent) if batt else 100
+                self.home_cpu_lbl.setText(f"{cpu_v}%")
+                self.home_cpu_bar.setValue(cpu_v)
+                self.home_ram_lbl.setText(f"{ram_v}%")
+                self.home_ram_bar.setValue(ram_v)
+                self.home_disk_lbl.setText(f"{disk_v}%")
+                self.home_disk_bar.setValue(disk_v)
+                self.home_batt_lbl.setText(f"{batt_v}%" if batt else "AC")
+                self.home_batt_bar.setValue(batt_v)
+            if hasattr(self, "top_mode_pill"):
+                self.top_mode_pill.setText(
+                    f"🛡 Owner Access Mode: {self._bridge_thread.service.router.access_mode.value.upper()}"
+                )
+            if hasattr(self, "home_tasks_list"):
+                rt = self._get_operator_runtime()
+                tasks = rt["tasks"].list_tasks(limit=5)
+                self.home_tasks_list.clear()
+                for t in tasks:
+                    st_t = str(t.get("status") or "completed").upper()
+                    ico_t = "🟢" if "COMP" in st_t else ("🔴" if "FAIL" in st_t else "🔵")
+                    self.home_tasks_list.addItem(
+                        f"{ico_t}  {t.get('goal') or t.get('title') or t.get('action') or 'Task'}   [{st_t}]"
+                    )
+                if not tasks:
+                    self.home_tasks_list.addItem("🟢  Ready — No recent automation tasks yet")
+        except Exception:
+            pass
 
         entries = self._bridge_thread.service.audit.tail(12)
         self.log_box.setPlainText(
@@ -2895,28 +3184,26 @@ def _show_desktop_splash(win: MHDesktopWindow) -> None:
     splash = QDialog(win)
     win._splash = splash
     splash.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.SplashScreen)
-    splash.setFixedSize(420, 260)
+    splash.setFixedSize(440, 340)
     splash.setStyleSheet(
-        "QDialog { background-color: #0E0E10; border: 1px solid rgba(255,255,255,0.16); border-radius: 18px; }"
+        "QDialog { background-color: #080B12; border: 1px solid rgba(59,130,246,0.35); border-radius: 20px; }"
     )
     v = QVBoxLayout(splash)
     v.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    v.setSpacing(12)
-    logo_path = _resolve_logo_path()
-    if logo_path is not None:
-        svg = QSvgWidget(str(logo_path))
-        svg.setFixedSize(72, 72)
-        v.addWidget(svg, alignment=Qt.AlignmentFlag.AlignCenter)
-    t = QLabel("MH Assistant")
-    t.setStyleSheet("font-size: 24px; font-weight: 800; color: #FFFFFF;")
+    v.setSpacing(10)
+    robot = Robot3DWidget(compact=True, parent=splash)
+    robot.setFixedSize(190, 180)
+    v.addWidget(robot, alignment=Qt.AlignmentFlag.AlignCenter)
+    t = QLabel("MH ASSISTANT")
+    t.setStyleSheet("font-size: 22px; font-weight: 800; color: #F8FAFC; letter-spacing: 1.2px;")
     t.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    sub = QLabel("Intelligent Remote Control")
-    sub.setStyleSheet("font-size: 12px; color: #8E8E93;")
+    sub = QLabel("by Mediazz Hub • Your computer, intelligently operated.")
+    sub.setStyleSheet("font-size: 11px; color: #38BDF8;")
     sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
     bar = QProgressBar()
     bar.setRange(0, 0)
     bar.setFixedWidth(220)
-    bar.setStyleSheet("QProgressBar { background:#1C1C20; border-radius:4px; height:6px; } QProgressBar::chunk { background:#3B82F6; border-radius:4px; }")
+    bar.setStyleSheet("QProgressBar { background:#0F1624; border-radius:4px; height:5px; } QProgressBar::chunk { background:#3B82F6; border-radius:4px; }")
     v.addWidget(t)
     v.addWidget(sub)
     v.addWidget(bar, alignment=Qt.AlignmentFlag.AlignCenter)

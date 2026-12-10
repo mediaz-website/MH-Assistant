@@ -3,6 +3,7 @@ import '../models/app_preferences.dart';
 import '../models/device.dart';
 import '../services/relay_client.dart';
 import '../theme/mh_theme.dart';
+import '../widgets/mh_robot_3d.dart';
 
 class HomeDashboardScreen extends StatefulWidget {
   final List<PairedDevice> devices;
@@ -103,6 +104,81 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
               setState(() => _query = '');
             }
           },
+        ),
+        const SizedBox(height: 14),
+
+        // Figma Hero Card with 3D Animated Robot
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(18),
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [Color(0xFF0E1525), Color(0xFF0C152B), Color(0xFF102042)],
+            ),
+            border: Border.all(
+              color: MhTheme.electricBlue.withValues(alpha: 0.35),
+            ),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: MhTheme.emeraldAccent.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: MhTheme.emeraldAccent.withValues(alpha: 0.4)),
+                      ),
+                      child: Text(
+                        isConnected ? '● AI operator online' : '● Ready to pair',
+                        style: const TextStyle(
+                          color: Color(0xFF34D399),
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    const Text(
+                      'Your computer.',
+                      style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800, color: Colors.white),
+                    ),
+                    const Text(
+                      'Intelligently operated.',
+                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: MhTheme.cyanAccent),
+                    ),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        FilledButton.icon(
+                          onPressed: widget.onOpenVoice,
+                          icon: const Icon(Icons.auto_awesome, size: 15),
+                          label: const Text('Start AI', style: TextStyle(fontSize: 12)),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: widget.onOpenRemote,
+                          icon: const Icon(Icons.desktop_windows_outlined, size: 15),
+                          label: const Text('Remote', style: TextStyle(fontSize: 12)),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              MhRobot3D(
+                size: 108,
+                state: isConnected ? 'speaking' : 'idle',
+              ),
+            ],
+          ),
         ),
         const SizedBox(height: 14),
 

@@ -97,11 +97,33 @@ def _read_saved_gemini_key() -> str | None:
     return None
 
 
-DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+def _read_saved_groq_key() -> str | None:
+    """Read Groq API key from env or encrypted CredentialsManager vault."""
+    env_k = os.environ.get("GROQ_API_KEY", "").strip()
+    if env_k:
+        return env_k
+    try:
+        from .credentials_manager import CredentialsManager
+
+        val = CredentialsManager().get_secret("groq")
+        if val:
+            return val.strip()
+    except Exception:
+        pass
+    return None
+
+
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
+GROQ_FALLBACK_MODELS = (
+    "openai/gpt-oss-120b",
+    "qwen/qwen3.8-27b",
+    "openai/gpt-oss-20b",
+)
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash"
 GEMINI_FALLBACK_MODELS = (
-    "gemini-3.5-flash-lite",
     "gemini-3.5-flash",
     "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
 )
 _WORKING_MODEL_CACHE: str | None = None
 
@@ -187,9 +209,15 @@ def read_screen_context() -> str:
 
 
 class CloudLLMPlannerProvider:
-    """Cloud model adapter (Gemini REST) with multi-model fallback and safe local fallback."""
+    """Cloud model adapter: Groq AI Primary (ultra-fast) with automatic Gemini fallback."""
 
-    def __init__(self, api_key: str | None = None, model: str | None = None) -> None:
+    def __init__(
+        self,
+        api_key: str | None = None,
+        model: str | None = None,
+        groq_key: str | None = None,
+    ) -> None:
+        self.groq_key = groq_key or _read_saved_groq_key()
         self.api_key = (
             api_key
             or os.environ.get("MH_AI_API_KEY")
@@ -202,6 +230,48 @@ class CloudLLMPlannerProvider:
             self.model = DEFAULT_GEMINI_MODEL
         else:
             self.model = raw_model
+
+    async def _post_groq_with_fallback(
+        self, prompt: str, timeout: float = 15.0, json_mode: bool = False
+    ) -> str:
+        """Call Groq OpenAI-compatible chat completions API with fast model fallback."""
+        if not self.groq_key:
+            raise RuntimeError("GROQ_API_KEY not configured")
+        last_exc: Exception | None = None
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            for mdl in GROQ_FALLBACK_MODELS:
+                body: dict[str, Any] = {
+                    "model": mdl,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0.2,
+                }
+                if json_mode:
+                    body["response_format"] = {"type": "json_object"}
+                try:
+                    resp = await client.post(
+                        "https://api.groq.com/openai/v1/chat/completions",
+                        headers={
+                            "Authorization": f"Bearer {self.groq_key}",
+                            "Content-Type": "application/json",
+                            "User-Agent": "MH-Assistant/2.22",
+                        },
+                        json=body,
+                    )
+                    if resp.status_code >= 400:
+                        last_exc = httpx.HTTPStatusError(
+                            f"Groq HTTP {resp.status_code}", request=resp.request, response=resp
+                        )
+                        continue
+                    data = resp.json()
+                    choices = data.get("choices") or []
+                    if choices:
+                        txt = str(choices[0].get("message", {}).get("content") or "").strip()
+                        if txt:
+                            return txt
+                except Exception as exc:  # noqa: BLE001
+                    last_exc = exc
+                    continue
+        raise last_exc or RuntimeError("All Groq models failed")
 
     def _model_candidates(self) -> list[str]:
         return [self.model] + [m for m in GEMINI_FALLBACK_MODELS if m != self.model]
@@ -230,7 +300,15 @@ class CloudLLMPlannerProvider:
     async def _post_gemini_with_fallback(
         self, prompt: str, image_b64: str | None = None, timeout: float = 20.0, json_mode: bool = False
     ) -> str:
-        """Try primary model then up to 4 fallback Gemini models, plus dynamic discovery if needed."""
+        """Try Groq primary (for text/JSON), then fallback to Gemini REST models."""
+        if self.groq_key and not image_b64:
+            try:
+                return await self._post_groq_with_fallback(prompt, timeout=timeout, json_mode=json_mode)
+            except Exception:
+                if not self.api_key:
+                    raise
+        if not self.api_key:
+            raise RuntimeError("No Groq or Gemini API key configured")
         parts: list[dict[str, Any]] = [{"text": prompt}]
         if image_b64:
             parts.append({"inlineData": {"mimeType": "image/jpeg", "data": image_b64}})
@@ -291,7 +369,7 @@ class CloudLLMPlannerProvider:
         auto_rule, auto_lang = _detect_auto_language_rule(goal)
         has_hindi = auto_lang == "hi-IN" or lang_norm == "hindi"
         default_lang = "hi-IN" if has_hindi else "en-IN"
-        if not self.api_key:
+        if not self.api_key and not self.groq_key:
             low_g = goal.strip().lower()
             steps: list[PlannedStep] = []
             reply = "PC par kaam execute kar raha hoon."
@@ -454,7 +532,7 @@ class CloudLLMPlannerProvider:
                     "error": r.error,
                 }
             )
-        if not self.api_key:
+        if not self.api_key and not self.groq_key:
             parts = []
             for r in results:
                 if r.status == ActionStatus.COMPLETED and r.data:
