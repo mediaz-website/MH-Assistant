@@ -1153,7 +1153,7 @@ class MHDesktopWindow(QMainWindow):
         self.user_voice_state_lbl = QLabel("Tap Voice Orb for Live Chat • Auto Language Ready")
         self.user_voice_state_lbl.setStyleSheet("color:#F8FAFC; font-size:13px; font-weight:700;")
         orb_meta.addWidget(self.user_voice_state_lbl)
-        self.user_voice_sub_lbl = QLabel("Supports Hindi, Hinglish & English automatically • Powered by gemini-3.5-flash-lite")
+        self.user_voice_sub_lbl = QLabel("Supports Hindi, Hinglish & English automatically • Groq AI Primary + Gemini Fallback")
         self.user_voice_sub_lbl.setStyleSheet("color:#94A3B8; font-size:11px;")
         orb_meta.addWidget(self.user_voice_sub_lbl)
         orb_bar.addLayout(orb_meta, 1)
@@ -1168,6 +1168,7 @@ class MHDesktopWindow(QMainWindow):
         self.user_ai_chat.mic_requested.connect(self._voice_user_ai)
         self.user_ai_chat.speak_requested.connect(lambda txt: self._speak_text(txt))
         self.user_ai_chat.regenerate_requested.connect(self._regenerate_last_user_ai)
+        self.user_ai_chat.cancel_requested.connect(self._cancel_active_ai_agent)
         ur.addWidget(self.user_ai_chat, 1)
 
         self._load_user_chat_history()
@@ -2287,6 +2288,12 @@ class MHDesktopWindow(QMainWindow):
         self._listen_worker.heard.connect(_on_heard)
         self._listen_worker.start()
 
+    def _cancel_active_ai_agent(self) -> None:
+        ag = getattr(self, "_active_desktop_agent", None)
+        if ag is not None:
+            ag.cancel()
+        self.user_ai_chat.update_agent_activity("cancelled", "Task cancelled by user")
+
     def _ask_user_ai(self, speak_reply: bool = False) -> None:
         q = self.user_ai_input.text().strip()
         if not q:
@@ -2316,8 +2323,9 @@ class MHDesktopWindow(QMainWindow):
 
         class _AiWorker(QThread):
             done = Signal(str)
+            progress_ev = Signal(dict)
 
-            def run(self) -> None:
+            def run(self_w) -> None:
                 import asyncio as _aio
                 from mh_protocol import ActionRequest, VoiceCommandRequest
                 from .ai_agent import AutonomousAIAgent
@@ -2359,11 +2367,17 @@ class MHDesktopWindow(QMainWindow):
                     provider = CloudLLMPlannerProvider(model=selected_model)
                     if service:
                         agent = AutonomousAIAgent(service.router, service.audit, provider=provider)
+                        self._active_desktop_agent = agent
+
+                        async def _on_ev(ev: dict[str, Any]) -> None:
+                            self_w.progress_ev.emit(ev)
+
                         res = await agent.run(
                             q,
                             pc_context=pc_ctx,
                             language_mode=selected_lang,
                             conversation_id="desktop-user",
+                            on_event=_on_ev,
                         )
                         return res.spoken_reply or vintent.spoken_response
                     plan = await provider.generate_plan(
@@ -2375,9 +2389,18 @@ class MHDesktopWindow(QMainWindow):
                     reply = _aio.run(_exec())
                 except Exception as exc:  # noqa: BLE001
                     reply = f"Error: {exc}"
-                self.done.emit(reply)
+                self_w.done.emit(reply)
 
         self._user_ai_worker = _AiWorker(self)
+        self._user_ai_worker.progress_ev.connect(
+            lambda ev: self.user_ai_chat.update_agent_activity(
+                str(ev.get("stage") or "executing"),
+                str(ev.get("detail") or ""),
+                plan_steps=ev.get("plan_steps"),
+                subagents=ev.get("subagents"),
+                logs=ev.get("logs"),
+            )
+        )
 
         def _on_reply(reply: str) -> None:
             wait_timer.stop()

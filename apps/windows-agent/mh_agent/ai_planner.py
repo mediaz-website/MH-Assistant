@@ -234,12 +234,18 @@ class CloudLLMPlannerProvider:
     async def _post_groq_with_fallback(
         self, prompt: str, timeout: float = 15.0, json_mode: bool = False
     ) -> str:
-        """Call Groq OpenAI-compatible chat completions API with fast model fallback."""
+        """Call Groq OpenAI-compatible chat completions API with smart tiering & fallback."""
         if not self.groq_key:
             raise RuntimeError("GROQ_API_KEY not configured")
+        is_simple = (not json_mode) and len(prompt) < 700
+        models = (
+            ("openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b")
+            if is_simple
+            else GROQ_FALLBACK_MODELS
+        )
         last_exc: Exception | None = None
         async with httpx.AsyncClient(timeout=timeout) as client:
-            for mdl in GROQ_FALLBACK_MODELS:
+            for mdl in models:
                 body: dict[str, Any] = {
                     "model": mdl,
                     "messages": [{"role": "user", "content": prompt}],
@@ -464,6 +470,10 @@ class CloudLLMPlannerProvider:
             "- focus_window: {\"title\": \"<window title>\"}\n"
             "- gui_input: {\"event_type\": \"key_text|mouse_click|key_down\", \"text\": \"...\", \"x\": 0.5, \"y\": 0.5}\n"
             "- run_terminal: {\"shell\": \"powershell|cmd|python\", \"command\": \"...\"}\n"
+            "- browser_open: {\"url\": \"https://...\", \"query\": \"<search topic>\", \"browser\": \"chrome\"}\n"
+            "- browser_automate: {\"operation\": \"new_tab|close_tab|refresh|navigate|find\", \"url\": \"...\"}\n"
+            "- web_fetch: {\"url\": \"https://...\"}\n"
+            "- clipboard_op: {\"mode\": \"get|set\", \"text\": \"...\"}\n"
             "- system_status / list_windows / read_screen: {}\n"
             "Rules:\n"
             "1. If the user asks to perform ANY PC task (open/close app, create/edit/move/search files, run command/script, operate GUI), plan concrete steps.\n"

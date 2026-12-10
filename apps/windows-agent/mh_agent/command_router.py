@@ -448,6 +448,16 @@ class CommandRouter:
         content = str(params.get("content", ""))
         append = bool(params.get("append", False))
         target.parent.mkdir(parents=True, exist_ok=True)
+        backup_path: str | None = None
+        if target.is_file():
+            try:
+                bak_dir = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "MH-Assistant" / "file_backups"
+                bak_dir.mkdir(parents=True, exist_ok=True)
+                bak_file = bak_dir / f"{target.name}.{int(time.time())}.bak"
+                shutil.copy2(target, bak_file)
+                backup_path = str(bak_file)
+            except Exception:
+                backup_path = None
         if append and target.exists():
             with target.open("a", encoding="utf-8") as f:
                 f.write(content)
@@ -455,7 +465,10 @@ class CommandRouter:
             target.write_text(content, encoding="utf-8")
         if not target.is_file():
             raise RuntimeError(f"Failed to verify written file: {target}")
-        return {"path": str(target), "bytes": target.stat().st_size, "verified": True}
+        out: dict[str, Any] = {"path": str(target), "bytes": target.stat().st_size, "verified": True}
+        if backup_path:
+            out["backup_path"] = backup_path
+        return out
 
     def _handle_search_files(self, params: dict[str, Any]) -> dict[str, Any]:
         query = str(params.get("query") or params.get("name") or "").strip().lower()
@@ -578,7 +591,21 @@ class CommandRouter:
             raise ValueError("Missing 'url', 'site', or 'query' parameter.")
         if not raw_url.startswith(("http://", "https://")):
             raw_url = f"https://{raw_url}"
-        opened = webbrowser.open(raw_url)
+        browser_pref = str(params.get("browser") or "").strip().lower()
+        opened = False
+        if browser_pref in {"chrome", "google chrome"} and os.name == "nt":
+            for chrome_path in (
+                Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")) / "Google" / "Chrome" / "Application" / "chrome.exe",
+                Path(os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")) / "Google" / "Chrome" / "Application" / "chrome.exe",
+                Path(os.environ.get("LOCALAPPDATA", "")) / "Google" / "Chrome" / "Application" / "chrome.exe",
+            ):
+                if chrome_path.is_file():
+                    proc = subprocess.Popen([str(chrome_path), raw_url])
+                    self._bring_to_foreground(proc.pid, "Chrome")
+                    opened = True
+                    break
+        if not opened:
+            opened = webbrowser.open(raw_url)
         return {"url": raw_url, "opened": bool(opened), "verified": True}
 
     def _handle_browser_automate(self, params: dict[str, Any]) -> dict[str, Any]:

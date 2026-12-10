@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -223,6 +224,7 @@ class ChatSectionWidget(QWidget):
     mic_requested = Signal()
     speak_requested = Signal(str)
     regenerate_requested = Signal()
+    cancel_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -230,7 +232,58 @@ class ChatSectionWidget(QWidget):
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(10)
+        root.setSpacing(8)
+
+        # Compact Agent Activity & Execution Plan Bar
+        self._activity_bar = QFrame()
+        self._activity_bar.setStyleSheet(
+            "QFrame { background: #0C1322; border: 1px solid rgba(56,189,248,0.22); border-radius: 12px; }"
+        )
+        ab_v = QVBoxLayout(self._activity_bar)
+        ab_v.setContentsMargins(12, 6, 12, 6)
+        ab_v.setSpacing(6)
+
+        ab_top = QHBoxLayout()
+        ab_top.setSpacing(8)
+        self._stage_pill = QLabel("● Agent Ready")
+        self._stage_pill.setStyleSheet(
+            "background: rgba(16,185,129,0.14); color: #34D399; border-radius: 8px; padding: 2px 8px; font-size: 10px; font-weight: 700; border: none;"
+        )
+        ab_top.addWidget(self._stage_pill)
+
+        self._subagent_lbl = QLabel("Sub-Agents: Idle")
+        self._subagent_lbl.setStyleSheet("color: #94A3B8; font-size: 11px; border: none; background: transparent;")
+        ab_top.addWidget(self._subagent_lbl, 1)
+
+        self._plan_toggle_btn = QPushButton("📋 Plan & Logs")
+        self._plan_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._plan_toggle_btn.setStyleSheet(
+            "QPushButton { background: rgba(255,255,255,0.05); color: #CBD5E1; border: 1px solid rgba(255,255,255,0.12); border-radius: 7px; padding: 3px 9px; font-size: 10px; font-weight: 600; }"
+            "QPushButton:hover { border-color: #38BDF8; color: #FFFFFF; }"
+        )
+        self._plan_toggle_btn.clicked.connect(self._toggle_plan_panel)
+        ab_top.addWidget(self._plan_toggle_btn)
+
+        self._cancel_task_btn = QPushButton("⏹ Cancel Task")
+        self._cancel_task_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._cancel_task_btn.setStyleSheet(
+            "QPushButton { background: rgba(239,68,68,0.16); color: #FCA5A5; border: 1px solid rgba(239,68,68,0.40); border-radius: 7px; padding: 3px 9px; font-size: 10px; font-weight: 700; }"
+            "QPushButton:hover { background: rgba(239,68,68,0.32); color: #FFFFFF; }"
+        )
+        self._cancel_task_btn.clicked.connect(self.cancel_requested.emit)
+        self._cancel_task_btn.hide()
+        ab_top.addWidget(self._cancel_task_btn)
+        ab_v.addLayout(ab_top)
+
+        self._plan_logs_box = QTextEdit()
+        self._plan_logs_box.setReadOnly(True)
+        self._plan_logs_box.setMaximumHeight(110)
+        self._plan_logs_box.setStyleSheet(
+            "QTextEdit { background: #070B13; color: #94A3B8; border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; font-family: Consolas, monospace; font-size: 11px; padding: 6px; }"
+        )
+        self._plan_logs_box.hide()
+        ab_v.addWidget(self._plan_logs_box)
+        root.addWidget(self._activity_bar)
 
         # Glass chat viewport container
         chat_frame = QFrame()
@@ -310,6 +363,42 @@ class ChatSectionWidget(QWidget):
         comp_l.addWidget(self.send_btn)
 
         root.addWidget(composer)
+
+    def _toggle_plan_panel(self) -> None:
+        self._plan_logs_box.setVisible(not self._plan_logs_box.isVisible())
+
+    def update_agent_activity(
+        self,
+        stage: str,
+        detail: str = "",
+        plan_steps: list[dict[str, Any]] | None = None,
+        subagents: list[str] | None = None,
+        logs: list[str] | None = None,
+    ) -> None:
+        st = (stage or "ready").strip().lower()
+        is_active = st in {"planning", "executing", "debugging", "verifying"}
+        self._cancel_task_btn.setVisible(is_active)
+        if st in {"complete", "completed", "ready"}:
+            bg, fg = "rgba(16,185,129,0.14)", "#34D399"
+        elif st in {"failed", "error", "cancelled"}:
+            bg, fg = "rgba(239,68,68,0.16)", "#F87171"
+        else:
+            bg, fg = "rgba(56,189,248,0.16)", "#38BDF8"
+        self._stage_pill.setStyleSheet(
+            f"background: {bg}; color: {fg}; border-radius: 8px; padding: 2px 8px; font-size: 10px; font-weight: 700; border: none;"
+        )
+        self._stage_pill.setText(f"● {st.title()}")
+        subs = ", ".join(subagents or []) or "Idle"
+        self._subagent_lbl.setText(f"{detail[:70]}  •  Sub-Agents: {subs}" if detail else f"Sub-Agents: {subs}")
+        lines: list[str] = []
+        for s in (plan_steps or []):
+            lines.append(f"[{s.get('status', 'pending')}] {s.get('subagent', 'Agent')} -> {s.get('action', '')} ({s.get('rationale', '')})")
+        if logs:
+            if lines:
+                lines.append("--- Technical Logs ---")
+            lines.extend(logs[-12:])
+        if lines:
+            self._plan_logs_box.setPlainText("\n".join(lines))
 
     def _emit_send(self) -> None:
         self.send_requested.emit(self.input_box.text())
