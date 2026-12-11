@@ -1,4 +1,4 @@
-"""Autonomous Multi-Agent AI Computer Operator (Antigravity-style) inside MH Assistant."""
+"""SIYA Autonomous Multi-Agent AI Computer Operator (Antigravity-style) inside MH Assistant."""
 
 from __future__ import annotations
 
@@ -21,8 +21,14 @@ from .ai_planner import (
     SafePlanExecutor,
     append_conversation_turn,
 )
+from .fast_local_planner import (
+    format_fast_hinglish_reply,
+    suggest_alternate_step,
+    try_fast_local_plan,
+)
 from .audit_log import AuditLogger
 from .command_router import CommandRouter
+from .tool_discovery import discover_available_tools
 
 
 SUBAGENT_FOR_ACTION: dict[str, str] = {
@@ -31,18 +37,18 @@ SUBAGENT_FOR_ACTION: dict[str, str] = {
     "file_list": "ResearchAgent",
     "file_read": "CodingAgent",
     "file_write": "CodingAgent",
-    "run_terminal": "TestingDebuggingAgent",
+    "run_terminal": "CodingAgent",
     "browser_open": "BrowserAgent",
     "browser_automate": "BrowserAgent",
-    "create_folder": "FileManagementAgent",
-    "file_rename": "FileManagementAgent",
-    "file_move": "FileManagementAgent",
-    "file_delete": "FileManagementAgent",
+    "create_folder": "FilesAgent",
+    "file_rename": "FilesAgent",
+    "file_move": "FilesAgent",
+    "file_delete": "FilesAgent",
     "launch_app": "ComputerControlAgent",
     "close_app": "ComputerControlAgent",
     "focus_window": "ComputerControlAgent",
     "gui_input": "ComputerControlAgent",
-    "clipboard_op": "ComputerControlAgent",
+    "clipboard_op": "DataAgent",
     "system_status": "SystemMonitoringAgent",
     "list_windows": "SystemMonitoringAgent",
     "read_screen": "SystemMonitoringAgent",
@@ -50,7 +56,14 @@ SUBAGENT_FOR_ACTION: dict[str, str] = {
 }
 
 
-def classify_subagent(action: str) -> str:
+def classify_subagent(action: str, context: str = "") -> str:
+    low = (context or "").lower()
+    if any(k in low for k in ("premiere", "after effects", "photoshop", "capcut", "render", "timeline", "edit video")):
+        if action in {"launch_app", "focus_window", "gui_input", "read_screen"}:
+            return "EditingAgent"
+    if any(k in low for k in ("excel", "csv", "sheet", "form", "data entry", "fill")):
+        if action in {"gui_input", "clipboard_op", "file_write", "browser_automate"}:
+            return "DataAgent"
     return SUBAGENT_FOR_ACTION.get(action, "ComputerControlAgent")
 
 
@@ -66,10 +79,11 @@ class AgentRunResult:
     plan_steps: list[dict[str, Any]] = field(default_factory=list)
     subagents_used: list[str] = field(default_factory=list)
     logs: list[str] = field(default_factory=list)
+    quality_verified: bool = True
 
 
 class AutonomousAIAgent:
-    """Multi-step autonomous ReAct + specialized sub-agent computer operator."""
+    """SIYA Multi-step autonomous ReAct + specialized parallel sub-agent computer operator."""
 
     def __init__(
         self,
@@ -77,18 +91,38 @@ class AutonomousAIAgent:
         audit: AuditLogger,
         provider: CloudLLMPlannerProvider | None = None,
         memory: PersistentAIMemory | None = None,
-        max_iterations: int = 6,
+        max_iterations: int = 10,
     ) -> None:
         self.router = router
         self.audit = audit
         self.provider = provider or CloudLLMPlannerProvider()
         self.memory = memory or PersistentAIMemory()
         self.executor = SafePlanExecutor(router, audit)
-        self.max_iterations = max(1, min(max_iterations, 8))
+        self.max_iterations = max(1, min(max_iterations, 30))
         self._cancelled = False
+        self._paused = False
+        self._pause_reason = ""
+        self._path_locks: dict[str, asyncio.Lock] = {}
 
     def cancel(self) -> None:
         self._cancelled = True
+
+    def pause(self, reason: str = "Paused by user") -> None:
+        self._paused = True
+        self._pause_reason = reason
+
+    def resume(self) -> None:
+        self._paused = False
+        self._pause_reason = ""
+
+    def on_network_lost(self) -> None:
+        self.pause("Network disconnected — task safely paused at checkpoint")
+
+    def _lock_for_path(self, raw_path: str) -> asyncio.Lock:
+        key = raw_path.strip().lower() or "__global__"
+        if key not in self._path_locks:
+            self._path_locks[key] = asyncio.Lock()
+        return self._path_locks[key]
 
     async def run(
         self,
@@ -99,17 +133,35 @@ class AutonomousAIAgent:
         approval_callback: Callable[[PlannedStep], Awaitable[bool]] | None = None,
         on_progress: Callable[[str, str], Awaitable[None]] | None = None,
         on_event: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+        long_running: bool = False,
+        resume_task_id: str | None = None,
     ) -> AgentRunResult:
-        """Execute user goal autonomously: Plan -> Execute -> Observe -> Debug/Retry -> Verify."""
+        """Execute user goal autonomously: Understand -> Plan -> Parallel/Seq Execute -> Self-Correct -> Quality Control -> Verify."""
         self._cancelled = False
+        self._paused = False
+        self._pause_reason = ""
         conv_id = conversation_id or "default"
+        task_id = resume_task_id or f"siya-{abs(hash(goal)) % 100000}"
+        max_iters = min(30, max(self.max_iterations, 20)) if long_running else self.max_iterations
+
         all_results: list[ActionResult] = []
         observations: list[dict[str, Any]] = []
+        start_iter = 1
+        if resume_task_id:
+            ckpt = self.memory.load_checkpoint(resume_task_id)
+            if ckpt and isinstance(ckpt.get("observations"), list):
+                observations = list(ckpt["observations"])
+                start_iter = int(ckpt.get("iteration") or 1) + 1
+
         plan_steps_log: list[dict[str, Any]] = []
         subagents_used: list[str] = []
         tech_logs: list[str] = []
         last_reply = ""
         last_lang = "en-IN"
+        tried_methods: set[str] = set()
+        failed_methods: set[str] = set()
+        used_fast_local = False
+        pending_fallback_plan: ExecutionPlan | None = None
 
         def _log(msg: str) -> None:
             stamp = time.strftime("%H:%M:%S")
@@ -130,15 +182,40 @@ class AutonomousAIAgent:
                     payload.update(extra)
                 await on_event(payload)
 
+        tools_info = discover_available_tools()
         mem_ctx = self.memory.get_context_summary(goal)
-        full_ctx = "\n".join(p for p in (pc_context, mem_ctx) if p)
+        tools_ctx = (
+            f"Discovered Tools -> Actions: {', '.join(tools_info['builtin_actions'])}; "
+            f"Playwright Browser: {tools_info['playwright_browser']}; "
+            f"Windows UIA: {tools_info['windows_uia']}"
+        )
+        full_ctx = "\n".join(p for p in (pc_context, mem_ctx, tools_ctx) if p)
 
-        _log(f"Starting autonomous run for goal: {goal[:120]}")
+        _log(f"SIYA starting run (task_id={task_id}, max_iters={max_iters}): {goal[:120]}")
         await _emit("planning", "Understanding & planning on PC...")
 
-        for iteration in range(1, self.max_iterations + 1):
+        for iteration in range(start_iter, max_iters + 1):
+            if self._paused:
+                reason = self._pause_reason or "Task paused."
+                _log(reason)
+                self.memory.save_checkpoint(task_id, goal, max(0, iteration - 1), observations)
+                self.memory.record_task(goal, "paused", reason, [r.action for r in all_results])
+                await _emit("paused", reason, {"task_id": task_id})
+                return AgentRunResult(
+                    spoken_reply=f"{reason} (Task ID: {task_id})",
+                    reply_lang="en-IN",
+                    status="paused",
+                    results=all_results,
+                    iterations=max(0, iteration - 1),
+                    plan_steps=plan_steps_log,
+                    subagents_used=subagents_used,
+                    logs=tech_logs,
+                    quality_verified=False,
+                )
+
             if self._cancelled:
                 _log("Cancelled by user.")
+                self.memory.save_checkpoint(task_id, goal, iteration - 1, observations)
                 self.memory.record_task(goal, "cancelled", "Cancelled by user.", [r.action for r in all_results])
                 return AgentRunResult(
                     spoken_reply="Task cancelled.",
@@ -149,23 +226,41 @@ class AutonomousAIAgent:
                     plan_steps=plan_steps_log,
                     subagents_used=subagents_used,
                     logs=tech_logs,
+                    quality_verified=False,
                 )
 
-            iter_goal = goal if iteration == 1 else (
-                f"Original user goal: {goal}\n"
-                f"Previous execution observations (iteration {iteration - 1}):\n"
-                + json.dumps(observations[-5:], ensure_ascii=False)
-                + "\nEvaluate what succeeded and what failed. If any step failed or more steps are needed "
-                "(e.g., fix a bug, re-run tests, verify output), generate the next concrete steps. "
-                "If the goal is now fully satisfied and verified, return steps=[] with the final spoken_reply."
-            )
-
-            plan: ExecutionPlan = await self.provider.generate_plan(
-                iter_goal,
-                full_ctx,
-                language_mode=language_mode,
-                conversation_id=conv_id if iteration == 1 else None,
-            )
+            if pending_fallback_plan is not None:
+                plan = pending_fallback_plan
+                pending_fallback_plan = None
+            elif iteration == 1 and not observations:
+                fast_plan = try_fast_local_plan(goal, language_mode=language_mode)
+                if fast_plan is not None:
+                    plan = fast_plan
+                    used_fast_local = True
+                    _log(f"Fast local route (0 API calls): {fast_plan.plan_id}")
+                else:
+                    plan = await self.provider.generate_plan(
+                        goal,
+                        full_ctx,
+                        language_mode=language_mode,
+                        conversation_id=conv_id,
+                    )
+            else:
+                iter_goal = (
+                    f"Original user goal: {goal}\n"
+                    f"Previous execution observations (iteration {iteration - 1}):\n"
+                    + json.dumps(observations[-6:], ensure_ascii=False)
+                    + "\nPreviously failed methods (DO NOT repeat these exact calls): "
+                    + json.dumps(sorted(failed_methods)[-6:], ensure_ascii=False)
+                    + "\nEvaluate what succeeded and what failed. Choose an ALTERNATE method if needed, "
+                    "or return steps=[] with the final spoken_reply if the goal is satisfied."
+                )
+                plan = await self.provider.generate_plan(
+                    iter_goal,
+                    full_ctx,
+                    language_mode=language_mode,
+                    conversation_id=None,
+                )
             last_lang = plan.reply_lang or last_lang
             if plan.spoken_reply:
                 last_reply = plan.spoken_reply
@@ -183,11 +278,32 @@ class AutonomousAIAgent:
                         plan_steps=plan_steps_log,
                         subagents_used=subagents_used,
                         logs=tech_logs,
+                        quality_verified=True,
                     )
                 break
 
+            # Filter out any exact (action, params) method that already failed
+            filtered_steps: list[PlannedStep] = []
             for s in plan.steps:
-                role = classify_subagent(s.action)
+                m_key = f"{s.action}:{json.dumps(s.params, sort_keys=True)}"
+                if m_key in failed_methods:
+                    _log(f"Skipping repeated failed method: {s.action}")
+                    continue
+                tried_methods.add(m_key)
+                filtered_steps.append(s)
+            if not filtered_steps:
+                _log("No new non-failed steps to try; stopping retry loop.")
+                break
+            plan = ExecutionPlan(
+                plan_id=plan.plan_id,
+                goal=plan.goal,
+                spoken_reply=plan.spoken_reply,
+                reply_lang=plan.reply_lang,
+                steps=filtered_steps,
+            )
+
+            for s in plan.steps:
+                role = classify_subagent(s.action, f"{goal} {s.params}")
                 if role not in subagents_used:
                     subagents_used.append(role)
                 plan_steps_log.append(
@@ -200,45 +316,48 @@ class AutonomousAIAgent:
                     }
                 )
 
-            step_names = ", ".join(f"{classify_subagent(s.action)}:{s.action}" for s in plan.steps[:3])
+            step_names = ", ".join(f"{classify_subagent(s.action, goal)}:{s.action}" for s in plan.steps[:3])
             _log(f"Iteration {iteration} plan: {step_names}")
             await _emit("executing", f"Step {iteration}: {step_names}")
 
-            # Parallel sub-agent execution for safe, independent read-only steps
-            read_only_actions = {
+            # Parallel wave execution for independent non-approval steps with per-path write locks
+            parallel_safe = {
                 "system_status", "list_windows", "read_screen",
                 "file_list", "file_read", "search_files", "web_fetch",
+                "create_folder", "file_write", "browser_open",
             }
-            can_parallel = len(plan.steps) > 1 and all(s.action in read_only_actions for s in plan.steps)
+            write_targets = [
+                str(s.params.get("path") or s.params.get("src") or "").strip().lower()
+                for s in plan.steps
+                if s.action in {"file_write", "create_folder"}
+            ]
+            has_write_conflict = len(write_targets) != len(set(write_targets))
+            can_parallel = (
+                len(plan.steps) > 1
+                and not has_write_conflict
+                and all(s.action in parallel_safe for s in plan.steps)
+            )
 
             if can_parallel:
                 _log(f"Dispatching {len(plan.steps)} parallel sub-agents.")
 
                 async def _run_sub(step: PlannedStep) -> ActionResult:
-                    req = ActionRequest(
-                        request_id=f"{plan.plan_id}:{step.step_id}",
-                        action=step.action,
-                        params=step.params,
-                        approved=True,
-                    )
-                    return await self.router.execute(req)
+                    p_key = str(step.params.get("path") or "")
+                    async with self._lock_for_path(p_key):
+                        req = ActionRequest(
+                            request_id=f"{plan.plan_id}:{step.step_id}",
+                            action=step.action,
+                            params=step.params,
+                            approved=True,
+                        )
+                        return await self.router.execute(req)
 
                 step_results = list(await asyncio.gather(*[_run_sub(s) for s in plan.steps]))
             else:
-                # Conflict guard: ensure no duplicate writes to same path inside one plan
-                seen_write_paths: set[str] = set()
-                for s in plan.steps:
-                    if s.action in {"file_write", "file_delete", "file_rename", "file_move"}:
-                        p = str(s.params.get("path") or s.params.get("src") or "").strip().lower()
-                        if p and p in seen_write_paths:
-                            _log(f"Conflict guard serialized write on {p}")
-                        if p:
-                            seen_write_paths.add(p)
-
                 step_results = await self.executor.execute_plan(plan, approval_callback=approval_callback)
 
             all_results.extend(step_results)
-            for idx, r in enumerate(step_results):
+            for r in step_results:
                 for ps in reversed(plan_steps_log):
                     if ps["action"] == r.action and ps["status"] == "pending":
                         ps["status"] = r.status.value
@@ -246,13 +365,36 @@ class AutonomousAIAgent:
                 observations.append(
                     {
                         "action": r.action,
-                        "subagent": classify_subagent(r.action),
+                        "subagent": classify_subagent(r.action, goal),
                         "status": r.status.value,
                         "data": r.data,
                         "error": r.error,
                     }
                 )
-                _log(f"SubAgent {classify_subagent(r.action)} -> {r.action}: {r.status.value}" + (f" ({r.error})" if r.error else ""))
+                _log(f"SubAgent {classify_subagent(r.action, goal)} -> {r.action}: {r.status.value}" + (f" ({r.error})" if r.error else ""))
+
+            self.memory.save_checkpoint(task_id, goal, iteration, observations)
+
+            handoff_reasons = [
+                str(r.data.get("handoff_reason") or "OTP/CAPTCHA verification required")
+                for r in step_results
+                if isinstance(r.data, dict) and r.data.get("handoff_required")
+            ]
+            if handoff_reasons:
+                reason = handoff_reasons[0]
+                await _emit("waiting_handoff", reason, {"task_id": task_id})
+                self.memory.record_task(goal, "waiting_handoff", reason, [r.action for r in all_results])
+                return AgentRunResult(
+                    spoken_reply=f"{reason}. Kripya browser/screen par complete karke Resume karein.",
+                    reply_lang="en-IN",
+                    status="waiting_handoff",
+                    results=all_results,
+                    iterations=iteration,
+                    plan_steps=plan_steps_log,
+                    subagents_used=subagents_used,
+                    logs=tech_logs,
+                    quality_verified=False,
+                )
 
             if any(r.status in {ActionStatus.WAITING_APPROVAL, ActionStatus.DENIED} for r in step_results):
                 await _emit("waiting_approval", "Waiting for owner approval...")
@@ -266,24 +408,48 @@ class AutonomousAIAgent:
                     plan_steps=plan_steps_log,
                     subagents_used=subagents_used,
                     logs=tech_logs,
+                    quality_verified=False,
                 )
 
             has_failure = any(r.status != ActionStatus.COMPLETED for r in step_results)
             if not has_failure:
                 break
 
-            await _emit("debugging", f"Error detected, auto-debugging (attempt {iteration + 1})...")
+            # Record failed methods so they are never repeated, and check for a fast alternate recovery method
+            for idx_r, r in enumerate(step_results):
+                if r.status != ActionStatus.COMPLETED:
+                    f_params = plan.steps[idx_r].params if idx_r < len(plan.steps) else {}
+                    f_key = f"{r.action}:{json.dumps(f_params, sort_keys=True)}"
+                    failed_methods.add(f_key)
+                    if pending_fallback_plan is None:
+                        alt = suggest_alternate_step(r.action, f_params, r.error or "", tried_methods)
+                        if alt is not None:
+                            pending_fallback_plan = ExecutionPlan(
+                                plan_id=f"alt-iter-{iteration + 1}",
+                                goal=goal,
+                                spoken_reply="Pehla method fail hua, alternate tareeka try kar raha hoon.",
+                                reply_lang=last_lang,
+                                steps=[alt],
+                            )
+                            _log(f"Selected alternate recovery method: {alt.action}")
 
-        await _emit("verifying", "Verifying results...")
+            await _emit("debugging", f"Error detected, self-correcting (attempt {iteration + 1})...")
 
+        await _emit("verifying", "Quality control & verifying results...")
+
+        # Quality Control Gate
+        recovered_ok = bool(all_results) and all_results[-1].status == ActionStatus.COMPLETED
+        quality_ok = bool(all_results) and (all(r.status == ActionStatus.COMPLETED for r in all_results) or recovered_ok)
         final_reply = last_reply or "Task completed."
         if all_results:
             has_err = any(r.status != ActionStatus.COMPLETED for r in all_results)
             has_data = any(
                 r.data for r in all_results
-                if r.action in {"system_status", "list_windows", "read_screen", "file_list", "file_read", "search_files", "run_terminal", "web_fetch"}
+                if r.action in {"system_status", "list_windows", "read_screen", "file_list", "file_read", "search_files", "run_terminal", "web_fetch", "browser_automate"}
             )
-            if has_err or has_data or len(all_results) > 1:
+            if used_fast_local and all_results[-1].status == ActionStatus.COMPLETED:
+                final_reply = format_fast_hinglish_reply(all_results, final_reply)
+            elif has_err or has_data or len(all_results) > 1:
                 final_reply = await self.provider.summarize_tool_results(
                     goal,
                     all_results,
@@ -294,16 +460,20 @@ class AutonomousAIAgent:
 
         if conversation_id:
             append_conversation_turn(conv_id, "Assistant", final_reply)
-        final_status = "complete" if not any(r.status == ActionStatus.FAILED for r in all_results) else "failed"
+        final_status = "complete" if (recovered_ok or not any(r.status == ActionStatus.FAILED for r in all_results)) else "failed"
+        if quality_ok:
+            self.memory.record_successful_workflow(goal, [r.action for r in all_results])
+            self.memory.clear_checkpoint(task_id)
         self.memory.record_task(goal, final_status, final_reply, [r.action for r in all_results])
         self.audit.log(
             "autonomous_agent_run",
             goal=goal[:120],
             iterations=len(observations),
             subagents=subagents_used,
+            quality_verified=quality_ok,
             ok=final_status == "complete",
         )
-        await _emit("complete", final_reply)
+        await _emit("complete" if final_status == "complete" else "failed", final_reply)
         return AgentRunResult(
             spoken_reply=final_reply,
             reply_lang=last_lang,
@@ -313,4 +483,5 @@ class AutonomousAIAgent:
             plan_steps=plan_steps_log,
             subagents_used=subagents_used,
             logs=tech_logs,
+            quality_verified=quality_ok,
         )

@@ -274,6 +274,9 @@ class _DesktopUpdateWorker(QThread):
                 cmd_path = tmp_dir / "mh_desktop_self_update.cmd"
                 cmd_path.write_text(
                     "@echo off\r\n"
+                    "timeout /t 1 /nobreak >nul\r\n"
+                    "taskkill /F /IM MH-Assistant.exe >nul 2>&1\r\n"
+                    "timeout /t 1 /nobreak >nul\r\n"
                     "set _PYI_PARENT_PROCESS_LEVEL=\r\n"
                     "set _PYI_ARCHIVE_FILE=\r\n"
                     "set _PYI_APPLICATION_HOME_DIR=\r\n"
@@ -2198,20 +2201,25 @@ class MHDesktopWindow(QMainWindow):
         if hasattr(self, "user_voice_orb"):
             self.user_voice_orb.set_state("speaking")
             self.user_voice_state_lbl.setText("Speaking... (Tap Orb or Stop to interrupt)")
-        ps = (
-            "Add-Type -AssemblyName System.Speech; "
-            "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-            "$inVoice = $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -match 'en-IN|hi-IN' -or $_.VoiceInfo.Name -match 'Heera|Ravi|Neerja|Prabhat|India' } | Select-Object -First 1; "
-            "if ($inVoice) { $s.SelectVoice($inVoice.VoiceInfo.Name) }; "
-            f"$s.Rate = {self._user_tts_rate}; "
-            "$s.SetOutputToDefaultAudioDevice(); "
-            f'$s.Speak("{cleaned}")'
-        )
-        self._tts_proc = subprocess.Popen(
-            ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            close_fds=True,
-        )
+        gender = self.user_ai_chat.selected_voice_gender() if hasattr(self, "user_ai_chat") else "female"
+        from .neural_tts import spawn_neural_playback
+
+        self._tts_proc = spawn_neural_playback(cleaned, gender=gender)
+        if self._tts_proc is None:
+            ps = (
+                "Add-Type -AssemblyName System.Speech; "
+                "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                "$inVoice = $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -match 'en-IN|hi-IN' -or $_.VoiceInfo.Name -match 'Heera|Ravi|Neerja|Prabhat|India' } | Select-Object -First 1; "
+                "if ($inVoice) { $s.SelectVoice($inVoice.VoiceInfo.Name) }; "
+                f"$s.Rate = {self._user_tts_rate}; "
+                "$s.SetOutputToDefaultAudioDevice(); "
+                f'$s.Speak("{cleaned}")'
+            )
+            self._tts_proc = subprocess.Popen(
+                ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                close_fds=True,
+            )
         poll_timer = QTimer(self)
 
         def _check_tts() -> None:
@@ -2304,7 +2312,8 @@ class MHDesktopWindow(QMainWindow):
             self.user_voice_orb.set_state("thinking")
             self.user_voice_state_lbl.setText("Thinking...")
 
-        selected_model = "gemini-3.5-flash-lite"
+        selected_provider = self.user_ai_chat.selected_provider() if hasattr(self, "user_ai_chat") else "auto"
+        selected_model = self.user_ai_chat.selected_model() if hasattr(self, "user_ai_chat") else "openai/gpt-oss-120b"
         selected_lang = "Auto"
         service = self._bridge_thread.service if self._bridge_thread else None
         connected_names = ", ".join(str(p.get("label") or k) for k, p in self._connected_peers.items()) or "None"
@@ -2353,8 +2362,20 @@ class MHDesktopWindow(QMainWindow):
                         push_to_talk_confirmed=True,
                     )
                     vintent = router.parse(vreq)
-                    if vintent.route == IntentRouteType.LOCAL_ACTION and vintent.action and service:
-                        res = await service.execute_action(
+                    if vintent.route == IntentRouteType.LOCAL_ACTION and vintent.action == "greeting":
+                        return vintent.spoken_response
+
+                    active_svc = service
+                    if active_svc is None:
+                        from .config import AgentConfig
+                        from .service import AgentService
+
+                        if not hasattr(self, "_fallback_agent_service") or self._fallback_agent_service is None:
+                            self._fallback_agent_service = AgentService(AgentConfig())
+                        active_svc = self._fallback_agent_service
+
+                    if vintent.route == IntentRouteType.LOCAL_ACTION and vintent.action:
+                        res = await active_svc.execute_action(
                             ActionRequest(
                                 request_id=vreq.request_id,
                                 action=vintent.action,
@@ -2362,28 +2383,40 @@ class MHDesktopWindow(QMainWindow):
                                 approved=True,
                             )
                         )
-                        return res.error or vintent.spoken_response
+                        if res.status.value == "completed":
+                            return vintent.spoken_response
 
-                    provider = CloudLLMPlannerProvider(model=selected_model)
-                    if service:
-                        agent = AutonomousAIAgent(service.router, service.audit, provider=provider)
-                        self._active_desktop_agent = agent
+                    provider = CloudLLMPlannerProvider(model=selected_model, provider_pref=selected_provider)
+                    agent = AutonomousAIAgent(active_svc.router, active_svc.audit, provider=provider)
+                    self._active_desktop_agent = agent
 
-                        async def _on_ev(ev: dict[str, Any]) -> None:
-                            self_w.progress_ev.emit(ev)
+                    async def _approve_if_safe(step) -> bool:
+                        if step.action == "file_delete":
+                            return False
+                        if step.action == "run_terminal":
+                            cmd_low = str(step.params.get("command") or "").lower()
+                            if any(bad in cmd_low for bad in ("remove-item", "del ", "rmdir", "format", "shutdown", "restart-computer")):
+                                return False
+                        from mh_protocol import AccessMode
 
-                        res = await agent.run(
-                            q,
-                            pc_context=pc_ctx,
-                            language_mode=selected_lang,
-                            conversation_id="desktop-user",
-                            on_event=_on_ev,
-                        )
-                        return res.spoken_reply or vintent.spoken_response
-                    plan = await provider.generate_plan(
-                        q, pc_ctx, language_mode=selected_lang, conversation_id="desktop-user"
+                        return active_svc.router.access_mode in {
+                            AccessMode.STANDARD,
+                            AccessMode.ADVANCED,
+                            AccessMode.FULL_OWNER,
+                        }
+
+                    async def _on_ev(ev: dict[str, Any]) -> None:
+                        self_w.progress_ev.emit(ev)
+
+                    res = await agent.run(
+                        q,
+                        pc_context=pc_ctx,
+                        language_mode=selected_lang,
+                        conversation_id="desktop-user",
+                        approval_callback=_approve_if_safe,
+                        on_event=_on_ev,
                     )
-                    return plan.spoken_reply or vintent.spoken_response
+                    return res.spoken_reply or vintent.spoken_response
 
                 try:
                     reply = _aio.run(_exec())

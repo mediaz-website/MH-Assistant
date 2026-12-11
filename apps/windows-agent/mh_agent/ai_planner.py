@@ -128,19 +128,41 @@ GEMINI_FALLBACK_MODELS = (
 _WORKING_MODEL_CACHE: str | None = None
 
 
+_HINGLISH_WORDS = {
+    "karo", "kardo", "kar", "karna", "kya", "hai", "hain", "ho", "h", "nhi", "nahi",
+    "kholo", "khol", "batao", "dikhao", "band", "chalu", "mera", "mere", "meri",
+    "aap", "bhai", "yaar", "banao", "bana", "chahiye", "kaise", "kyu", "kyun",
+    "konsa", "kaun", "rha", "raha", "rahi", "pe", "par", "me", "mein", "se", "ko",
+    "ka", "ki", "ke", "abhi", "aur", "ye", "yeh", "vo", "woh", "toh", "ek", "de",
+    "do", "dedo", "mat", "mt", "sirf", "sab", "sabhi", "chal", "rakh", "rakho",
+}
+
+
+def detect_input_style(goal: str) -> str:
+    """Return 'hindi', 'hinglish', or 'english' from user's message."""
+    if re.search(r"[\u0900-\u097F]", goal or ""):
+        return "hindi"
+    tokens = set(re.findall(r"[a-zA-Z]+", (goal or "").lower()))
+    if tokens & _HINGLISH_WORDS:
+        return "hinglish"
+    return "english"
+
+
 def _detect_auto_language_rule(goal: str) -> tuple[str, str]:
-    """Auto-detect Hindi (Devanagari), Roman Hinglish, or English from user input."""
-    has_devanagari = bool(re.search(r"[\u0900-\u097F]", goal))
-    if has_devanagari:
+    """Auto-detect Hindi (Devanagari), Roman Hinglish, or strict English from user input."""
+    style = detect_input_style(goal)
+    if style == "hindi":
         return (
-            "Write spoken_reply in natural conversational Hindi (Devanagari script) and set reply_lang='hi-IN'.",
+            "Write spoken_reply ONLY in natural conversational Hindi (Devanagari script) and set reply_lang='hi-IN'.",
             "hi-IN",
         )
+    if style == "hinglish":
+        return (
+            "Write spoken_reply ONLY in natural Indian Hinglish (friendly Hindi+English mix in Latin script) and set reply_lang='en-IN'.",
+            "en-IN",
+        )
     return (
-        "Automatically match the user's language and style from their message: "
-        "if they used Roman Hinglish (Hindi+English mix like 'karo', 'kya', 'hai', 'kholo', 'batao'), "
-        "reply in natural Indian Hinglish (Latin script) with reply_lang='en-IN'; "
-        "if they used pure English, reply in natural conversational English with reply_lang='en-IN'.",
+        "Write spoken_reply ONLY in clean, natural English. Do NOT use any Hindi or Hinglish words. Set reply_lang='en-IN'.",
         "en-IN",
     )
 
@@ -216,7 +238,9 @@ class CloudLLMPlannerProvider:
         api_key: str | None = None,
         model: str | None = None,
         groq_key: str | None = None,
+        provider_pref: str = "auto",
     ) -> None:
+        self.provider_pref = (provider_pref or "auto").strip().lower()
         self.groq_key = groq_key or _read_saved_groq_key()
         self.api_key = (
             api_key
@@ -225,11 +249,16 @@ class CloudLLMPlannerProvider:
             or _read_windows_user_env("GEMINI_API_KEY")
             or _read_saved_gemini_key()
         )
-        raw_model = (model or _WORKING_MODEL_CACHE or DEFAULT_GEMINI_MODEL).strip()
-        if not raw_model or any(old in raw_model for old in ("2.0", "2.5", "3.0")):
+        raw_model = (model or "").strip()
+        if raw_model and any(g in raw_model for g in ("gpt-oss", "qwen", "llama", "mixtral")):
+            self.groq_model: str | None = raw_model
             self.model = DEFAULT_GEMINI_MODEL
         else:
-            self.model = raw_model
+            self.groq_model = None
+            if not raw_model or any(old in raw_model for old in ("2.0", "2.5", "3.0")):
+                self.model = DEFAULT_GEMINI_MODEL
+            else:
+                self.model = raw_model
 
     async def _post_groq_with_fallback(
         self, prompt: str, timeout: float = 15.0, json_mode: bool = False
@@ -238,11 +267,12 @@ class CloudLLMPlannerProvider:
         if not self.groq_key:
             raise RuntimeError("GROQ_API_KEY not configured")
         is_simple = (not json_mode) and len(prompt) < 700
-        models = (
-            ("openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b")
-            if is_simple
-            else GROQ_FALLBACK_MODELS
-        )
+        if self.groq_model:
+            models = (self.groq_model,) + tuple(m for m in GROQ_FALLBACK_MODELS if m != self.groq_model)
+        elif is_simple:
+            models = ("openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b")
+        else:
+            models = GROQ_FALLBACK_MODELS
         last_exc: Exception | None = None
         async with httpx.AsyncClient(timeout=timeout) as client:
             for mdl in models:
@@ -306,14 +336,20 @@ class CloudLLMPlannerProvider:
     async def _post_gemini_with_fallback(
         self, prompt: str, image_b64: str | None = None, timeout: float = 20.0, json_mode: bool = False
     ) -> str:
-        """Try Groq primary (for text/JSON), then fallback to Gemini REST models."""
-        if self.groq_key and not image_b64:
+        """Route to selected provider (Groq/Gemini) with automatic fallback when in auto mode."""
+        use_groq = (
+            self.provider_pref == "groq"
+            or (self.provider_pref == "auto" and bool(self.groq_key))
+        )
+        if use_groq and self.groq_key and not image_b64:
             try:
                 return await self._post_groq_with_fallback(prompt, timeout=timeout, json_mode=json_mode)
             except Exception:
-                if not self.api_key:
+                if self.provider_pref == "groq" or not self.api_key:
                     raise
         if not self.api_key:
+            if self.groq_key and not image_b64:
+                return await self._post_groq_with_fallback(prompt, timeout=timeout, json_mode=json_mode)
             raise RuntimeError("No Groq or Gemini API key configured")
         parts: list[dict[str, Any]] = [{"text": prompt}]
         if image_b64:
@@ -427,7 +463,7 @@ class CloudLLMPlannerProvider:
             batt_txt = f", Battery: {batt.percent:.0f}% ({'Charging' if batt.power_plugged else 'On Battery'})" if batt else ""
             sys_info = (
                 f"Live PC Stats -> OS: {platform.system()} {platform.release()}, "
-                f"CPU: {psutil.cpu_percent(interval=0.1):.0f}%, "
+                f"CPU: {psutil.cpu_percent(interval=None):.0f}%, "
                 f"RAM: {psutil.virtual_memory().percent:.0f}%{batt_txt}"
             )
         except Exception:
@@ -435,7 +471,13 @@ class CloudLLMPlannerProvider:
 
         image_b64: str | None = None
         low_goal = goal.lower()
-        if any(k in low_goal for k in ("screen", "dikh", "dekh", "display", "read", "window", "nazar")):
+        if any(
+            k in low_goal
+            for k in (
+                "screen", "dikh", "dekh", "display", "nazar",
+                "click", "button", "menu", "what is open", "kya khula",
+            )
+        ):
             try:
                 import base64
                 from mh_protocol import StreamQualityProfile
@@ -554,23 +596,22 @@ class CloudLLMPlannerProvider:
                 append_conversation_turn(conversation_id, "Assistant", reply)
             return reply
         try:
-            lang_norm = (language_mode or "Auto").strip().lower()
-            if lang_norm == "hindi":
-                lang_inst = "Hindi (Devanagari)"
-            elif lang_norm == "english":
-                lang_inst = "Indian English"
+            style = detect_input_style(goal)
+            if lang_norm == "hindi" or style == "hindi":
+                lang_inst = "Hindi (Devanagari script only)"
+                ex_txt = "'फोटोशॉप खुल गया है।'"
+            elif lang_norm == "english" or style == "english":
+                lang_inst = "clean, natural English ONLY (zero Hindi or Hinglish words)"
+                ex_txt = "'Photoshop is now open.' or 'Your RAM usage is 68%.'"
             else:
-                lang_inst = (
-                    "Hindi (Devanagari)"
-                    if re.search(r"[\u0900-\u097F]", goal)
-                    else "the SAME language and style as the user's message (Hinglish if Hinglish, English if English)"
-                )
+                lang_inst = "natural Indian Hinglish (friendly Hindi+English mix in Latin script)"
+                ex_txt = "'Photoshop open ho gaya hai.' or 'Client Projects folder ban gaya hai.'"
             prompt = (
                 "You are MH Assistant AI Computer Operator replying in voice to the user on mobile/desktop. "
                 f"User asked: {goal}\n"
                 "Verified PC execution results:\n"
                 + json.dumps(verified_summary, ensure_ascii=False)
-                + f"\nReply in 1-2 VERY SHORT, natural conversational sentences in {lang_inst} (e.g. 'Photoshop open ho gaya hai, remote screen par dekh lo.' or 'Client Projects folder ban gaya hai.'). "
+                + f"\nReply in 1-2 VERY SHORT, natural conversational sentences in {lang_inst} (e.g. {ex_txt}). "
                 "Do NOT repeat the full instruction. Do NOT use technical words. "
                 "Report ONLY verified outcomes; if failed, denied by access mode, or waiting approval, say so clearly in simple words."
             )

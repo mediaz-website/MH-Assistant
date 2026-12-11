@@ -9,6 +9,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QApplication,
+    QComboBox,
     QFrame,
     QGraphicsDropShadowEffect,
     QHBoxLayout,
@@ -255,6 +256,32 @@ class ChatSectionWidget(QWidget):
         self._subagent_lbl.setStyleSheet("color: #94A3B8; font-size: 11px; border: none; background: transparent;")
         ab_top.addWidget(self._subagent_lbl, 1)
 
+        combo_style = (
+            "QComboBox { background: #090F1D; color: #E2E8F0; border: 1px solid rgba(56,189,248,0.22); "
+            "border-radius: 7px; padding: 2px 8px; font-size: 10px; font-weight: 600; min-width: 85px; }"
+            "QComboBox QAbstractItemView { background: #0E1526; color: #F8FAFC; selection-background-color: #2563EB; }"
+        )
+
+        self._provider_combo = QComboBox()
+        self._provider_combo.setStyleSheet(combo_style)
+        self._provider_combo.setToolTip("Switch AI API Provider (add new API keys in Credentials Manager)")
+        self._provider_combo.currentIndexChanged.connect(self._on_provider_changed)
+        ab_top.addWidget(self._provider_combo)
+
+        self._model_combo = QComboBox()
+        self._model_combo.setStyleSheet(combo_style)
+        self._model_combo.setToolTip("Switch AI Model for selected provider")
+        ab_top.addWidget(self._model_combo)
+
+        self._voice_combo = QComboBox()
+        self._voice_combo.setStyleSheet(combo_style)
+        self._voice_combo.addItem("👩 Indian Female", "female")
+        self._voice_combo.addItem("👨 Indian Male", "male")
+        self._voice_combo.setToolTip("Select Human Neural Indian Voice")
+        ab_top.addWidget(self._voice_combo)
+
+        self.refresh_providers()
+
         self._plan_toggle_btn = QPushButton("📋 Plan & Logs")
         self._plan_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._plan_toggle_btn.setStyleSheet(
@@ -363,6 +390,52 @@ class ChatSectionWidget(QWidget):
         comp_l.addWidget(self.send_btn)
 
         root.addWidget(composer)
+
+    def refresh_providers(self) -> None:
+        """Populate provider dropdown from configured keys in CredentialsManager."""
+        prev = self._provider_combo.currentData()
+        self._provider_combo.blockSignals(True)
+        self._provider_combo.clear()
+        self._provider_combo.addItem("⚡ Auto (Groq → Gemini)", "auto")
+        try:
+            from .credentials_manager import CredentialsManager
+
+            for st in CredentialsManager().list_statuses():
+                if st.get("configured"):
+                    pid = str(st.get("provider_id") or "")
+                    name = str(st.get("display_name") or pid).split("(")[0].strip()
+                    self._provider_combo.addItem(name, pid)
+        except Exception:
+            self._provider_combo.addItem("Groq AI", "groq")
+            self._provider_combo.addItem("Google Gemini", "gemini")
+        idx = self._provider_combo.findData(prev)
+        if idx >= 0:
+            self._provider_combo.setCurrentIndex(idx)
+        self._provider_combo.blockSignals(False)
+        self._on_provider_changed()
+
+    def _on_provider_changed(self) -> None:
+        pid = str(self._provider_combo.currentData() or "auto")
+        self._model_combo.clear()
+        models_map = {
+            "auto": ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "gemini-3.5-flash", "gemini-3.6-flash"],
+            "groq": ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"],
+            "gemini": ["gemini-3.5-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"],
+            "openai": ["gpt-4o-mini", "gpt-4o"],
+            "anthropic": ["claude-3-5-haiku-latest", "claude-3-5-sonnet-latest"],
+            "custom_ai": ["local-default"],
+        }
+        for m in models_map.get(pid, models_map["auto"]):
+            self._model_combo.addItem(m, m)
+
+    def selected_provider(self) -> str:
+        return str(self._provider_combo.currentData() or "auto")
+
+    def selected_model(self) -> str:
+        return str(self._model_combo.currentData() or "openai/gpt-oss-120b")
+
+    def selected_voice_gender(self) -> str:
+        return str(self._voice_combo.currentData() or "female")
 
     def _toggle_plan_panel(self) -> None:
         self._plan_logs_box.setVisible(not self._plan_logs_box.isVisible())

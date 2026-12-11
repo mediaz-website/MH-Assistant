@@ -205,6 +205,13 @@ ALLOWLISTED_ACTIONS: dict[str, ActionDefinition] = {
         requires_approval=False,
         default_timeout_sec=25.0,
     ),
+    "run_skill": ActionDefinition(
+        name="run_skill",
+        risk_level=RiskLevel.L1_REVERSIBLE,
+        description="Execute a verified specialist workflow (image_resize_and_organize, spreadsheet_cleanup_report, creative_project_workflow, browser_research_save).",
+        requires_approval=False,
+        default_timeout_sec=30.0,
+    ),
 }
 
 

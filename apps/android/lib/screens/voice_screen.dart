@@ -164,9 +164,7 @@ class _VoiceScreenState extends State<VoiceScreen> {
             await _stopListening();
           }
           setState(() => _isSpeaking = true);
-          await _tts.setLanguage(_detectReplyLocale(reply.text));
-          await _tts.setSpeechRate(_speechRate);
-          await _tts.setPitch(_speechPitch);
+          await _applyNaturalTtsVoice(targetLang: _detectReplyLocale(reply.text));
           await _tts.speak(reply.text);
         } catch (_) {
           if (mounted) setState(() => _isSpeaking = false);
@@ -450,16 +448,15 @@ class _VoiceScreenState extends State<VoiceScreen> {
     }
   }
 
-  Future<void> _applyNaturalTtsVoice() async {
+  Future<void> _applyNaturalTtsVoice({String targetLang = 'en-IN'}) async {
     try {
-      const targetLang = 'en-IN';
       await _tts.setLanguage(targetLang);
       await _tts.setSpeechRate(_speechRate);
       await _tts.setPitch(_speechPitch);
       final rawVoices = await _tts.getVoices;
       if (rawVoices is List) {
         final voices = rawVoices.whereType<Map>().toList();
-        const langPrefix = 'en';
+        final langPrefix = targetLang.startsWith('hi') ? 'hi' : 'en';
         final preferred = voices.firstWhere(
           (v) {
             final loc = (v['locale'] ?? '').toString().toLowerCase();

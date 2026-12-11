@@ -163,6 +163,52 @@ export default {
       headers.set("content-disposition", `attachment; filename="${key}"`);
       return new Response(obj.body, { headers });
     }
+    if (url.pathname.startsWith("/api/admin/release")) {
+      const expected = String(env.RELEASE_UPLOAD_TOKEN || "");
+      const auth = request.headers.get("Authorization") || "";
+      if (!expected || auth !== `Bearer ${expected}`) {
+        return new Response("Unauthorized", { status: 401 });
+      }
+      if (!env.RELEASES_BUCKET) {
+        return new Response("R2 bucket not bound", { status: 500 });
+      }
+      const allowedKeys = new Set(["latest.json", "app-release.apk", "MH-Assistant-Setup.exe"]);
+      if (request.method === "PUT" && url.pathname.startsWith("/api/admin/release/")) {
+        const key = decodeURIComponent(url.pathname.slice("/api/admin/release/".length));
+        if (!allowedKeys.has(key)) return new Response("Invalid key", { status: 400 });
+        await env.RELEASES_BUCKET.put(key, request.body);
+        return Response.json({ ok: true, key });
+      }
+      if (request.method === "POST" && url.pathname.startsWith("/api/admin/release-multipart/create/")) {
+        const key = decodeURIComponent(url.pathname.slice("/api/admin/release-multipart/create/".length));
+        if (!allowedKeys.has(key)) return new Response("Invalid key", { status: 400 });
+        const mp = await env.RELEASES_BUCKET.createMultipartUpload(key);
+        return Response.json({ ok: true, key, uploadId: mp.uploadId });
+      }
+      if (request.method === "PUT" && url.pathname.startsWith("/api/admin/release-multipart/part/")) {
+        const key = decodeURIComponent(url.pathname.slice("/api/admin/release-multipart/part/".length));
+        const uploadId = url.searchParams.get("uploadId") || "";
+        const partNumber = Number(url.searchParams.get("partNumber") || 0);
+        if (!allowedKeys.has(key) || !uploadId || partNumber < 1) {
+          return new Response("Invalid multipart parameters", { status: 400 });
+        }
+        const mp = env.RELEASES_BUCKET.resumeMultipartUpload(key, uploadId);
+        const uploaded = await mp.uploadPart(partNumber, request.body);
+        return Response.json({ ok: true, partNumber: uploaded.partNumber, etag: uploaded.etag });
+      }
+      if (request.method === "POST" && url.pathname.startsWith("/api/admin/release-multipart/complete/")) {
+        const key = decodeURIComponent(url.pathname.slice("/api/admin/release-multipart/complete/".length));
+        const uploadId = url.searchParams.get("uploadId") || "";
+        if (!allowedKeys.has(key) || !uploadId) {
+          return new Response("Invalid multipart parameters", { status: 400 });
+        }
+        const body = await request.json();
+        const mp = env.RELEASES_BUCKET.resumeMultipartUpload(key, uploadId);
+        const obj = await mp.complete(body.parts || []);
+        return Response.json({ ok: true, key, size: obj.size, etag: obj.httpEtag });
+      }
+      return new Response("Method Not Allowed", { status: 405 });
+    }
     if (url.pathname.startsWith("/ws/")) {
       const id = env.RELAY_ROOM.idFromName("global");
       const stub = env.RELAY_ROOM.get(id);

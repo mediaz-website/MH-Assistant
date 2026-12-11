@@ -149,3 +149,63 @@ def test_e2e_live_autonomous_agent_multi_step(tmp_path: Path) -> None:
         assert len(res.spoken_reply.strip()) > 3
 
     asyncio.run(_run())
+
+
+def test_e2e_language_detection_neural_voice_uia_and_playwright(tmp_path: Path) -> None:
+    """Verify Hinglish vs English detection, Indian Neural TTS, UI Automation, and Playwright."""
+    from mh_agent.ai_planner import detect_input_style
+    from mh_agent.neural_tts import pick_indian_neural_voice, synthesize_neural_mp3
+    from mh_agent.ui_automation import inspect_foreground_ui
+    from mh_agent.browser_agent import PlaywrightBrowserAgent
+
+    assert detect_input_style("Laptop me Chrome open karo") == "hinglish"
+    assert detect_input_style("Open Chrome and check my battery") == "english"
+    assert detect_input_style("मेरा बैटरी स्टेटस बताओ") == "hindi"
+
+    assert pick_indian_neural_voice("Hello bro", "female") == "en-IN-NeerjaNeural"
+    assert pick_indian_neural_voice("Hello bro", "male") == "en-IN-PrabhatNeural"
+    assert pick_indian_neural_voice("नमस्ते", "female") == "hi-IN-SwaraNeural"
+    assert pick_indian_neural_voice("नमस्ते", "male") == "hi-IN-MadhurNeural"
+
+    uia = inspect_foreground_ui(max_elements=5)
+    assert uia.get("supported") is True
+
+    async def _run() -> None:
+        mp3 = await synthesize_neural_mp3("Namaste! MH Assistant ready hai.", gender="female")
+        assert mp3.is_file() and mp3.stat().st_size > 1000
+        mp3.unlink(missing_ok=True)
+
+        pw = PlaywrightBrowserAgent(browser_channel="chrome", headless=True)
+        try:
+            nav = await pw.navigate("https://example.com")
+            assert nav["verified"] is True and "Example" in nav["title"]
+            ext = await pw.extract_text()
+            assert "documentation examples" in ext["text"]
+        finally:
+            await pw.close()
+
+    asyncio.run(_run())
+
+
+def test_e2e_siya_advanced_features_checkpoints_discovery_and_agents(tmp_path: Path) -> None:
+    """Verify SIYA EditingAgent, DataAgent, ToolDiscovery, Checkpoints, Workflow Learning & QC."""
+    from mh_agent.tool_discovery import discover_available_tools
+
+    assert classify_subagent("launch_app", "Open Premiere Pro and edit video") == "EditingAgent"
+    assert classify_subagent("clipboard_op", "Fill Excel sheet data") == "DataAgent"
+
+    tools = discover_available_tools()
+    assert tools["playwright_browser"] is True
+    assert tools["neural_tts"] is True
+    assert tools["windows_uia"] is True
+    assert "run_terminal" in tools["builtin_actions"]
+
+    mem = PersistentAIMemory(tmp_path / "siya_mem.json")
+    mem.save_checkpoint("task-long-1", "Long task", 3, [{"action": "file_list", "status": "completed"}])
+    ckpt = mem.load_checkpoint("task-long-1")
+    assert ckpt is not None and ckpt["iteration"] == 3
+    mem.record_successful_workflow("Organize project", ["file_list", "create_folder", "file_move"])
+    ctx = mem.get_context_summary("Organize project")
+    assert "Learned successful workflows" in ctx
+    mem.clear_checkpoint("task-long-1")
+    assert mem.load_checkpoint("task-long-1") is None

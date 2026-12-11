@@ -37,7 +37,7 @@ _MODE_ACTIONS: dict[AccessMode, set[str]] = {
         "file_list", "file_read", "search_files", "launch_app",
         "create_folder", "file_write", "file_rename", "file_move", "file_delete",
         "close_app", "focus_window", "gui_input",
-        "browser_open", "browser_automate", "clipboard_op", "ai_tool_consult",
+        "browser_open", "browser_automate", "clipboard_op", "ai_tool_consult", "run_skill",
     },
     AccessMode.ADVANCED: set(ALLOWLISTED_ACTIONS.keys()),
     AccessMode.FULL_OWNER: set(ALLOWLISTED_ACTIONS.keys()),
@@ -489,14 +489,44 @@ class CommandRouter:
 
     def _handle_read_screen(self, _params: dict[str, Any]) -> dict[str, Any]:
         from .ai_planner import read_screen_context
+        from .ui_automation import inspect_foreground_ui
 
         wins = self._handle_list_windows({})["windows"][:15]
+        uia = inspect_foreground_ui(max_elements=15)
+        ocr_text = ""
+        try:
+            from .ocr_engine import extract_text_from_image
+            from .screen_capture import capture_primary_jpeg
+
+            cap = capture_primary_jpeg(max_width=1280, quality=75)
+            if cap is not None:
+                ocr_res = extract_text_from_image(cap[1])
+                if ocr_res.get("ok"):
+                    ocr_text = str(ocr_res.get("text") or "")[:2000]
+        except Exception:
+            ocr_text = ""
         return {
             "screen_context": read_screen_context(),
             "windows": [w["title"] for w in wins],
+            "ui_elements": uia.get("elements") or [],
+            "ocr_text": ocr_text,
         }
 
+    def _handle_run_skill(self, params: dict[str, Any]) -> dict[str, Any]:
+        from .specialist_skills import run_specialist_skill
+
+        skill = str(params.get("skill") or "")
+        skill_params = dict(params.get("params") or params)
+        res = run_specialist_skill(skill, skill_params)
+        if not res.get("verified"):
+            raise RuntimeError(str(res.get("error") or f"Skill '{skill}' verification failed"))
+        return res
+
     def _handle_gui_input(self, params: dict[str, Any]) -> dict[str, Any]:
+        if params.get("ui_element"):
+            from .ui_automation import invoke_ui_element
+
+            return invoke_ui_element(str(params["ui_element"]))
         from .input_controller import WindowsInputBackend
 
         backend = WindowsInputBackend()
@@ -609,6 +639,42 @@ class CommandRouter:
         return {"url": raw_url, "opened": bool(opened), "verified": True}
 
     def _handle_browser_automate(self, params: dict[str, Any]) -> dict[str, Any]:
+        op = str(params.get("operation") or params.get("op") or "").strip().lower()
+        if op in {"search", "click", "fill", "upload", "extract", "screenshot", "workflow"} or (
+            op in {"navigate", "new_tab"} and params.get("playwright")
+        ):
+            from .browser_agent import PlaywrightBrowserAgent
+
+            async def _pw_run() -> dict[str, Any]:
+                agent = PlaywrightBrowserAgent(
+                    browser_channel=str(params.get("browser") or "chrome"),
+                    headless=bool(params.get("headless", False)),
+                )
+                try:
+                    if op == "workflow":
+                        return await agent.run_workflow(list(params.get("steps") or []))
+                    if op == "search":
+                        return await agent.search(str(params.get("query") or ""))
+                    if op == "navigate":
+                        return await agent.navigate(str(params.get("url") or ""))
+                    if op == "click":
+                        return await agent.click(str(params.get("target") or params.get("selector") or ""))
+                    if op == "fill":
+                        return await agent.fill(str(params.get("selector") or ""), str(params.get("value") or ""))
+                    if op == "upload":
+                        return await agent.upload(str(params.get("selector") or ""), str(params.get("path") or ""))
+                    if op == "new_tab":
+                        return await agent.new_tab(str(params.get("url") or ""))
+                    if op == "extract":
+                        return await agent.extract_text()
+                    if op == "screenshot":
+                        return await agent.screenshot(params.get("path"))
+                    raise ValueError(f"Unsupported Playwright op: {op}")
+                finally:
+                    await agent.close()
+
+            return asyncio.run(_pw_run())
+
         from .input_controller import InputController, WindowsInputBackend
 
         op = str(params.get("operation") or params.get("op") or "").strip().lower()

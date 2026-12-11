@@ -40,6 +40,8 @@ class PersistentAIMemory:
             "projects": {},
             "tasks": [],
             "preferences": {},
+            "workflows": [],
+            "checkpoints": {},
         }
         self.load()
 
@@ -51,6 +53,8 @@ class PersistentAIMemory:
                     self._data["projects"] = dict(raw.get("projects") or {})
                     self._data["tasks"] = list(raw.get("tasks") or [])[-100:]
                     self._data["preferences"] = dict(raw.get("preferences") or {})
+                    self._data["workflows"] = list(raw.get("workflows") or [])[-50:]
+                    self._data["checkpoints"] = dict(raw.get("checkpoints") or {})
             except Exception:
                 pass
 
@@ -112,6 +116,36 @@ class PersistentAIMemory:
         scored.sort(key=lambda x: x[0], reverse=True)
         return [x[1] for x in scored[:limit]]
 
+    def record_successful_workflow(self, goal: str, actions: list[str]) -> None:
+        if not actions:
+            return
+        self._data.setdefault("workflows", []).append(
+            {
+                "ts": time.strftime("%Y-%m-%d %H:%M"),
+                "goal": redact_secrets(goal)[:180],
+                "steps": actions[:12],
+            }
+        )
+        self._data["workflows"] = self._data["workflows"][-50:]
+        self.save()
+
+    def save_checkpoint(self, task_id: str, goal: str, iteration: int, observations: list[dict[str, Any]]) -> None:
+        self._data.setdefault("checkpoints", {})[task_id] = {
+            "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "goal": redact_secrets(goal)[:240],
+            "iteration": iteration,
+            "observations": observations[-10:],
+        }
+        self.save()
+
+    def load_checkpoint(self, task_id: str) -> dict[str, Any] | None:
+        return self._data.get("checkpoints", {}).get(task_id)
+
+    def clear_checkpoint(self, task_id: str) -> None:
+        if task_id in self._data.get("checkpoints", {}):
+            del self._data["checkpoints"][task_id]
+            self.save()
+
     def get_context_summary(self, goal: str) -> str:
         parts: list[str] = []
         hits = self.search(goal, limit=3)
@@ -119,6 +153,12 @@ class PersistentAIMemory:
             parts.append(
                 "Relevant past tasks: "
                 + "; ".join(f"[{h['status']}] {h['goal']} -> {h['summary'][:90]}" for h in hits)
+            )
+        wfs = self._data.get("workflows") or []
+        if wfs:
+            parts.append(
+                "Learned successful workflows: "
+                + "; ".join(f"{w['goal'][:60]} => {' -> '.join(w['steps'][:5])}" for w in wfs[-3:])
             )
         if self._data["projects"]:
             projs = list(self._data["projects"].values())[-3:]

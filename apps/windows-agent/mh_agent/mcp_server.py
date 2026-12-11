@@ -24,6 +24,7 @@ _MCP_EXPOSED_TOOLS: tuple[str, ...] = (
     "search_files",
     "create_folder",
     "clipboard_op",
+    "run_skill",
 )
 
 

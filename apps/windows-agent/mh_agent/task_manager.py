@@ -16,7 +16,7 @@ class TaskRecord:
     task_id: str
     command: str
     source: str = "desktop"
-    status: str = "received"  # received | understanding | working | verifying | waiting_approval | completed | failed | cancelled
+    status: str = "received"  # received | understanding | working | verifying | waiting_approval | waiting_handoff | paused | completed | failed | cancelled
     active_operation: str = ""
     progress: int = 10
     result_summary: str = ""
@@ -42,10 +42,11 @@ class TaskRecord:
 class TaskManager:
     """Tracks active tasks, history, and prevents accidental duplicate execution."""
 
-    def __init__(self, dedup_window_sec: float = 2.5) -> None:
+    def __init__(self, dedup_window_sec: float = 2.5, db: Any = None) -> None:
         self.dedup_window_sec = dedup_window_sec
         self._tasks: list[TaskRecord] = []
         self._recent_hashes: dict[str, float] = {}
+        self._db = db
 
     def is_duplicate(self, command: str, source: str = "desktop") -> bool:
         """Return True if the exact same command arrived within dedup_window_sec."""
@@ -72,6 +73,11 @@ class TaskManager:
         self._tasks.append(rec)
         if len(self._tasks) > 200:
             self._tasks = self._tasks[-200:]
+        if self._db is not None:
+            try:
+                self._db.upsert_task(rec.to_dict())
+            except Exception:
+                pass
         return rec
 
     def update_task(
@@ -97,12 +103,39 @@ class TaskManager:
                 if error is not None:
                     rec.error = error
                 rec.updated_at = time.time()
+                if self._db is not None:
+                    try:
+                        self._db.upsert_task(rec.to_dict())
+                    except Exception:
+                        pass
                 return rec
         return None
+
+    def pause_task(self, task_id: str, reason: str = "Paused by user or network") -> TaskRecord | None:
+        return self.update_task(
+            task_id,
+            status="paused",
+            active_operation=reason,
+        )
+
+    def resume_task(self, task_id: str) -> TaskRecord | None:
+        return self.update_task(
+            task_id,
+            status="working",
+            active_operation="Resumed execution",
+        )
 
     def list_tasks(self, limit: int = 50) -> list[dict[str, Any]]:
         return [t.to_dict() for t in reversed(self._tasks[-limit:])]
 
     def active_tasks(self) -> list[dict[str, Any]]:
-        active_states = {"received", "understanding", "working", "verifying", "waiting_approval"}
+        active_states = {
+            "received",
+            "understanding",
+            "working",
+            "verifying",
+            "waiting_approval",
+            "waiting_handoff",
+            "paused",
+        }
         return [t.to_dict() for t in reversed(self._tasks) if t.status in active_states]
