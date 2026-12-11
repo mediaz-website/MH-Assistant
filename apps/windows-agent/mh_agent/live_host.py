@@ -145,7 +145,6 @@ def build_live_host_app(
     service = AgentService(cfg)
     service.start()
     session = session_manager or RemoteSessionManager(service)
-    voice_router = VoiceIntentRouter()
 
     lan_ip = get_lan_ip()
     relay_url = public_relay_url or f"ws://{lan_ip}:{port}"
@@ -282,6 +281,8 @@ def build_live_host_app(
                     request_id=vreq.request_id,
                 )
 
+                reply_lang = "hi-IN" if vreq.preferred_language.strip().lower() == "hindi" else "en-IN"
+
                 async def _push_stage(state: str, stage_msg: str, spoken_msg: str | None = None) -> None:
                     t_env = SignalingEnvelope(
                         msg_type="task_update",
@@ -302,104 +303,50 @@ def build_live_host_app(
                             msg_type="voice_response",
                             sender_id=resolved_host_id,
                             target_id=env.sender_id,
-                            payload={"request_id": vreq.request_id, "spoken_response": spoken_msg, "reply_lang": vintent.reply_lang},
+                            payload={"request_id": vreq.request_id, "spoken_response": spoken_msg, "reply_lang": reply_lang},
                         )
                         await app.state.relay.relay_to(env.sender_id, v_env)
                         if app.state.cf_ws is not None:
                             await app.state.cf_ws.send(v_env.model_dump_json())
 
-                vintent = voice_router.parse(vreq)
-                await _push_stage("understanding", "Command received → Understanding")
-                if vintent.route == IntentRouteType.LOCAL_ACTION and vintent.action:
-                    if vintent.action == "greeting":
-                        task_mgr.update_task(
-                            active_task.task_id,
-                            status="completed",
-                            active_operation="Completed",
-                            progress=100,
-                            result_summary=vintent.spoken_response,
-                        )
-                        await _push_stage("completed", vintent.spoken_response, spoken_msg=vintent.spoken_response)
-                        return
-                    await _push_stage("executing", f"Working on PC ({vintent.action})...")
-                    record_operator_event(
-                        source="pc",
-                        kind="progress",
-                        text=f"Executing {vintent.action}...",
-                        stage="Working on PC → Verifying",
-                        active_app=str(vintent.params.get("app") or vintent.action),
-                        request_id=vreq.request_id,
-                    )
-                    res = await service.execute_action(
-                        ActionRequest(
-                            request_id=vreq.request_id,
-                            action=vintent.action,
-                            params=vintent.params,
-                            approved=True,
-                        )
-                    )
-                    spoken = res.error or vintent.spoken_response
-                    if res.status.value == "completed" and res.data:
-                        out = res.data
-                        if vintent.action == "system_status":
-                            spoken = (
-                                f"PC CPU {out.get('cpu_percent', '?')}%, "
-                                f"RAM {out.get('memory_percent', '?')}% use ho raha hai."
-                            )
-                        elif vintent.action == "search_files":
-                            matches = out.get("matches") or []
-                            spoken = (
-                                f"Mujhe {len(matches)} matching files mili hain: "
-                                + ", ".join(str(m).split("\\")[-1] for m in matches[:3])
-                                if matches
-                                else "Is naam ki koi file nahi mili."
-                            )
-                        elif vintent.action == "list_windows":
-                            wins = out.get("windows") or []
-                            spoken = (
-                                f"{len(wins)} windows khuli hain: " + ", ".join(str(w.get("title") if isinstance(w, dict) else w) for w in wins[:4])
-                                if wins
-                                else "Abhi koi visible window nahi mili."
-                            )
-                        elif vintent.action == "launch_app":
-                            spoken = f"{out.get('app', vintent.params.get('app', 'App'))} open ho gaya hai, remote screen par dekh lo."
-                        elif vintent.action == "browser_open":
-                            spoken = f"{vintent.params.get('site', out.get('url', 'Website'))} browser mein open ho gaya hai."
-                        elif vintent.action == "create_folder":
-                            spoken = vintent.spoken_response
-                        elif vintent.action == "read_screen":
-                            wins = out.get("windows") or []
-                            ctx = str(out.get("screen_context") or "").strip()
-                            if wins:
-                                spoken = f"Screen par abhi {', '.join(str(w) for w in wins[:4])} khula hai."
-                            elif ctx:
-                                spoken = f"Screen par abhi {ctx[:180]} dikh raha hai."
-                            else:
-                                spoken = "Screen par abhi koi active window nahi dikh rahi."
-                    elif res.status.value != "completed":
-                        spoken = f"Ek dikkat aa gayi thi: {res.error or res.status.value}"
-                    record_operator_event(
-                        source="pc",
-                        kind="ai_reply",
-                        text=spoken,
-                        stage=f"Completed ({res.status.value})",
-                        active_app=str(vintent.params.get("app") or ""),
-                        request_id=vreq.request_id,
-                    )
-                    await _push_stage(res.status.value, spoken, spoken_msg=spoken)
-                elif vintent.route == IntentRouteType.AI_PLANNER:
-                    provider = CloudLLMPlannerProvider(model=vreq.preferred_model)
-                    agent = AutonomousAIAgent(service.router, service.audit, provider=provider)
-                    conv_id = vreq.conversation_id or env.sender_id
-                    reply_lang = "hi-IN" if vreq.preferred_language.strip().lower() == "hindi" else vintent.reply_lang
-                    try:
-                        pc_ctx = (
-                            f"Host PC: {pairing.host_name} ({resolved_host_id}), "
-                            f"Access Mode: {service.router.access_mode.value}, OS: Windows"
-                        )
+                if not vreq.push_to_talk_confirmed:
+                    await _push_stage("ignored", "Ignored: push-to-talk was not active.", spoken_msg="Ignored: push-to-talk was not active.")
+                    return
 
-                        async def _approve_if_safe(step) -> bool:
-                            if step.action == "file_delete":
+                await _push_stage("understanding", "Command received → Understanding")
+                provider = CloudLLMPlannerProvider(model=vreq.preferred_model)
+                agent = AutonomousAIAgent(
+                    service.router,
+                    service.audit,
+                    provider=provider,
+                    task_manager=task_mgr,
+                )
+                conv_id = vreq.conversation_id or env.sender_id
+                reply_lang = "hi-IN" if vreq.preferred_language.strip().lower() == "hindi" else "en-IN"
+                try:
+                    pc_ctx = (
+                        f"Host PC: {pairing.host_name} ({resolved_host_id}), "
+                        f"Access Mode: {service.router.access_mode.value}, OS: Windows"
+                    )
+
+                    async def _approve_if_safe(step) -> bool:
+                        if step.action == "file_delete":
+                            approval_mgr.create(
+                                ActionRequest(
+                                    request_id=f"{vreq.request_id}-{step.step_id}",
+                                    action=step.action,
+                                    params=step.params,
+                                    approved=False,
+                                ),
+                                summary=f"Delete file {step.params.get('path', '')}",
+                                reason="Permanent file deletion requires owner voice confirmation.",
+                                risk_level="L2",
+                                source="mobile_voice",
+                            )
+                            return False
+                        if step.action == "run_terminal":
+                            cmd_low = str(step.params.get("command") or "").lower()
+                            if any(bad in cmd_low for bad in ("remove-item", "del ", "rmdir", "format", "shutdown", "restart-computer")):
                                 approval_mgr.create(
                                     ActionRequest(
                                         request_id=f"{vreq.request_id}-{step.step_id}",
@@ -407,108 +354,70 @@ def build_live_host_app(
                                         params=step.params,
                                         approved=False,
                                     ),
-                                    summary=f"Delete file {step.params.get('path', '')}",
-                                    reason="Permanent file deletion requires owner voice confirmation.",
-                                    risk_level="L2",
+                                    summary=f"Run destructive command: {str(step.params.get('command', ''))[:60]}",
+                                    reason="Destructive system command requires owner voice confirmation.",
+                                    risk_level="L3",
                                     source="mobile_voice",
                                 )
                                 return False
-                            if step.action == "run_terminal":
-                                cmd_low = str(step.params.get("command") or "").lower()
-                                if any(bad in cmd_low for bad in ("remove-item", "del ", "rmdir", "format", "shutdown", "restart-computer")):
-                                    approval_mgr.create(
-                                        ActionRequest(
-                                            request_id=f"{vreq.request_id}-{step.step_id}",
-                                            action=step.action,
-                                            params=step.params,
-                                            approved=False,
-                                        ),
-                                        summary=f"Run destructive command: {str(step.params.get('command', ''))[:60]}",
-                                        reason="Destructive system command requires owner voice confirmation.",
-                                        risk_level="L3",
-                                        source="mobile_voice",
-                                    )
-                                    return False
-                            return service.router.access_mode in {AccessMode.STANDARD, AccessMode.ADVANCED, AccessMode.FULL_OWNER}
+                        return service.router.access_mode in {AccessMode.STANDARD, AccessMode.ADVANCED, AccessMode.FULL_OWNER}
 
-                        async def _on_agent_progress(stage: str, detail: str) -> None:
-                            await _push_stage(stage, detail)
-                            record_operator_event(
-                                source="pc",
-                                kind="progress",
-                                text=detail,
-                                stage=stage,
-                                request_id=vreq.request_id,
-                            )
+                    async def _on_agent_progress(stage: str, detail: str) -> None:
+                        await _push_stage(stage, detail)
+                        record_operator_event(
+                            source="pc",
+                            kind="progress",
+                            text=detail,
+                            stage=stage,
+                            request_id=vreq.request_id,
+                        )
 
-                        agent_res = await agent.run(
-                            vreq.transcript,
-                            pc_context=pc_ctx,
-                            language_mode=vreq.preferred_language,
-                            conversation_id=conv_id,
-                            approval_callback=_approve_if_safe,
-                            on_progress=_on_agent_progress,
-                        )
-                        reply_lang = agent_res.reply_lang or reply_lang
-                        last_status = agent_res.status
-                        msg = agent_res.spoken_reply
-                        task_mgr.update_task(
-                            active_task.task_id,
-                            status="completed" if last_status == "complete" else last_status,
-                            active_operation="Completed" if last_status == "complete" else last_status,
-                            progress=100 if last_status == "complete" else 60,
-                            result_summary=msg,
-                        )
-                    except Exception as exc:  # noqa: BLE001
-                        last_status = "failed"
-                        raw_err = str(exc)
-                        lang_low = (vreq.preferred_language or "").strip().lower()
-                        if any(tech in raw_err for tech in ("object has no attribute", "Traceback", "KeyError", "TypeError", "ValueError")):
-                            if lang_low == "english":
-                                msg = "I ran into a small technical issue while handling that on the PC. Please try saying it once more."
-                            elif lang_low == "hindi":
-                                msg = "कंप्यूटर पर यह काम करते समय एक छोटी तकनीकी दिक्कत आ गई, कृपया एक बार फिर से बोलें।"
-                            else:
-                                msg = "PC par ye kaam karte waqt ek choti si dikkat aa gayi, ek baar phir se boliye."
-                        elif lang_low == "english":
-                            msg = f"I could not complete that: {raw_err}"
-                        elif lang_low == "hindi":
-                            msg = f"यह काम पूरा नहीं हो पाया: {raw_err}"
-                        else:
-                            msg = f"Ye kaam abhi poora nahi ho paya: {raw_err}"
-                    record_operator_event(
-                        source="pc",
-                        kind="ai_reply",
-                        text=msg,
-                        stage=f"Verified ({last_status})",
-                        request_id=vreq.request_id,
+                    agent_res = await agent.run(
+                        vreq.transcript,
+                        pc_context=pc_ctx,
+                        language_mode=vreq.preferred_language,
+                        conversation_id=conv_id,
+                        approval_callback=_approve_if_safe,
+                        on_progress=_on_agent_progress,
                     )
-                    for out_env in (
-                        SignalingEnvelope(
-                            msg_type="task_update",
-                            sender_id=resolved_host_id,
-                            target_id=env.sender_id,
-                            payload={
-                                "task_id": vreq.request_id,
-                                "title": vreq.transcript,
-                                "state": last_status,
-                                "message": msg,
-                            },
-                        ),
-                        SignalingEnvelope(
-                            msg_type="voice_response",
-                            sender_id=resolved_host_id,
-                            target_id=env.sender_id,
-                            payload={
-                                "spoken_response": msg,
-                            "request_id": vreq.request_id,
-                                "reply_lang": reply_lang,
-                            },
-                        ),
-                    ):
-                        await app.state.relay.relay_to(env.sender_id, out_env)
-                        if app.state.cf_ws is not None:
-                            await app.state.cf_ws.send(out_env.model_dump_json())
+                    reply_lang = agent_res.reply_lang or reply_lang
+                    last_status = agent_res.status
+                    msg = agent_res.spoken_reply
+                    task_mgr.update_task(
+                        active_task.task_id,
+                        status="completed" if last_status == "complete" else last_status,
+                        active_operation="Completed" if last_status == "complete" else last_status,
+                        progress=100 if last_status == "complete" else 60,
+                        result_summary=msg,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    last_status = "failed"
+                    raw_err = str(exc)
+                    lang_low = (vreq.preferred_language or "").strip().lower()
+                    if any(tech in raw_err for tech in ("object has no attribute", "Traceback", "KeyError", "TypeError", "ValueError")):
+                        if lang_low == "english":
+                            msg = "I ran into a small technical issue while handling that on the PC. Please try saying it once more."
+                        elif lang_low == "hindi":
+                            msg = "कंप्यूटर पर यह काम करते समय एक छोटी तकनीकी दिक्कत आ गई, कृपया एक बार फिर से बोलें।"
+                        else:
+                            msg = "Ek chhoti technical dikkat aa gayi, please ek baar dobara boliyega."
+                    else:
+                        msg = f"Ek dikkat aa gayi thi: {raw_err[:120]}"
+                    task_mgr.update_task(
+                        active_task.task_id,
+                        status="failed",
+                        active_operation="Failed",
+                        progress=100,
+                        error=raw_err[:240],
+                    )
+                record_operator_event(
+                    source="pc",
+                    kind="ai_reply",
+                    text=msg,
+                    stage=f"Completed ({last_status})",
+                    request_id=vreq.request_id,
+                )
+                await _push_stage("completed" if last_status == "complete" else last_status, msg, spoken_msg=msg)
 
             asyncio.create_task(_execute_voice_async())
 
@@ -915,7 +824,9 @@ def build_live_host_app(
     app.state.credentials = CredentialsManager()
     app.state.ai_tools = AIToolsManager(app.state.credentials)
     app.state.approvals = ApprovalManager()
-    app.state.tasks = TaskManager()
+    from .persistence import get_operator_db
+
+    app.state.tasks = TaskManager(db=get_operator_db())
     app.state.mcp = MCPServer(service.router, app.state.tasks)
 
     app.state.installed_apps = discover_installed_apps()
@@ -1005,6 +916,7 @@ def build_live_host_app(
         return {
             "active": app.state.tasks.active_tasks(),
             "history": app.state.tasks.list_tasks(limit=50),
+            "events": app.state.tasks.list_events(limit=50),
         }
 
     @app.get("/api/credentials")

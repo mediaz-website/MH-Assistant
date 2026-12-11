@@ -201,3 +201,81 @@ def test_fast_local_planner_zero_api_and_alternate_recovery(tmp_path: Path) -> N
     assert res_rec.status == "complete"
     assert calls == ["launch_app", "run_terminal"]
     assert prov.plan_calls == 0
+
+
+def test_phase1_centralized_flow_task_events_and_json_migration(tmp_path: Path) -> None:
+    import json
+    from mh_agent.ai_agent import AutonomousAIAgent
+    from mh_agent.ai_memory import PersistentAIMemory
+    from mh_agent.fast_local_planner import resolve_local_plan
+
+    # 1. Centralized local resolver handles greeting, site preset, and complex fallback
+    g_plan = resolve_local_plan("hello siya")
+    assert g_plan is not None and g_plan.steps == []
+    s_plan = resolve_local_plan("youtube open karo")
+    assert s_plan is not None and s_plan.steps[0].action == "browser_open"
+    assert resolve_local_plan("photos resize karo aur report banao") is None
+
+    # 2. Safe JSON -> SQLite migration preserves JSON file and is idempotent
+    mem_json = tmp_path / "ai_memory.json"
+    mem_json.write_text(
+        json.dumps(
+            {
+                "preferences": {"lang": "hinglish"},
+                "tasks": [{"ts": "2026-12-11 09:00:00", "goal": "Open Chrome", "status": "complete", "summary": "Opened"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    db = OperatorDatabase(tmp_path / "pc_operator.db")
+    migrated_1 = db.migrate_from_json_memory(mem_json)
+    migrated_2 = db.migrate_from_json_memory(mem_json)
+    assert migrated_1 >= 2
+    assert migrated_2 >= 2
+    assert mem_json.is_file()
+    assert len(db.list_tasks()) == 1
+    assert db.get_preferences()["lang"] == "hinglish"
+
+    # 3. Common task event schema emitted & persisted via TaskManager
+    tm = TaskManager(db=db)
+    cfg = AgentConfig(approved_directories=[str(tmp_path)])
+    router = CommandRouter(cfg, AuditLogger(tmp_path / "audit.jsonl"))
+    router.access_mode = AccessMode.STANDARD
+    events_seen: list[dict] = []
+
+    class DummyProv:
+        async def generate_plan(self, *args, **kwargs):
+            raise AssertionError("Should not invoke AI for system status")
+
+        async def summarize_tool_results(self, *args, **kwargs):
+            raise AssertionError("Should not invoke AI summary for fast local")
+
+    agent = AutonomousAIAgent(
+        router,
+        AuditLogger(tmp_path / "agent_audit.jsonl"),
+        provider=DummyProv(),
+        memory=PersistentAIMemory(tmp_path / "mem2.json"),
+        task_manager=tm,
+    )
+
+    async def _on_ev(ev: dict) -> None:
+        events_seen.append(ev)
+
+    res = asyncio.run(agent.run("system status", on_event=_on_ev))
+    assert res.status == "complete"
+    assert len(events_seen) >= 2
+    for ev in events_seen:
+        for req_key in (
+            "task_id",
+            "event_id",
+            "status",
+            "current_action",
+            "execution_method",
+            "progress",
+            "message",
+            "timestamp",
+            "error",
+            "result",
+        ):
+            assert req_key in ev
+    assert len(tm.list_events()) >= 2

@@ -5,8 +5,10 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from mh_protocol import ActionResult, ActionStatus
+from mh_protocol import ActionResult, ActionStatus, VoiceCommandRequest
+from mh_protocol.voice import IntentRouteType
 from .ai_planner import ExecutionPlan, PlannedStep
+from .voice_router import VoiceIntentRouter
 
 
 _KNOWN_APPS: dict[str, str] = {
@@ -47,11 +49,135 @@ def try_fast_local_plan(goal: str, language_mode: str = "Auto") -> ExecutionPlan
     raw = (goal or "").strip()
     if not raw or len(raw) > 140:
         return None
+
+
+_SHARED_VOICE_ROUTER = VoiceIntentRouter()
+
+
+def resolve_local_plan(
+    goal: str,
+    language_mode: str = "Auto",
+    request_id: str = "local",
+) -> ExecutionPlan | None:
+    """Centralized local command resolver combining VoiceIntentRouter and try_fast_local_plan.
+
+    Returns an ExecutionPlan for deterministic local commands (0 LLM API calls),
+    or None when AI Planner fallback is needed.
+    """
+    raw = (goal or "").strip()
+    if not raw:
+        return None
+    low = re.sub(r"\s+", " ", raw.lower()).strip()
+    if any(h in f" {low} " for h in _COMPLEX_HINTS):
+        return None
+
+    vreq = VoiceCommandRequest(
+        request_id=request_id,
+        transcript=raw,
+        preferred_language=language_mode,
+        push_to_talk_confirmed=True,
+    )
+    vintent = _SHARED_VOICE_ROUTER.parse(vreq)
+    if vintent.route == IntentRouteType.CANCEL:
+        return ExecutionPlan(
+            plan_id="fast-cancel",
+            goal=raw,
+            spoken_reply=vintent.spoken_response,
+            reply_lang=vintent.reply_lang,
+            steps=[],
+        )
+    if vintent.route == IntentRouteType.LOCAL_ACTION and vintent.action:
+        if vintent.action == "greeting":
+            return ExecutionPlan(
+                plan_id="fast-greeting",
+                goal=raw,
+                spoken_reply=vintent.spoken_response,
+                reply_lang=vintent.reply_lang,
+                steps=[],
+            )
+        return ExecutionPlan(
+            plan_id=f"fast-{vintent.action}",
+            goal=raw,
+            spoken_reply=vintent.spoken_response,
+            reply_lang=vintent.reply_lang,
+            steps=[
+                PlannedStep(
+                    step_id="1",
+                    action=vintent.action,
+                    params=dict(vintent.params or {}),
+                    rationale="Centralized local intent execution",
+                )
+            ],
+        )
+
+    return try_fast_local_plan(raw, language_mode=language_mode)
     low = re.sub(r"\s+", " ", raw.lower()).strip()
 
     # Multi-step or complex tasks should go to the full AI planner
     if any(h in f" {low} " for h in _COMPLEX_HINTS):
         return None
+
+
+_SHARED_VOICE_ROUTER = VoiceIntentRouter()
+
+
+def resolve_local_plan(
+    goal: str,
+    language_mode: str = "Auto",
+    request_id: str = "local",
+) -> ExecutionPlan | None:
+    """Centralized local command resolver combining VoiceIntentRouter and try_fast_local_plan.
+
+    Returns an ExecutionPlan for deterministic local commands (0 LLM API calls),
+    or None when AI Planner fallback is needed.
+    """
+    raw = (goal or "").strip()
+    if not raw:
+        return None
+    low = re.sub(r"\s+", " ", raw.lower()).strip()
+    if any(h in f" {low} " for h in _COMPLEX_HINTS):
+        return None
+
+    vreq = VoiceCommandRequest(
+        request_id=request_id,
+        transcript=raw,
+        preferred_language=language_mode,
+        push_to_talk_confirmed=True,
+    )
+    vintent = _SHARED_VOICE_ROUTER.parse(vreq)
+    if vintent.route == IntentRouteType.CANCEL:
+        return ExecutionPlan(
+            plan_id="fast-cancel",
+            goal=raw,
+            spoken_reply=vintent.spoken_response,
+            reply_lang=vintent.reply_lang,
+            steps=[],
+        )
+    if vintent.route == IntentRouteType.LOCAL_ACTION and vintent.action:
+        if vintent.action == "greeting":
+            return ExecutionPlan(
+                plan_id="fast-greeting",
+                goal=raw,
+                spoken_reply=vintent.spoken_response,
+                reply_lang=vintent.reply_lang,
+                steps=[],
+            )
+        return ExecutionPlan(
+            plan_id=f"fast-{vintent.action}",
+            goal=raw,
+            spoken_reply=vintent.spoken_response,
+            reply_lang=vintent.reply_lang,
+            steps=[
+                PlannedStep(
+                    step_id="1",
+                    action=vintent.action,
+                    params=dict(vintent.params or {}),
+                    rationale="Centralized local intent execution",
+                )
+            ],
+        )
+
+    return try_fast_local_plan(raw, language_mode=language_mode)
 
     lang = "en-IN" if language_mode.lower() != "english" else "en-IN"
 
@@ -136,6 +262,68 @@ def try_fast_local_plan(goal: str, language_mode: str = "Auto") -> ExecutionPlan
     return None
 
 
+_SHARED_VOICE_ROUTER = VoiceIntentRouter()
+
+
+def resolve_local_plan(
+    goal: str,
+    language_mode: str = "Auto",
+    request_id: str = "local",
+) -> ExecutionPlan | None:
+    """Centralized local command resolver combining VoiceIntentRouter and try_fast_local_plan.
+
+    Returns an ExecutionPlan for deterministic local commands (0 LLM API calls),
+    or None when AI Planner fallback is needed.
+    """
+    raw = (goal or "").strip()
+    if not raw:
+        return None
+    low = re.sub(r"\s+", " ", raw.lower()).strip()
+    if any(h in f" {low} " for h in _COMPLEX_HINTS):
+        return None
+
+    vreq = VoiceCommandRequest(
+        request_id=request_id,
+        transcript=raw,
+        preferred_language=language_mode,
+        push_to_talk_confirmed=True,
+    )
+    vintent = _SHARED_VOICE_ROUTER.parse(vreq)
+    if vintent.route == IntentRouteType.CANCEL:
+        return ExecutionPlan(
+            plan_id="fast-cancel",
+            goal=raw,
+            spoken_reply=vintent.spoken_response,
+            reply_lang=vintent.reply_lang,
+            steps=[],
+        )
+    if vintent.route == IntentRouteType.LOCAL_ACTION and vintent.action:
+        if vintent.action == "greeting":
+            return ExecutionPlan(
+                plan_id="fast-greeting",
+                goal=raw,
+                spoken_reply=vintent.spoken_response,
+                reply_lang=vintent.reply_lang,
+                steps=[],
+            )
+        return ExecutionPlan(
+            plan_id=f"fast-{vintent.action}",
+            goal=raw,
+            spoken_reply=vintent.spoken_response,
+            reply_lang=vintent.reply_lang,
+            steps=[
+                PlannedStep(
+                    step_id="1",
+                    action=vintent.action,
+                    params=dict(vintent.params or {}),
+                    rationale="Centralized local intent execution",
+                )
+            ],
+        )
+
+    return try_fast_local_plan(raw, language_mode=language_mode)
+
+
 def suggest_alternate_step(
     failed_action: str,
     failed_params: dict[str, Any],
@@ -182,6 +370,68 @@ def suggest_alternate_step(
     return None
 
 
+_SHARED_VOICE_ROUTER = VoiceIntentRouter()
+
+
+def resolve_local_plan(
+    goal: str,
+    language_mode: str = "Auto",
+    request_id: str = "local",
+) -> ExecutionPlan | None:
+    """Centralized local command resolver combining VoiceIntentRouter and try_fast_local_plan.
+
+    Returns an ExecutionPlan for deterministic local commands (0 LLM API calls),
+    or None when AI Planner fallback is needed.
+    """
+    raw = (goal or "").strip()
+    if not raw:
+        return None
+    low = re.sub(r"\s+", " ", raw.lower()).strip()
+    if any(h in f" {low} " for h in _COMPLEX_HINTS):
+        return None
+
+    vreq = VoiceCommandRequest(
+        request_id=request_id,
+        transcript=raw,
+        preferred_language=language_mode,
+        push_to_talk_confirmed=True,
+    )
+    vintent = _SHARED_VOICE_ROUTER.parse(vreq)
+    if vintent.route == IntentRouteType.CANCEL:
+        return ExecutionPlan(
+            plan_id="fast-cancel",
+            goal=raw,
+            spoken_reply=vintent.spoken_response,
+            reply_lang=vintent.reply_lang,
+            steps=[],
+        )
+    if vintent.route == IntentRouteType.LOCAL_ACTION and vintent.action:
+        if vintent.action == "greeting":
+            return ExecutionPlan(
+                plan_id="fast-greeting",
+                goal=raw,
+                spoken_reply=vintent.spoken_response,
+                reply_lang=vintent.reply_lang,
+                steps=[],
+            )
+        return ExecutionPlan(
+            plan_id=f"fast-{vintent.action}",
+            goal=raw,
+            spoken_reply=vintent.spoken_response,
+            reply_lang=vintent.reply_lang,
+            steps=[
+                PlannedStep(
+                    step_id="1",
+                    action=vintent.action,
+                    params=dict(vintent.params or {}),
+                    rationale="Centralized local intent execution",
+                )
+            ],
+        )
+
+    return try_fast_local_plan(raw, language_mode=language_mode)
+
+
 def format_fast_hinglish_reply(results: list[ActionResult], fallback: str = "Kaam complete ho gaya hai.") -> str:
     """Format a short, natural Hinglish reply locally without an extra LLM API call."""
     if not results:
@@ -224,4 +474,21 @@ def format_fast_hinglish_reply(results: list[ActionResult], fallback: str = "Kaa
     if act == "run_skill":
         skill = data.get("skill") or "Skill"
         return f"{skill} successfully complete aur verify ho gaya hai."
+    if act == "search_files":
+        matches = data.get("matches") or []
+        if matches:
+            names = ", ".join(str(m).split("\\")[-1] for m in matches[:3])
+            return f"Mujhe {len(matches)} matching files mili hain: {names}"
+        return "Is naam ki koi file nahi mili."
+    if act == "browser_open":
+        site = data.get("url") or "Website"
+        return f"{site} browser mein open ho gaya hai."
+    if act == "read_screen":
+        wins = data.get("windows") or []
+        ctx = str(data.get("screen_context") or "").strip()
+        if wins:
+            return f"Screen par abhi {', '.join(str(w) for w in wins[:4])} khula hai."
+        if ctx:
+            return f"Screen par abhi {ctx[:180]} dikh raha hai."
+        return "Screen par abhi koi active window nahi dikh rahi."
     return fallback

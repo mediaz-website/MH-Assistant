@@ -2353,18 +2353,6 @@ class MHDesktopWindow(QMainWindow):
                         open_windows_bluetooth_settings()
                         return "Opened Windows Bluetooth Settings so you can pair your earbuds or smartwatch."
 
-                    router = VoiceIntentRouter()
-                    vreq = VoiceCommandRequest(
-                        request_id=f"ui-{int(__import__('time').time() * 1000)}",
-                        transcript=q,
-                        preferred_language=selected_lang,
-                        preferred_model=selected_model,
-                        push_to_talk_confirmed=True,
-                    )
-                    vintent = router.parse(vreq)
-                    if vintent.route == IntentRouteType.LOCAL_ACTION and vintent.action == "greeting":
-                        return vintent.spoken_response
-
                     active_svc = service
                     if active_svc is None:
                         from .config import AgentConfig
@@ -2374,20 +2362,20 @@ class MHDesktopWindow(QMainWindow):
                             self._fallback_agent_service = AgentService(AgentConfig())
                         active_svc = self._fallback_agent_service
 
-                    if vintent.route == IntentRouteType.LOCAL_ACTION and vintent.action:
-                        res = await active_svc.execute_action(
-                            ActionRequest(
-                                request_id=vreq.request_id,
-                                action=vintent.action,
-                                params=vintent.params,
-                                approved=True,
-                            )
-                        )
-                        if res.status.value == "completed":
-                            return vintent.spoken_response
+                    from .persistence import get_operator_db
+                    from .task_manager import TaskManager
+
+                    if not hasattr(self, "_desktop_task_manager") or self._desktop_task_manager is None:
+                        self._desktop_task_manager = TaskManager(db=get_operator_db())
+                    task_mgr = self._desktop_task_manager
 
                     provider = CloudLLMPlannerProvider(model=selected_model, provider_pref=selected_provider)
-                    agent = AutonomousAIAgent(active_svc.router, active_svc.audit, provider=provider)
+                    agent = AutonomousAIAgent(
+                        active_svc.router,
+                        active_svc.audit,
+                        provider=provider,
+                        task_manager=task_mgr,
+                    )
                     self._active_desktop_agent = agent
 
                     async def _approve_if_safe(step) -> bool:
@@ -2416,7 +2404,7 @@ class MHDesktopWindow(QMainWindow):
                         approval_callback=_approve_if_safe,
                         on_event=_on_ev,
                     )
-                    return res.spoken_reply or vintent.spoken_response
+                    return res.spoken_reply or "Done."
 
                 try:
                     reply = _aio.run(_exec())

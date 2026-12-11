@@ -23,9 +23,10 @@ from .ai_planner import (
 )
 from .fast_local_planner import (
     format_fast_hinglish_reply,
+    resolve_local_plan,
     suggest_alternate_step,
-    try_fast_local_plan,
 )
+from .task_manager import TaskManager, build_task_event
 from .audit_log import AuditLogger
 from .command_router import CommandRouter
 from .tool_discovery import discover_available_tools
@@ -91,12 +92,14 @@ class AutonomousAIAgent:
         audit: AuditLogger,
         provider: CloudLLMPlannerProvider | None = None,
         memory: PersistentAIMemory | None = None,
+        task_manager: TaskManager | None = None,
         max_iterations: int = 10,
     ) -> None:
         self.router = router
         self.audit = audit
         self.provider = provider or CloudLLMPlannerProvider()
         self.memory = memory or PersistentAIMemory()
+        self.task_manager = task_manager
         self.executor = SafePlanExecutor(router, audit)
         self.max_iterations = max(1, min(max_iterations, 30))
         self._cancelled = False
@@ -161,17 +164,51 @@ class AutonomousAIAgent:
         tried_methods: set[str] = set()
         failed_methods: set[str] = set()
         used_fast_local = False
+        execution_method = "ai_planner"
         pending_fallback_plan: ExecutionPlan | None = None
+        current_action_name = ""
 
         def _log(msg: str) -> None:
             stamp = time.strftime("%H:%M:%S")
             tech_logs.append(f"[{stamp}] {redact_secrets(msg)}")
 
-        async def _emit(stage: str, detail: str, extra: dict[str, Any] | None = None) -> None:
+        async def _emit(
+            stage: str,
+            detail: str,
+            extra: dict[str, Any] | None = None,
+            *,
+            progress: int = 25,
+            error: str | None = None,
+            result: Any | None = None,
+        ) -> None:
+            std_ev = (
+                self.task_manager.emit_event(
+                    task_id=task_id,
+                    status=stage,
+                    current_action=current_action_name,
+                    execution_method=execution_method,
+                    progress=progress,
+                    message=detail,
+                    error=error,
+                    result=result,
+                )
+                if self.task_manager is not None
+                else build_task_event(
+                    task_id=task_id,
+                    status=stage,
+                    current_action=current_action_name,
+                    execution_method=execution_method,
+                    progress=progress,
+                    message=detail,
+                    error=error,
+                    result=result,
+                )
+            )
             if on_progress:
                 await on_progress(stage, detail)
             if on_event:
                 payload = {
+                    **std_ev,
                     "stage": stage,
                     "detail": detail,
                     "plan_steps": plan_steps_log,
@@ -232,13 +269,16 @@ class AutonomousAIAgent:
             if pending_fallback_plan is not None:
                 plan = pending_fallback_plan
                 pending_fallback_plan = None
+                execution_method = "alternate_recovery"
             elif iteration == 1 and not observations:
-                fast_plan = try_fast_local_plan(goal, language_mode=language_mode)
+                fast_plan = resolve_local_plan(goal, language_mode=language_mode, request_id=task_id)
                 if fast_plan is not None:
                     plan = fast_plan
                     used_fast_local = True
+                    execution_method = "local_fast"
                     _log(f"Fast local route (0 API calls): {fast_plan.plan_id}")
                 else:
+                    execution_method = "ai_planner"
                     plan = await self.provider.generate_plan(
                         goal,
                         full_ctx,
@@ -317,8 +357,9 @@ class AutonomousAIAgent:
                 )
 
             step_names = ", ".join(f"{classify_subagent(s.action, goal)}:{s.action}" for s in plan.steps[:3])
+            current_action_name = plan.steps[0].action if plan.steps else ""
             _log(f"Iteration {iteration} plan: {step_names}")
-            await _emit("executing", f"Step {iteration}: {step_names}")
+            await _emit("executing", f"Step {iteration}: {step_names}", progress=min(85, 25 + iteration * 15))
 
             # Parallel wave execution for independent non-approval steps with per-path write locks
             parallel_safe = {

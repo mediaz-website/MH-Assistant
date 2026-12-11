@@ -21,3 +21,6 @@ key.properties
 *.local.json
 mh_agent_state.json
 mh_agent.log
+
+# Local encrypted credentials
+credentials/vault.enc

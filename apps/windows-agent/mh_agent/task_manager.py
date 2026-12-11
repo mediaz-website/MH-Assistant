@@ -6,7 +6,34 @@ import hashlib
 import time
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any
+
+
+def build_task_event(
+    *,
+    task_id: str,
+    status: str,
+    current_action: str = "",
+    execution_method: str = "local_fast",
+    progress: int = 0,
+    message: str = "",
+    error: str | None = None,
+    result: Any | None = None,
+) -> dict[str, Any]:
+    """Create a standardized task lifecycle event for Desktop, Mobile, and future live tracking."""
+    return {
+        "task_id": task_id,
+        "event_id": f"evt-{uuid.uuid4().hex[:10]}",
+        "status": status,
+        "current_action": current_action,
+        "execution_method": execution_method,
+        "progress": max(0, min(100, int(progress))),
+        "message": message,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "error": error,
+        "result": result,
+    }
 
 
 @dataclass
@@ -45,8 +72,51 @@ class TaskManager:
     def __init__(self, dedup_window_sec: float = 2.5, db: Any = None) -> None:
         self.dedup_window_sec = dedup_window_sec
         self._tasks: list[TaskRecord] = []
+        self._events: list[dict[str, Any]] = []
         self._recent_hashes: dict[str, float] = {}
         self._db = db
+
+    def emit_event(
+        self,
+        *,
+        task_id: str,
+        status: str,
+        current_action: str = "",
+        execution_method: str = "local_fast",
+        progress: int = 0,
+        message: str = "",
+        error: str | None = None,
+        result: Any | None = None,
+    ) -> dict[str, Any]:
+        ev = build_task_event(
+            task_id=task_id,
+            status=status,
+            current_action=current_action,
+            execution_method=execution_method,
+            progress=progress,
+            message=message,
+            error=error,
+            result=result,
+        )
+        self._events.append(ev)
+        if len(self._events) > 500:
+            self._events = self._events[-500:]
+        if self._db is not None:
+            try:
+                self._db.log_action(
+                    "task_event",
+                    task_id=task_id,
+                    tool=current_action,
+                    approval_status=execution_method,
+                    payload=ev,
+                )
+            except Exception:
+                pass
+        return ev
+
+    def list_events(self, task_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        items = self._events if not task_id else [e for e in self._events if e.get("task_id") == task_id]
+        return list(reversed(items[-limit:]))
 
     def is_duplicate(self, command: str, source: str = "desktop") -> bool:
         """Return True if the exact same command arrived within dedup_window_sec."""

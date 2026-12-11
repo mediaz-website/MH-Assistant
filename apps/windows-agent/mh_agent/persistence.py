@@ -223,3 +223,67 @@ class OperatorDatabase:
                 "SELECT * FROM benchmarks ORDER BY id DESC LIMIT ?", (int(limit),)
             ).fetchall()
             return [dict(r) for r in rows]
+
+    def migrate_from_json_memory(self, json_path: str | Path | None = None) -> int:
+        """Safely import existing ai_memory.json tasks & preferences into SQLite without deleting JSON."""
+        p = Path(json_path) if json_path else (default_db_path().parent / "ai_memory.json")
+        if not p.is_file():
+            return 0
+        try:
+            raw = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            return 0
+        if not isinstance(raw, dict):
+            return 0
+        imported = 0
+        with self._lock, self._connect() as conn:
+            prefs = raw.get("preferences") or {}
+            if isinstance(prefs, dict):
+                for k, v in prefs.items():
+                    conn.execute(
+                        "INSERT OR IGNORE INTO preferences (key, value, updated_at) VALUES (?, ?, ?)",
+                        (str(k), str(v), time.time()),
+                    )
+                    imported += 1
+            tasks = raw.get("tasks") or []
+            if isinstance(tasks, list):
+                for idx, t in enumerate(tasks):
+                    if not isinstance(t, dict):
+                        continue
+                    goal = str(t.get("goal") or "")[:500]
+                    if not goal:
+                        continue
+                    tid = f"json-mig-{abs(hash((goal, t.get('ts', idx)))) % 10000000}"
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO tasks
+                        (task_id, command, source, status, active_operation, progress, result_summary, error, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            tid,
+                            goal,
+                            "migrated_json",
+                            str(t.get("status") or "completed"),
+                            "Migrated from ai_memory.json",
+                            100 if t.get("status") in {"complete", "completed"} else 0,
+                            str(t.get("summary") or "")[:1000],
+                            "",
+                            time.time(),
+                            time.time(),
+                        ),
+                    )
+                    imported += 1
+        return imported
+
+
+_SHARED_DB: OperatorDatabase | None = None
+
+
+def get_operator_db() -> OperatorDatabase:
+    """Return a shared OperatorDatabase instance and perform one-time safe JSON migration."""
+    global _SHARED_DB
+    if _SHARED_DB is None:
+        _SHARED_DB = OperatorDatabase()
+        _SHARED_DB.migrate_from_json_memory()
+    return _SHARED_DB
