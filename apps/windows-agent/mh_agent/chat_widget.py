@@ -226,6 +226,8 @@ class ChatSectionWidget(QWidget):
     speak_requested = Signal(str)
     regenerate_requested = Signal()
     cancel_requested = Signal()
+    pause_requested = Signal()
+    resume_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -290,6 +292,26 @@ class ChatSectionWidget(QWidget):
         )
         self._plan_toggle_btn.clicked.connect(self._toggle_plan_panel)
         ab_top.addWidget(self._plan_toggle_btn)
+
+        self._pause_task_btn = QPushButton("⏸ Pause")
+        self._pause_task_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._pause_task_btn.setStyleSheet(
+            "QPushButton { background: rgba(245,158,11,0.16); color: #FCD34D; border: 1px solid rgba(245,158,11,0.40); border-radius: 7px; padding: 3px 9px; font-size: 10px; font-weight: 700; }"
+            "QPushButton:hover { background: rgba(245,158,11,0.32); color: #FFFFFF; }"
+        )
+        self._pause_task_btn.clicked.connect(self.pause_requested.emit)
+        self._pause_task_btn.hide()
+        ab_top.addWidget(self._pause_task_btn)
+
+        self._resume_task_btn = QPushButton("▶ Resume")
+        self._resume_task_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._resume_task_btn.setStyleSheet(
+            "QPushButton { background: rgba(16,185,129,0.16); color: #6EE7B7; border: 1px solid rgba(16,185,129,0.40); border-radius: 7px; padding: 3px 9px; font-size: 10px; font-weight: 700; }"
+            "QPushButton:hover { background: rgba(16,185,129,0.32); color: #FFFFFF; }"
+        )
+        self._resume_task_btn.clicked.connect(self.resume_requested.emit)
+        self._resume_task_btn.hide()
+        ab_top.addWidget(self._resume_task_btn)
 
         self._cancel_task_btn = QPushButton("⏹ Cancel Task")
         self._cancel_task_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -450,7 +472,10 @@ class ChatSectionWidget(QWidget):
     ) -> None:
         st = (stage or "ready").strip().lower()
         is_active = st in {"planning", "executing", "debugging", "verifying"}
-        self._cancel_task_btn.setVisible(is_active)
+        is_paused = st in {"paused", "waiting_handoff"}
+        self._pause_task_btn.setVisible(is_active)
+        self._resume_task_btn.setVisible(is_paused)
+        self._cancel_task_btn.setVisible(is_active or is_paused)
         if st in {"complete", "completed", "ready"}:
             bg, fg = "rgba(16,185,129,0.14)", "#34D399"
         elif st in {"failed", "error", "cancelled"}:

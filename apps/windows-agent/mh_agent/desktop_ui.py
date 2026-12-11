@@ -1172,6 +1172,8 @@ class MHDesktopWindow(QMainWindow):
         self.user_ai_chat.speak_requested.connect(lambda txt: self._speak_text(txt))
         self.user_ai_chat.regenerate_requested.connect(self._regenerate_last_user_ai)
         self.user_ai_chat.cancel_requested.connect(self._cancel_active_ai_agent)
+        self.user_ai_chat.pause_requested.connect(self._pause_active_ai_agent)
+        self.user_ai_chat.resume_requested.connect(self._resume_active_ai_agent)
         ur.addWidget(self.user_ai_chat, 1)
 
         self._load_user_chat_history()
@@ -2301,6 +2303,18 @@ class MHDesktopWindow(QMainWindow):
         if ag is not None:
             ag.cancel()
         self.user_ai_chat.update_agent_activity("cancelled", "Task cancelled by user")
+
+    def _pause_active_ai_agent(self) -> None:
+        ag = getattr(self, "_active_desktop_agent", None)
+        if ag is not None:
+            ag.pause("Paused by user")
+        self.user_ai_chat.update_agent_activity("paused", "Task paused — click Resume to continue")
+
+    def _resume_active_ai_agent(self) -> None:
+        ag = getattr(self, "_active_desktop_agent", None)
+        if ag is not None:
+            ag.resume()
+        self.user_ai_chat.update_agent_activity("executing", "Resuming task from checkpoint...")
 
     def _ask_user_ai(self, speak_reply: bool = False) -> None:
         q = self.user_ai_input.text().strip()
