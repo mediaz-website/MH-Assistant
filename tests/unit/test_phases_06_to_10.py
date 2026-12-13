@@ -143,6 +143,8 @@ def test_phase10_launch_audit_and_ui_smoke(monkeypatch: pytest.MonkeyPatch) -> N
 
     app = QApplication.instance() or QApplication([])
     splash = FullScreen3DRobotSplash(duration_ms=100)
+    splash.resize(1280, 720)
+    splash.canvas.repaint()
     splash.canvas.stop()
     splash._prog_timer.stop()
     splash.close()

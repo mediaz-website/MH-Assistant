@@ -77,7 +77,25 @@ def test_dynamic_hindi_hinglish_english_voice_replies():
     assert en_res.reply_lang == "en-IN"
     assert "Opened Youtube" in en_res.spoken_response
 
+
+def test_voice_stt_hindi_hinglish_pipeline(tmp_path, monkeypatch):
+    from mh_agent import voice_stt
+
+    wav = tmp_path / "sample.wav"
+    wav.write_bytes(b"RIFF" + b"\x00" * 2048)
+
+    monkeypatch.setattr(voice_stt, "_read_saved_groq_key", lambda: "gsk_test_key")
+    monkeypatch.setattr(voice_stt, "transcribe_wav_groq", lambda p, k: "notepad kholo")
+    assert voice_stt.transcribe_wav_file(wav) == "notepad kholo"
+
+    # Fallback to Gemini when Groq fails
+    monkeypatch.setattr(voice_stt, "transcribe_wav_groq", lambda p, k: (_ for _ in ()).throw(RuntimeError("net")))
+    monkeypatch.setattr(voice_stt, "_read_saved_gemini_key", lambda: "AIza_test_key")
+    monkeypatch.setattr(voice_stt, "transcribe_wav_gemini", lambda p, k: "नोटपैड खोलो")
+    assert voice_stt.transcribe_wav_file(wav) == "नोटपैड खोलो"
+
     # Complex multi-step task routes to AI planner
+    router = VoiceIntentRouter()
     complex_req = router.parse(
         VoiceCommandRequest(
             request_id="v8",

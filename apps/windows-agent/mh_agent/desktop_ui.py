@@ -2329,21 +2329,10 @@ class MHDesktopWindow(QMainWindow):
             heard = Signal(str)
 
             def run(self) -> None:
-                ps = (
-                    "Add-Type -AssemblyName System.Speech; "
-                    "$r = New-Object System.Speech.Recognition.SpeechRecognitionEngine; "
-                    "$r.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar)); "
-                    "$r.SetInputToDefaultAudioDevice(); "
-                    "$res = $r.Recognize([TimeSpan]::FromSeconds(8)); "
-                    "if ($res) { Write-Output $res.Text }"
-                )
+                from .voice_stt import listen_and_transcribe
+
                 try:
-                    out = subprocess.check_output(
-                        ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
-                        text=True,
-                        timeout=14,
-                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                    ).strip()
+                    out = listen_and_transcribe(duration_sec=5.0)
                 except Exception:
                     out = ""
                 self.heard.emit(out)
@@ -3282,13 +3271,15 @@ def _show_desktop_splash(win: MHDesktopWindow) -> None:
         win._splash = None
         if load_saved_customer_session() is None:
             wiz = OnboardingWizardDialog(win)
+            wiz.setWindowState(Qt.WindowState.WindowMaximized)
+            wiz.showMaximized()
             wiz.exec()
             sess = load_saved_customer_session() or {}
             if hasattr(win, "plan_summary_lbl"):
                 win.plan_summary_lbl.setText(
                     f"User: {sess.get('display_name', 'Guest')}  •  Plan: {str(sess.get('plan_tier', 'free_trial')).upper()}"
                 )
-        win.showNormal()
+        win.showMaximized()
         win.raise_()
         win.activateWindow()
 

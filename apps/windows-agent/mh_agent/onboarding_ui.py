@@ -173,7 +173,7 @@ class Robot3DCanvas(QWidget):
             p.setBrush(QColor("#E0F2FE"))
             p.drawEllipse(ep, 7, 7)
 
-        # Smile / Voice Wave
+        # 3D Smile / Voice Wave
         p.setPen(QPen(QColor("#38BDF8"), 2.5))
         wave_pts: list[QPointF] = []
         for i in range(9):
@@ -182,6 +182,98 @@ class Robot3DCanvas(QWidget):
             wave_pts.append(self._project(wx, wy, -hd - 0.03, yaw, pitch, cx, cy, scale))
         for i in range(len(wave_pts) - 1):
             p.drawLine(wave_pts[i], wave_pts[i + 1])
+
+        # 3D Torso & Animated Typing Robot Arms
+        torso_pts = [
+            self._project(-0.55, hh + 0.08 + bob_y, -0.35, yaw, pitch, cx, cy, scale),
+            self._project(0.55, hh + 0.08 + bob_y, -0.35, yaw, pitch, cx, cy, scale),
+            self._project(0.45, hh + 0.72 + bob_y, -0.35, yaw, pitch, cx, cy, scale),
+            self._project(-0.45, hh + 0.72 + bob_y, -0.35, yaw, pitch, cx, cy, scale),
+        ]
+        p.setPen(QPen(QColor("#3B82F6"), 2.0))
+        for i in range(4):
+            p.drawLine(torso_pts[i], torso_pts[(i + 1) % 4])
+
+        # Animated Left & Right Arms typing on holographic keyboard
+        for side, phase_off in ((-1.0, 0.0), (1.0, math.pi)):
+            shoulder = self._project(side * 0.62, hh + 0.16 + bob_y, -0.30, yaw, pitch, cx, cy, scale)
+            elbow = self._project(
+                side * 0.85,
+                hh + 0.48 + bob_y + math.sin(self._pulse * 4.5 + phase_off) * 0.05,
+                -0.65,
+                yaw,
+                pitch,
+                cx,
+                cy,
+                scale,
+            )
+            hand = self._project(
+                side * 0.34 + math.cos(self._pulse * 5.5 + phase_off) * 0.08,
+                hh + 0.56 + bob_y + math.sin(self._pulse * 7.0 + phase_off) * 0.06,
+                -1.08,
+                yaw,
+                pitch,
+                cx,
+                cy,
+                scale,
+            )
+            p.setPen(QPen(QColor("#60A5FA"), 3.0))
+            p.drawLine(shoulder, elbow)
+            p.drawLine(elbow, hand)
+            p.setBrush(QColor("#38BDF8"))
+            p.drawEllipse(hand, 5, 5)
+
+        # 3D Holographic Computer Screen & Keyboard in front of Robot
+        scr_y_top = hh + 0.02
+        scr_y_bot = hh + 0.58
+        scr_z = -1.25
+        scr_verts = [
+            self._project(-0.88, scr_y_top, scr_z, yaw * 0.5, pitch * 0.5, cx, cy, scale),
+            self._project(0.88, scr_y_top, scr_z, yaw * 0.5, pitch * 0.5, cx, cy, scale),
+            self._project(0.88, scr_y_bot, scr_z, yaw * 0.5, pitch * 0.5, cx, cy, scale),
+            self._project(-0.88, scr_y_bot, scr_z, yaw * 0.5, pitch * 0.5, cx, cy, scale),
+        ]
+        p.setPen(QPen(QColor("#38BDF8"), 2.2))
+        p.setBrush(QColor(14, 165, 233, 28))
+        p.drawPolygon(scr_verts)
+
+        # Animated Code / Task Lines inside 3D Monitor
+        for row in range(5):
+            ly = scr_y_top + 0.09 + row * 0.095
+            line_w = 0.45 + 0.25 * math.sin(self._pulse * 2.2 + row * 1.1)
+            p1 = self._project(-0.72, ly, scr_z, yaw * 0.5, pitch * 0.5, cx, cy, scale)
+            p2 = self._project(-0.72 + line_w * 1.5, ly, scr_z, yaw * 0.5, pitch * 0.5, cx, cy, scale)
+            p.setPen(QPen(QColor("#10B981") if row % 2 == 0 else QColor("#93C5FD"), 2.0))
+            p.drawLine(p1, p2)
+
+        # Sweeping Laser Scan Line on 3D Monitor
+        scan_y = scr_y_top + ((math.sin(self._pulse * 1.8) + 1.0) * 0.5) * (scr_y_bot - scr_y_top)
+        sp1 = self._project(-0.86, scan_y, scr_z, yaw * 0.5, pitch * 0.5, cx, cy, scale)
+        sp2 = self._project(0.86, scan_y, scr_z, yaw * 0.5, pitch * 0.5, cx, cy, scale)
+        p.setPen(QPen(QColor(56, 189, 248, 210), 2.5))
+        p.drawLine(sp1, sp2)
+
+        # Floating Holographic Keyboard Base
+        kb_verts = [
+            self._project(-0.72, scr_y_bot + 0.08, -0.95, yaw * 0.5, pitch * 0.5, cx, cy, scale),
+            self._project(0.72, scr_y_bot + 0.08, -0.95, yaw * 0.5, pitch * 0.5, cx, cy, scale),
+            self._project(0.82, scr_y_bot + 0.18, -1.24, yaw * 0.5, pitch * 0.5, cx, cy, scale),
+            self._project(-0.82, scr_y_bot + 0.18, -1.24, yaw * 0.5, pitch * 0.5, cx, cy, scale),
+        ]
+        p.setPen(QPen(QColor("#60A5FA"), 1.6))
+        p.setBrush(QColor(37, 99, 235, 36))
+        p.drawPolygon(kb_verts)
+
+        # Orbiting Data Packets from Robot to Computer Screen
+        for i in range(4):
+            t_pkt = (self._pulse * 0.6 + i * 0.25) % 1.0
+            px_3d = math.sin(t_pkt * math.tau + i) * 0.35
+            py_3d = (0.1 + bob_y) * (1.0 - t_pkt) + (scr_y_top + 0.2) * t_pkt
+            pz_3d = (-hd) * (1.0 - t_pkt) + scr_z * t_pkt
+            pt = self._project(px_3d, py_3d, pz_3d, yaw * 0.7, pitch * 0.7, cx, cy, scale)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor("#38BDF8"))
+            p.drawEllipse(pt, 4, 4)
 
 
 class FullScreen3DRobotSplash(QDialog):
