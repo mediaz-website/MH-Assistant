@@ -28,8 +28,8 @@
 | **01** | Existing App Audit & Product Foundation | `Done` | `docs/roadmap/PHASE_01_AUDIT_AND_FOUNDATION.md` |
 | **02** | Core Hybrid Engine | `Done` | `apps/windows-agent/mh_agent/hybrid_engine.py`, `packages/action-protocol/mh_protocol/planner.py`, `tests/unit/test_phase2_hybrid_engine.py` |
 | **03** | Full Computer Operation | `Done` | `apps/windows-agent/mh_agent/computer_operator.py`, `tests/unit/test_phase3_computer_operator.py` |
-| **04** | AI Intelligence & Multi-Agent System | `Not Started` | — |
-| **05** | Memory, Learning & Personalization | `Not Started` | — |
+| **04** | AI Intelligence & Multi-Agent System | `Done` | `apps/windows-agent/mh_agent/multi_agent.py`, `tests/unit/test_phase4_multi_agent.py` |
+| **05** | Memory, Learning & Personalization | `Done` | `apps/windows-agent/mh_agent/memory_engine.py`, `tests/unit/test_phase5_memory_and_sync.py` |
 | **06** | Error Recovery & Result Verification | `Not Started` | — |
 | **07** | Live Execution, Voice & Remote Control | `Not Started` | — |
 | **08** | Security, API Vault & Customer Platform | `Not Started` | — |
