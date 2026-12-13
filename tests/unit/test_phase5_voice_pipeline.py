@@ -58,6 +58,25 @@ def test_false_activation_noise_cancel_and_ai_routing():
     )
     assert cancel.route == IntentRouteType.CANCEL
 
+
+def test_dynamic_hindi_hinglish_english_voice_replies():
+    router = VoiceIntentRouter()
+
+    # Pure Hindi (Devanagari) -> Hindi reply + hi-IN
+    hi_res = router.parse(VoiceCommandRequest(request_id="v8", transcript="नोटपैड खोलो"))
+    assert hi_res.reply_lang == "hi-IN"
+    assert "खोल" in hi_res.spoken_response
+
+    # Hinglish -> Hinglish reply + en-IN
+    hing_res = router.parse(VoiceCommandRequest(request_id="v9", transcript="youtube kholo"))
+    assert hing_res.reply_lang == "en-IN"
+    assert "kar diya hai" in hing_res.spoken_response
+
+    # Pure English -> English reply + en-IN
+    en_res = router.parse(VoiceCommandRequest(request_id="v10", transcript="open youtube"))
+    assert en_res.reply_lang == "en-IN"
+    assert "Opened Youtube" in en_res.spoken_response
+
     # Complex multi-step task routes to AI planner
     complex_req = router.parse(
         VoiceCommandRequest(

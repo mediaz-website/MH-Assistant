@@ -22,11 +22,39 @@ _APP_ALIASES: dict[str, str] = {
 }
 
 
+_HINGLISH_MARKERS = (
+    "kholo", "khol", "banao", "band", "karo", "krdo", "batao", "dekho", "chalao",
+    "ruko", "kya", "hai", "hain", "hoon", "mera", "meri", "mere", "bhai", "chalu",
+    "kaise", "haal", "samjhao", "likho", "bhejo", "nikalo", "karein", "karna",
+)
+
+
 def detect_reply_language(raw_text: str) -> str:
     """Return 'hi-IN' when Devanagari Hindi is used, else 'en-IN' for Hinglish/English."""
-    if re.search(r"[\u0900-\u097F]", raw_text):
+    if re.search(r"[\u0900-\u097F]", raw_text or ""):
         return "hi-IN"
     return "en-IN"
+
+
+def detect_reply_style(raw_text: str, preferred_language: str = "") -> str:
+    """Dynamically detect 'hindi', 'hinglish', or 'english' from user speech or preference."""
+    pref = (preferred_language or "").strip().lower()
+    if pref in {"hindi", "hinglish", "english"}:
+        return pref
+    if re.search(r"[\u0900-\u097F]", raw_text or ""):
+        return "hindi"
+    tokens = set(re.findall(r"[a-z]+", (raw_text or "").lower()))
+    if any(tok in tokens for tok in _HINGLISH_MARKERS):
+        return "hinglish"
+    return "english"
+
+
+def _pick_reply(style: str, *, hi: str, hinglish: str, en: str) -> str:
+    if style == "hindi":
+        return hi
+    if style == "hinglish":
+        return hinglish
+    return en
 
 
 class VoiceIntentRouter:
@@ -41,8 +69,10 @@ class VoiceIntentRouter:
                 spoken_response="Ignored: push-to-talk was not active.",
             )
 
-        reply_lang = detect_reply_language(req.transcript)
-        is_hi = reply_lang == "hi-IN"
+        pref = (getattr(req, "preferred_language", "") or "").strip()
+        style = detect_reply_style(req.transcript, pref)
+        reply_lang = "hi-IN" if style == "hindi" else "en-IN"
+        is_hi = style == "hindi"
         text = re.sub(r"\s+", " ", req.transcript.strip().lower())
         if len(text) < 2 or text in {"um", "uh", "hmm", "..."}:
             return VoiceIntentResult(
@@ -50,10 +80,11 @@ class VoiceIntentRouter:
                 route=IntentRouteType.UNKNOWN,
                 normalized_text=text,
                 reply_lang=reply_lang,
-                spoken_response=(
-                    "मुझे साफ सुनाई नहीं दिया, कृपया फिर से बोलें।"
-                    if is_hi
-                    else "Didn't catch that clearly. Hold the mic and try again."
+                spoken_response=_pick_reply(
+                    style,
+                    hi="मुझे साफ सुनाई नहीं दिया, कृपया फिर से बोलें।",
+                    hinglish="Mujhe saaf sunai nahi diya, please dobara boliye.",
+                    en="Didn't catch that clearly. Hold the mic and try again.",
                 ),
             )
 
@@ -63,31 +94,30 @@ class VoiceIntentRouter:
                 route=IntentRouteType.CANCEL,
                 normalized_text=text,
                 reply_lang=reply_lang,
-                spoken_response=(
-                    "जी, मैंने मौजूदा कमांड रोक दिया है।"
-                    if is_hi
-                    else "Alright, I've stopped the active command."
+                spoken_response=_pick_reply(
+                    style,
+                    hi="जी, मैंने मौजूदा कमांड रोक दिया है।",
+                    hinglish="Theek hai, active command rok diya hai.",
+                    en="Alright, I've stopped the active command.",
                 ),
             )
 
         if text in {"hi", "hello", "hey", "hii", "namaste", "hello siya", "hey siya", "siya", "hi siya"} or any(
             g in text for g in ("kaise ho", "how are you", "kya haal")
         ):
-            pref = (getattr(req, "preferred_language", "") or "").strip().lower()
-            if pref == "hindi" or is_hi:
-                greet_resp = "जी बोलिए, मैं सुन रही हूँ। बताइए क्या करना है?"
-            elif pref == "english":
-                greet_resp = "Hello! I'm listening. How can I help you?"
-            else:
-                greet_resp = "Hello! Boliye, main sun rahi hoon. Kya kaam karna hai?"
             return VoiceIntentResult(
                 request_id=req.request_id,
                 route=IntentRouteType.LOCAL_ACTION,
                 normalized_text=text,
                 action="greeting",
                 params={},
-                reply_lang="hi-IN" if (pref == "hindi" or is_hi) else "en-IN",
-                spoken_response=greet_resp,
+                reply_lang=reply_lang,
+                spoken_response=_pick_reply(
+                    style,
+                    hi="जी बोलिए, मैं सुन रही हूँ। बताइए क्या करना है?",
+                    hinglish="Hello! Boliye, main sun rahi hoon. Kya kaam karna hai?",
+                    en="Hello! I'm listening. How can I help you?",
+                ),
             )
 
         site_presets = ("whatsapp", "youtube", "gmail", "google", "chatgpt", "gemini", "claude")
@@ -102,7 +132,12 @@ class VoiceIntentRouter:
                     action="browser_open",
                     params={"site": site},
                     reply_lang=reply_lang,
-                    spoken_response=f"{site.title()} browser mein open kar diya hai.",
+                    spoken_response=_pick_reply(
+                        style,
+                        hi=f"जी, {site.title()} ब्राउज़र में खोल दिया है।",
+                        hinglish=f"{site.title()} browser mein open kar diya hai.",
+                        en=f"Opened {site.title()} in your browser.",
+                    ),
                 )
 
         if any(k in text for k in ("screen par kya", "screen dekho", "what is on screen", "on my screen", "स्क्रीन")):
@@ -113,7 +148,12 @@ class VoiceIntentRouter:
                 action="read_screen",
                 params={},
                 reply_lang=reply_lang,
-                spoken_response="Screen check kar rahi hoon.",
+                spoken_response=_pick_reply(
+                    style,
+                    hi="जी, स्क्रीन देख रही हूँ।",
+                    hinglish="Screen check kar rahi hoon.",
+                    en="Checking what's on your screen now.",
+                ),
             )
 
         m_folder = re.search(r"(?:create|make|banao)\s+(?:a\s+)?folder\s+(?:named\s+)?(.+)", text)
@@ -128,7 +168,12 @@ class VoiceIntentRouter:
                 action="create_folder",
                 params={"path": f"Desktop/{fname}"},
                 reply_lang=reply_lang,
-                spoken_response=f"{fname} folder ban gaya hai.",
+                spoken_response=_pick_reply(
+                    style,
+                    hi=f"{fname} फ़ोल्डर बना दिया गया है।",
+                    hinglish=f"{fname} folder ban gaya hai.",
+                    en=f"Created the {fname} folder.",
+                ),
             )
 
         for alias, target in _APP_ALIASES.items():
@@ -143,10 +188,11 @@ class VoiceIntentRouter:
                     action="launch_app",
                     params={"app": target},
                     reply_lang=reply_lang,
-                    spoken_response=(
-                        f"जी बिल्कुल, मैं {target} खोल रहा हूँ।"
-                        if is_hi
-                        else f"Sure, opening {target} on your PC now."
+                    spoken_response=_pick_reply(
+                        style,
+                        hi=f"जी बिल्कुल, मैं {target} खोल रही हूँ।",
+                        hinglish=f"Theek hai, {target} open kar rahi hoon.",
+                        en=f"Sure, opening {target} on your PC now.",
                     ),
                 )
 
@@ -167,10 +213,11 @@ class VoiceIntentRouter:
                     action="launch_app",
                     params={"app": app_name},
                     reply_lang=reply_lang,
-                    spoken_response=(
-                        f"जी, {app_name} खोल रहा हूँ।"
-                        if is_hi
-                        else f"{app_name} open kar raha hoon, remote screen par dekh lo."
+                    spoken_response=_pick_reply(
+                        style,
+                        hi=f"जी, {app_name} खोल रही हूँ।",
+                        hinglish=f"{app_name} open kar rahi hoon, screen par dekh lo.",
+                        en=f"Opening {app_name} on your PC now.",
                     ),
                 )
 
@@ -191,7 +238,12 @@ class VoiceIntentRouter:
                     action="close_app",
                     params={"app": app_name},
                     reply_lang=reply_lang,
-                    spoken_response=f"{app_name} band kar diya hai.",
+                    spoken_response=_pick_reply(
+                        style,
+                        hi=f"{app_name} बंद कर दिया है।",
+                        hinglish=f"{app_name} band kar diya hai.",
+                        en=f"Closed {app_name}.",
+                    ),
                 )
 
         m_term = re.search(
