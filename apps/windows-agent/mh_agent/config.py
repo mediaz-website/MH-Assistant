@@ -4,7 +4,7 @@ import socket
 from pathlib import Path
 from pydantic import BaseModel, Field
 
-APP_VERSION = "2.28"
+APP_VERSION = "2.29"
 
 
 def _default_host_name() -> str:
