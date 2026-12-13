@@ -91,15 +91,16 @@ def test_voice_approval_strict_parser_and_queue(tmp_path: Path) -> None:
 def test_mcp_server_and_task_dedup_and_live_host_endpoints(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr("webbrowser.open", lambda _url: True)
     from mh_agent.pairing import InMemorySecretBackend
+    from mh_protocol import PairingRequest
 
-    app, _pairing, service, _qr = build_live_host_app(
+    app, pairing, service, _qr = build_live_host_app(
         host_id="host-v203",
         port=8765,
         secret_backend=InMemorySecretBackend(),
     )
 
-    # Verify version is 2.28.
-    assert APP_VERSION == "2.28"
+    # Verify version is 2.29.
+    assert APP_VERSION == "2.29"
 
     # TaskManager duplicate guard.
     tm = app.state.tasks
@@ -121,15 +122,33 @@ def test_mcp_server_and_task_dedup_and_live_host_endpoints(tmp_path: Path, monke
     )
     assert "error" in bad_resp
 
-    # HTTP endpoints on live_host.
+    # Pair a test device so HTTP endpoints can be called with auth headers.
+    pairing.submit_pairing_request(
+        PairingRequest(
+            device_id="test-device",
+            device_name="Test Device",
+            pairing_code=pairing._active_code.pairing_code,
+        )
+    )
+    raw_token = pairing.confirm_pairing("test-device", True)
+    auth_headers = {
+        "X-MH-Device-ID": "test-device",
+        "Authorization": f"Bearer {raw_token}",
+    }
+
+    # HTTP endpoints on live_host (all require auth).
     client = TestClient(app)
-    assert client.get("/api/system-health").status_code == 200
-    assert client.get("/api/ai-tools").status_code == 200
-    assert client.get("/api/approvals").status_code == 200
-    assert client.get("/api/tasks").status_code == 200
-    assert client.get("/api/credentials").status_code == 200
-    assert client.get("/api/logs").status_code == 200
-    assert client.post("/mcp", json={"jsonrpc": "2.0", "id": 10, "method": "tools/list"}).status_code == 200
+    assert client.get("/api/system-health", headers=auth_headers).status_code == 200
+    assert client.get("/api/ai-tools", headers=auth_headers).status_code == 200
+    assert client.get("/api/approvals", headers=auth_headers).status_code == 200
+    assert client.get("/api/tasks", headers=auth_headers).status_code == 200
+    assert client.get("/api/credentials", headers=auth_headers).status_code == 200
+    assert client.get("/api/logs", headers=auth_headers).status_code == 200
+    assert client.post("/mcp", json={"jsonrpc": "2.0", "id": 10, "method": "tools/list"}, headers=auth_headers).status_code == 200
+
+    # Unauthenticated requests must be rejected.
+    assert client.get("/api/system-health").status_code == 401
+    assert client.post("/mcp", json={"jsonrpc": "2.0", "id": 11, "method": "tools/list"}).status_code == 401
 
     # Universal browser_open action executes cleanly.
     res = asyncio.run(

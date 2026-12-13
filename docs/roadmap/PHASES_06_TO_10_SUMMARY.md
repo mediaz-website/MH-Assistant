@@ -1,0 +1,11 @@
+# Phases 06–10 — Complete Implementation & Launch Audit
+
+**Status:** `Done` (`69 passed` in `pytest`)
+
+- **Phase 06 ([recovery_engine.py](file:///c:/Antigravity%20projects/mh-computer-assistant/apps/windows-agent/mh_agent/recovery_engine.py)):** Error classification (`command`, `permission`, `app_crash`, `network`, `dependency`, `wrong_output`, `unknown`), real file/content verification (`SuccessCriteria`), reversible auto-retry + alternate fallback, and backup creation.
+- **Phase 07 ([remote_control_v2.py](file:///c:/Antigravity%20projects/mh-computer-assistant/apps/windows-agent/mh_agent/remote_control_v2.py)):** Target-enforced MH-to-MH `View` / `Edit` / `Full Control` permissions, owner grant/change/revoke, remote audit trail, and adaptive RTT/battery stream settings.
+- **Phase 08 ([customer_platform.py](file:///c:/Antigravity%20projects/mh-computer-assistant/apps/windows-agent/mh_agent/customer_platform.py)):** Mobile + OTP, Email + Password, and Direct Email authentication; encrypted `EncryptedKeyVault`; `AutonomyMode` (`maximum_autonomy` default, `balanced`, `approval_based`) + sensitive action policy; customer data isolation.
+- **Phase 09 ([commercial_plans.py](file:///c:/Antigravity%20projects/mh-computer-assistant/apps/windows-agent/mh_agent/commercial_plans.py), [onboarding_ui.py](file:///c:/Antigravity%20projects/mh-computer-assistant/apps/windows-agent/mh_agent/onboarding_ui.py), [desktop_ui.py](file:///c:/Antigravity%20projects/mh-computer-assistant/apps/windows-agent/mh_agent/desktop_ui.py)):**
+  - `Free Trial` / `Paid` / `Pro` plans + **Razorpay** order/signature checkout.
+  - Full-screen 3D animated Robot Splash (`FullScreen3DRobotSplash`), post-splash short form + multi-auth + plan wizard (`OnboardingWizardDialog`), 3D animated hover cards (`MhCard`), progressive sidebar (secondary menus hidden by default), and `admin_panel.py` removed.
+- **Phase 10 ([launch_audit.py](file:///c:/Antigravity%20projects/mh-computer-assistant/apps/windows-agent/mh_agent/launch_audit.py) & [test_phases_06_to_10.py](file:///c:/Antigravity%20projects/mh-computer-assistant/tests/unit/test_phases_06_to_10.py)):** Real-world task library, diagnostics export, UI smoke audit, and full 69-test regression pass.

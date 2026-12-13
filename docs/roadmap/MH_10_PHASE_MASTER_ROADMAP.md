@@ -30,11 +30,11 @@
 | **03** | Full Computer Operation | `Done` | `apps/windows-agent/mh_agent/computer_operator.py`, `tests/unit/test_phase3_computer_operator.py` |
 | **04** | AI Intelligence & Multi-Agent System | `Done` | `apps/windows-agent/mh_agent/multi_agent.py`, `tests/unit/test_phase4_multi_agent.py` |
 | **05** | Memory, Learning & Personalization | `Done` | `apps/windows-agent/mh_agent/memory_engine.py`, `tests/unit/test_phase5_memory_and_sync.py` |
-| **06** | Error Recovery & Result Verification | `Not Started` | — |
-| **07** | Live Execution, Voice & Remote Control | `Not Started` | — |
-| **08** | Security, API Vault & Customer Platform | `Not Started` | — |
-| **09** | Commercial Plans, UI/UX & Performance | `Not Started` | — |
-| **10** | Quality Testing, Beta & Launch | `Not Started` | — |
+| **06** | Error Recovery & Result Verification | `Done` | `apps/windows-agent/mh_agent/recovery_engine.py`, `tests/unit/test_phases_06_to_10.py` |
+| **07** | Live Execution, Voice & Remote Control | `Done` | `apps/windows-agent/mh_agent/remote_control_v2.py`, `apps/windows-agent/mh_agent/desktop_ui.py` |
+| **08** | Security, API Vault & Customer Platform | `Done` | `apps/windows-agent/mh_agent/customer_platform.py`, `tests/unit/test_phases_06_to_10.py` |
+| **09** | Commercial Plans, UI/UX & Performance | `Done` | `apps/windows-agent/mh_agent/commercial_plans.py`, `apps/windows-agent/mh_agent/onboarding_ui.py`, `apps/windows-agent/mh_agent/desktop_ui.py` |
+| **10** | Quality Testing, Beta & Launch | `Done` | `apps/windows-agent/mh_agent/launch_audit.py`, `tests/unit/test_phases_06_to_10.py` (`69 passed`) |
 
 ---
 

@@ -48,7 +48,12 @@ from PySide6.QtWidgets import (
 )
 import psutil
 
-from .admin_panel import AdminPanelWindow, load_cms_config
+from .onboarding_ui import (
+    FullScreen3DRobotSplash,
+    OnboardingWizardDialog,
+    load_saved_customer_session,
+)
+from .customer_platform import AutonomyMode
 from .apps_discovery import discover_installed_apps
 from .auth_roles import DesktopAccountStore
 from .bluetooth_audio import (
@@ -507,7 +512,30 @@ class MhCard(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("MhCard")
-        _apply_3d_card_shadow(self)
+        from PySide6.QtCore import QPropertyAnimation
+        self._shadow = QGraphicsDropShadowEffect(self)
+        self._shadow.setBlurRadius(24)
+        self._shadow.setOffset(0, 6)
+        self._shadow.setColor(QColor(0, 0, 0, 150))
+        self.setGraphicsEffect(self._shadow)
+        self._anim_blur = QPropertyAnimation(self._shadow, b"blurRadius", self)
+        self._anim_blur.setDuration(180)
+
+    def enterEvent(self, event) -> None:  # type: ignore[override]
+        self._shadow.setColor(QColor(59, 130, 246, 175))
+        self._anim_blur.stop()
+        self._anim_blur.setStartValue(self._shadow.blurRadius())
+        self._anim_blur.setEndValue(38)
+        self._anim_blur.start()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # type: ignore[override]
+        self._shadow.setColor(QColor(0, 0, 0, 150))
+        self._anim_blur.stop()
+        self._anim_blur.setStartValue(self._shadow.blurRadius())
+        self._anim_blur.setEndValue(24)
+        self._anim_blur.start()
+        super().leaveEvent(event)
 
 
 class VoiceOrbWidget(QWidget):
@@ -593,7 +621,7 @@ class MHDesktopWindow(QMainWindow):
         self._role = "user"
         self._logo_clicks = 0
         self._logo_last_click = 0.0
-        self._admin_panel: AdminPanelWindow | None = None
+        self._admin_panel = None
         self._remote_dialogs: dict[str, RemotePcControlDialog] = {}
         self._connected_peers: dict[str, dict[str, str]] = {}
         self._saved_peers_path = (
@@ -695,7 +723,7 @@ class MHDesktopWindow(QMainWindow):
         logo_widget.mousePressEvent = self._on_logo_clicked  # type: ignore[method-assign]
         brand_row.addWidget(logo_widget)
 
-        cms_cfg = load_cms_config()
+        cms_cfg = {"app_title": "MH ASSISTANT"}
         brand_col = QVBoxLayout()
         brand_col.setSpacing(1)
         self.title_lbl = QLabel(str(cms_cfg.get("app_title") or "MH ASSISTANT").upper())
@@ -713,22 +741,32 @@ class MHDesktopWindow(QMainWindow):
         sb_layout.addWidget(sb_hdr)
 
         self._nav_buttons: list[QPushButton] = []
+        self._secondary_nav_buttons: list[QPushButton] = []
         nav_items = [
-            ("🏠  Home", 0),
-            ("🤖  AI Operator", 1),
-            ("🖥️  Remote & Files", 2),
-            ("🧩  Tools & Automation", 3),
-            ("🛡️  Activity & Security", 4),
-            ("⚙️  Settings", 5),
+            ("🏠  Home", 0, False),
+            ("🤖  AI Operator", 1, False),
+            ("🖥️  Remote & Files", 2, False),
+            ("🧩  Tools & Automation", 3, True),
+            ("🛡️  Activity & Security", 4, True),
+            ("⚙️  Settings", 5, True),
         ]
-        for label, idx in nav_items:
+        for label, idx, is_secondary in nav_items:
             btn = QPushButton(label)
             btn.setObjectName("SidebarNavBtn")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setProperty("active", idx == 0)
             btn.clicked.connect(lambda _=False, i=idx: self._switch_page(i))
+            if is_secondary:
+                btn.hide()
+                self._secondary_nav_buttons.append(btn)
             sb_layout.addWidget(btn)
             self._nav_buttons.append(btn)
+
+        self._more_nav_btn = QPushButton("☰  More Menus ▾")
+        self._more_nav_btn.setObjectName("SidebarNavBtn")
+        self._more_nav_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._more_nav_btn.clicked.connect(self._toggle_secondary_nav)
+        sb_layout.addWidget(self._more_nav_btn)
 
         sb_layout.addStretch(1)
 
@@ -1407,11 +1445,28 @@ class MHDesktopWindow(QMainWindow):
         uc_l.addWidget(self.update_status_lbl)
         stp_l.addWidget(upd_card)
 
-        admin_card = MhCard()
-        ad_l = QVBoxLayout(admin_card)
-        ad_l.setContentsMargins(14, 14, 14, 14)
-        ad_l.addWidget(self._build_admin_panel_tab(), 1)
-        stp_l.addWidget(admin_card, 1)
+        plan_card = MhCard()
+        pl_l = QVBoxLayout(plan_card)
+        pl_l.setContentsMargins(16, 14, 16, 14)
+        pl_l.setSpacing(10)
+        pl_hdr = QLabel("ACCOUNT, PLAN & AUTONOMY SETTINGS")
+        pl_hdr.setObjectName("SectionHeader")
+        pl_l.addWidget(pl_hdr)
+        sess = load_saved_customer_session() or {}
+        self.plan_summary_lbl = QLabel(
+            f"User: {sess.get('display_name', 'Guest')}  •  Plan: {str(sess.get('plan_tier', 'free_trial')).upper()}"
+        )
+        self.plan_summary_lbl.setObjectName("ValueLabel")
+        pl_l.addWidget(self.plan_summary_lbl)
+        self.autonomy_combo = QComboBox()
+        self.autonomy_combo.addItems([m.value for m in AutonomyMode])
+        pl_l.addWidget(self.autonomy_combo)
+        upgrade_btn = QPushButton("Account / Upgrade Plan (Razorpay)")
+        upgrade_btn.setObjectName("PrimaryBtn")
+        upgrade_btn.clicked.connect(self._open_onboarding_wizard)
+        pl_l.addWidget(upgrade_btn)
+        pl_l.addStretch(1)
+        stp_l.addWidget(plan_card, 1)
         self.nav_stack.addWidget(set_page)
 
         self._refresh_bt_devices()
@@ -1439,6 +1494,22 @@ class MHDesktopWindow(QMainWindow):
         tl.addWidget(bar)
         grid.addWidget(tile, row, col)
         return lbl_v, bar
+
+    def _toggle_secondary_nav(self) -> None:
+        visible = any(b.isVisible() for b in getattr(self, "_secondary_nav_buttons", []))
+        for b in getattr(self, "_secondary_nav_buttons", []):
+            b.setVisible(not visible)
+        if hasattr(self, "_more_nav_btn"):
+            self._more_nav_btn.setText("☰  Hide Menus ▴" if not visible else "☰  More Menus ▾")
+
+    def _open_onboarding_wizard(self) -> None:
+        dlg = OnboardingWizardDialog(self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            sess = load_saved_customer_session() or {}
+            if hasattr(self, "plan_summary_lbl"):
+                self.plan_summary_lbl.setText(
+                    f"User: {sess.get('display_name', 'Guest')}  •  Plan: {str(sess.get('plan_tier', 'free_trial')).upper()}"
+                )
 
     def _switch_page(self, index: int) -> None:
         if hasattr(self, "nav_stack"):
@@ -2853,43 +2924,8 @@ class MHDesktopWindow(QMainWindow):
             self._open_admin_panel_login()
 
     def _open_admin_panel_login(self) -> None:
-        dlg = QDialog(self)
-        dlg.setWindowTitle("Admin Panel Login")
-        dlg.setFixedWidth(360)
-        dlg.setStyleSheet("background-color: #141418; color: #FFFFFF;")
-        v = QVBoxLayout(dlg)
-        v.setSpacing(10)
-        v.addWidget(QLabel("Enter Admin ID & Password to open Admin Studio:"))
-
-        id_inp = QLineEdit()
-        id_inp.setPlaceholderText("Admin ID")
-        pw_inp = QLineEdit()
-        pw_inp.setEchoMode(QLineEdit.EchoMode.Password)
-        pw_inp.setPlaceholderText("Admin Password")
-        v.addWidget(id_inp)
-        v.addWidget(pw_inp)
-
-        btn = QPushButton("Open Admin Panel")
-        btn.setStyleSheet("background:#fff; color:#000; padding:8px; border-radius:8px; font-weight:700;")
-
-        def _auth() -> None:
-            role = self._accounts.authenticate(id_inp.text(), pw_inp.text())
-            if role != "admin":
-                QMessageBox.warning(dlg, "Access Denied", "Invalid Admin ID or Password.")
-                return
-            dlg.accept()
-            if self._admin_panel is None:
-                self._admin_panel = AdminPanelWindow(self)
-                self._admin_panel.cms_applied.connect(self._apply_cms_config)
-                self._admin_panel.peers_changed.connect(self._refresh_saved_peers_list)
-            self._admin_panel.show()
-            self._admin_panel.raise_()
-            self._admin_panel.activateWindow()
-
-        pw_inp.returnPressed.connect(_auth)
-        btn.clicked.connect(_auth)
-        v.addWidget(btn)
-        dlg.exec()
+        # Admin panel removed per Phase 09 redesign; open customer onboarding/account instead.
+        self._open_onboarding_wizard()
 
     def _apply_cms_config(self, cfg: dict) -> None:
         self.title_lbl.setText(str(cfg.get("app_title") or "MH Assistant"))
@@ -3239,42 +3275,25 @@ class MHDesktopWindow(QMainWindow):
 
 
 def _show_desktop_splash(win: MHDesktopWindow) -> None:
-    splash = QDialog(win)
+    splash = FullScreen3DRobotSplash(duration_ms=2200, parent=None)
     win._splash = splash
-    splash.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.SplashScreen)
-    splash.setFixedSize(440, 340)
-    splash.setStyleSheet(
-        "QDialog { background-color: #080B12; border: 1px solid rgba(59,130,246,0.35); border-radius: 20px; }"
-    )
-    v = QVBoxLayout(splash)
-    v.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    v.setSpacing(10)
-    robot = Robot3DWidget(compact=True, parent=splash)
-    robot.setFixedSize(190, 180)
-    v.addWidget(robot, alignment=Qt.AlignmentFlag.AlignCenter)
-    t = QLabel("MH ASSISTANT")
-    t.setStyleSheet("font-size: 22px; font-weight: 800; color: #F8FAFC; letter-spacing: 1.2px;")
-    t.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    sub = QLabel("by Mediazz Hub • Your computer, intelligently operated.")
-    sub.setStyleSheet("font-size: 11px; color: #38BDF8;")
-    sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    bar = QProgressBar()
-    bar.setRange(0, 0)
-    bar.setFixedWidth(220)
-    bar.setStyleSheet("QProgressBar { background:#0F1624; border-radius:4px; height:5px; } QProgressBar::chunk { background:#3B82F6; border-radius:4px; }")
-    v.addWidget(t)
-    v.addWidget(sub)
-    v.addWidget(bar, alignment=Qt.AlignmentFlag.AlignCenter)
-    splash.show()
 
     def _finish() -> None:
-        splash.close()
         win._splash = None
+        if load_saved_customer_session() is None:
+            wiz = OnboardingWizardDialog(win)
+            wiz.exec()
+            sess = load_saved_customer_session() or {}
+            if hasattr(win, "plan_summary_lbl"):
+                win.plan_summary_lbl.setText(
+                    f"User: {sess.get('display_name', 'Guest')}  •  Plan: {str(sess.get('plan_tier', 'free_trial')).upper()}"
+                )
         win.showNormal()
         win.raise_()
         win.activateWindow()
 
-    QTimer.singleShot(900, _finish)
+    splash.finished_splash.connect(_finish)
+    splash.showFullScreen()
 
 
 _ACTIVATE_SERVER_NAME = "MHAssistantActivate"
@@ -3323,10 +3342,8 @@ def main() -> int:
     win = MHDesktopWindow()
     print("[boot] window created", flush=True)
     if "--minimized" not in sys.argv:
-        win.showNormal()
-        win.raise_()
-        win.activateWindow()
-        print("[boot] window shown", flush=True)
+        _show_desktop_splash(win)
+        print("[boot] full-screen 3D splash shown", flush=True)
     print("[boot] entering app.exec()", flush=True)
     return app.exec()
 
