@@ -1,0 +1,6 @@
+{
+    "python.analysis.excludeLibraryDiagnostics": true,
+    "python.analysis.exclude": [
+        ""
+    ]
+}

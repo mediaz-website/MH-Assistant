@@ -881,11 +881,19 @@ def build_live_host_app(
         return {"status": "launched", "app": launched.name, "app_id": launched.app_id}
 
     @app.get("/api/power-profile")
-    async def get_power_profile() -> dict[str, object]:
+    async def get_power_profile(
+        x_mh_device_id: str | None = Header(default=None),
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        _authenticate_http(x_mh_device_id, authorization)
         return app.state.power_profile.model_dump(mode="json")
 
     @app.get("/api/approvals")
-    async def get_approvals() -> dict[str, object]:
+    async def get_approvals(
+        x_mh_device_id: str | None = Header(default=None),
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        _authenticate_http(x_mh_device_id, authorization)
         return {
             "pending": app.state.approvals.list_pending(),
             "history": app.state.approvals.list_all(limit=25),
@@ -896,11 +904,17 @@ def build_live_host_app(
         source: str = "ui"
 
     @app.post("/api/approvals/{approval_id}/respond")
-    async def respond_to_approval(approval_id: str, body: ApprovalResponseBody) -> dict[str, object]:
+    async def respond_to_approval(
+        approval_id: str,
+        body: ApprovalResponseBody,
+        x_mh_device_id: str | None = Header(default=None),
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        caller_id = _authenticate_http(x_mh_device_id, authorization)
         outcome, item = app.state.approvals.resolve(
             approval_id,
             body.decision,
-            resolved_by=body.source,
+            resolved_by=body.source or caller_id,
         )
         if outcome == "approved" and item is not None:
             res = await service.execute_action(item.request.model_copy(update={"approved": True}))
@@ -912,7 +926,11 @@ def build_live_host_app(
         return {"outcome": outcome, "item": item.to_dict() if item else None}
 
     @app.get("/api/tasks")
-    async def get_tasks() -> dict[str, object]:
+    async def get_tasks(
+        x_mh_device_id: str | None = Header(default=None),
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        _authenticate_http(x_mh_device_id, authorization)
         return {
             "active": app.state.tasks.active_tasks(),
             "history": app.state.tasks.list_tasks(limit=50),
@@ -920,7 +938,11 @@ def build_live_host_app(
         }
 
     @app.get("/api/credentials")
-    async def get_credentials_status() -> dict[str, object]:
+    async def get_credentials_status(
+        x_mh_device_id: str | None = Header(default=None),
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        _authenticate_http(x_mh_device_id, authorization)
         return {
             "credentials_dir": str(app.state.credentials.credentials_dir),
             "providers": app.state.credentials.list_statuses(),
@@ -931,11 +953,21 @@ def build_live_host_app(
         secret: str
 
     @app.post("/api/credentials")
-    async def save_credential(body: CredentialSaveBody) -> dict[str, object]:
+    async def save_credential(
+        body: CredentialSaveBody,
+        x_mh_device_id: str | None = Header(default=None),
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        _authenticate_http(x_mh_device_id, authorization)
         return app.state.credentials.set_credential(body.provider_id, body.secret)
 
     @app.delete("/api/credentials/{provider_id}")
-    async def delete_credential(provider_id: str) -> dict[str, object]:
+    async def delete_credential(
+        provider_id: str,
+        x_mh_device_id: str | None = Header(default=None),
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        _authenticate_http(x_mh_device_id, authorization)
         return app.state.credentials.delete_credential(provider_id)
 
     @app.get("/api/ai-tools")
