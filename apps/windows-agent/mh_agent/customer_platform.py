@@ -45,13 +45,36 @@ class CustomerSession:
     plan_tier: str = "free_trial"
 
 
+def _load_or_create_vault_key(vault_path: Path) -> bytes:
+    """Load per-user vault master key from Windows Keyring or local protected key file."""
+    try:
+        import keyring
+
+        existing = keyring.get_password("MHComputerAssistant", "vault_master_key")
+        if existing:
+            return hashlib.sha256(existing.encode("utf-8")).digest()
+        generated = secrets.token_urlsafe(32)
+        keyring.set_password("MHComputerAssistant", "vault_master_key", generated)
+        return hashlib.sha256(generated.encode("utf-8")).digest()
+    except Exception:
+        key_file = vault_path.parent / ".vault_master.key"
+        if key_file.exists():
+            return hashlib.sha256(key_file.read_bytes()).digest()
+        raw = secrets.token_bytes(32)
+        key_file.write_bytes(raw)
+        return hashlib.sha256(raw).digest()
+
+
 class EncryptedKeyVault:
     """Stores customer/service API keys encrypted at rest; never exposes plaintext in logs."""
 
-    def __init__(self, vault_path: Path, master_secret: str = "mh-local-vault-key") -> None:
+    def __init__(self, vault_path: Path, master_secret: str | None = None) -> None:
         self.vault_path = vault_path
         self.vault_path.parent.mkdir(parents=True, exist_ok=True)
-        self._key = hashlib.sha256(master_secret.encode("utf-8")).digest()
+        if master_secret is not None:
+            self._key = hashlib.sha256(master_secret.encode("utf-8")).digest()
+        else:
+            self._key = _load_or_create_vault_key(self.vault_path)
 
     def _xor(self, data: bytes, nonce: bytes) -> bytes:
         out = bytearray(len(data))

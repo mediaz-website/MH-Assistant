@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import os
+import secrets
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -77,8 +79,9 @@ class RazorpayOrder:
 class RazorpayBillingService:
     """Manages Free Trial / Paid / Pro subscriptions and Razorpay order verification."""
 
-    def __init__(self, key_secret: str = "rzp_test_mh_secret") -> None:
-        self._key_secret = key_secret
+    def __init__(self, key_secret: str | None = None) -> None:
+        env_secret = os.environ.get("RAZORPAY_KEY_SECRET", "").strip()
+        self._key_secret = key_secret or env_secret or secrets.token_urlsafe(24)
         self.orders: dict[str, RazorpayOrder] = {}
         self.subscriptions: dict[str, dict[str, Any]] = {}
 
