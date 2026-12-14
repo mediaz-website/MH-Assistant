@@ -26,6 +26,7 @@
 
 ---
 
-## 2. Automated Test Evidence
+## 2. Automated Test & Real Desktop Acceptance Evidence
 - **Phase 3 E2E (`test_phase3_e2e_workflows.py`):** `8 passed in 9.03s`
 - **Full Regression Suite (`pytest -q`):** **`81 passed, 1 warning in 72.01s`**, **`FULL_EXIT=0`**.
+- **Real Desktop Acceptance Audit (2026-12-14):** Tasks 1, 2, 3, 4, 5 (Library OOXML/PDF), 7, 9, 10 **Real Desktop Verified** (Chrome launch, `os.startfile` View, Correction + `.mh_backups` backup, `pytest` coding run, real screenshot `52,426 B`); Task 6 Playwright DOM navigation **Blocked** (`ms-playwright` browser binary not installed); Native MS Office & Adobe apps **Blocked** (not installed on laptop).

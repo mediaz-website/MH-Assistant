@@ -54,3 +54,22 @@
 - **Performance:** Pure-Python OOXML/PDF generation adds `0` heavy dependencies (zero `openpyxl`/`python-docx`/`reportlab` bloat).
 - **Security:** `ViewActionHandler` enforces `AccessMode` + `CommandRouter._resolve_user_path` (blocks path traversal); `CorrectionEngine` creates `.mh_backups` before modifying files.
 - **Limitations / Blocked:** Native MS Office COM automation and Adobe Creative Cloud editing apps could not be live-tested because those apps are not installed on this laptop.
+
+---
+
+## 5. Real Desktop Acceptance Audit (Executed Live on 2026-12-14)
+
+| # | Acceptance Task | Classification | Actual Application / Engine Used | Real Output Path / Evidence |
+| --- | --- | --- | --- | --- |
+| 1 | Create desktop folder + text file, write, read back, open Chrome | **Real Desktop Verified** | `CommandRouter` + Google Chrome (`chrome.exe`) | `C:\Users\hp\Desktop\MH_Acceptance_Audit\notes.txt`, `chrome_running=True`, `read_ok=True` |
+| 2 | Open actual file via View action | **Real Desktop Verified** | `ViewActionHandler.execute_view` (`os.startfile`) | `{'opened': True, 'action_type': 'view_file', 'target': 'C:\\Users\\hp\\Desktop\\MH_Acceptance_Audit\\notes.txt'}` |
+| 3–4 | Correction (rename + edit content) + verify backup & output | **Real Desktop Verified** | `CorrectionEngine.apply_correction` | `C:\Users\hp\Desktop\MH_Acceptance_Audit\Project Notes.txt` (`Updated Project Notes v2`), `.mh_backups\notes.txt.*.bak` (`backup_count=1`, `history_len=1`) |
+| 5 | Create & reopen/inspect DOCX, XLSX, PPTX, PDF | **Real Desktop Verified (Library)** / **Blocked (Native Office)** | `office_pdf.py` (`library_ooxml` / `library_pdf14`) | `report.docx`, `budget.xlsx` (`['SUM(B2:B3)']`), `slides.pptx`, `summary.pdf` in `C:\Users\hp\Desktop\MH_Acceptance_Audit\` |
+| 6 | Playwright browser DOM navigation | **Blocked** | `playwright.sync_api` | `Executable doesn't exist at ...\ms-playwright\chromium_headless_shell-1255\chrome-headless-shell.exe` (`playwright install` not run) |
+| 7 | Real coding project workflow (`pytest`) | **Real Desktop Verified** | `ComputerOperator.run_python_tests` | `C:\Users\hp\Desktop\MH_Acceptance_Audit\mini_code` (`passed=True`, `returncode=0`) |
+| 8 | Dialog detection & safe handling | **Automated Test Only** (with live UIA call) | `DialogGuard` + `inspect_foreground_ui` | `overwrite_confirmation -> ask_user` |
+| 9 | Live progress events (`pending` -> `running` -> `verified`) | **Real Desktop Verified** | `TaskManager.emit_event` | `['pending', 'running', 'verified']` |
+| 10 | Truthful error reporting & missing app alternative | **Real Desktop Verified** | `RecoveryAndVerificationEngine` + `suggest_alternative_app` | `failed`, `verified=False`, `alt_media=MEDIAZZ_AI_STUDIO version 4.2.0` |
+
+**Desktop Screenshot Evidence:** `C:\Users\hp\.gemini\antigravity\brain\26321ea9-6ce0-464c-b102-3b01c71f9efb\scratch\phase3_desktop_acceptance.jpg` (`52,426` bytes).
+
