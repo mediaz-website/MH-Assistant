@@ -971,7 +971,11 @@ def build_live_host_app(
         return app.state.credentials.delete_credential(provider_id)
 
     @app.get("/api/ai-tools")
-    async def list_ai_tools() -> dict[str, object]:
+    async def list_ai_tools(
+        x_mh_device_id: str | None = Header(default=None),
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        _authenticate_http(x_mh_device_id, authorization)
         return {"tools": app.state.ai_tools.list_tools()}
 
     class AIConsultBody(BaseModel):
@@ -980,7 +984,12 @@ def build_live_host_app(
         open_browser: bool = True
 
     @app.post("/api/ai-tools/consult")
-    async def consult_ai_tool(body: AIConsultBody) -> dict[str, object]:
+    async def consult_ai_tool(
+        body: AIConsultBody,
+        x_mh_device_id: str | None = Header(default=None),
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        _authenticate_http(x_mh_device_id, authorization)
         if not body.prompt.strip():
             return app.state.ai_tools.open_in_browser(body.tool_id)
         return await asyncio.to_thread(
@@ -991,11 +1000,20 @@ def build_live_host_app(
         )
 
     @app.post("/mcp")
-    async def mcp_jsonrpc(payload: dict[str, object]) -> dict[str, object]:
+    async def mcp_jsonrpc(
+        payload: dict[str, object],
+        x_mh_device_id: str | None = Header(default=None),
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        _authenticate_http(x_mh_device_id, authorization)
         return await app.state.mcp.handle_jsonrpc(payload)
 
     @app.get("/api/system-health")
-    async def get_system_health() -> dict[str, object]:
+    async def get_system_health(
+        x_mh_device_id: str | None = Header(default=None),
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        _authenticate_http(x_mh_device_id, authorization)
         import psutil
         from .config import APP_VERSION
         res = await service.execute_action(
@@ -1013,7 +1031,11 @@ def build_live_host_app(
         }
 
     @app.get("/api/logs")
-    async def get_audit_logs() -> dict[str, object]:
+    async def get_audit_logs(
+        x_mh_device_id: str | None = Header(default=None),
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        _authenticate_http(x_mh_device_id, authorization)
         entries: list[str] = []
         try:
             log_p = Path(service.audit.log_path)
@@ -1024,7 +1046,12 @@ def build_live_host_app(
         return {"logs": entries}
 
     @app.get("/api/files/browse")
-    async def browse_approved_files(path: str = "Desktop") -> dict[str, object]:
+    async def browse_approved_files(
+        path: str = "Desktop",
+        x_mh_device_id: str | None = Header(default=None),
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        _authenticate_http(x_mh_device_id, authorization)
         res = await service.execute_action(
             ActionRequest(request_id="browse-files", action="file_list", params={"path": path})
         )
@@ -1071,19 +1098,38 @@ def build_live_host_app(
         return {"ok": True, "filename": dest_path.name, "path": str(dest_path), "bytes": len(raw)}
 
     @app.get("/api/pairing/history")
-    async def get_pairing_history() -> dict[str, object]:
+    async def get_pairing_history(
+        x_mh_device_id: str | None = Header(default=None),
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        _authenticate_http(x_mh_device_id, authorization)
         return {"history": pairing.list_history()}
 
     @app.post("/api/pairing/{device_id}/unpair")
-    async def unpair_device_http(device_id: str) -> dict[str, object]:
+    async def unpair_device_http(
+        device_id: str,
+        x_mh_device_id: str | None = Header(default=None),
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        _authenticate_http(x_mh_device_id, authorization)
         return {"ok": pairing.unpair_device(device_id), "device_id": device_id}
 
     @app.post("/api/pairing/{device_id}/block")
-    async def block_device_http(device_id: str) -> dict[str, object]:
+    async def block_device_http(
+        device_id: str,
+        x_mh_device_id: str | None = Header(default=None),
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        _authenticate_http(x_mh_device_id, authorization)
         return {"ok": pairing.block_device(device_id), "device_id": device_id}
 
     @app.post("/api/pairing/{device_id}/unblock")
-    async def unblock_device_http(device_id: str) -> dict[str, object]:
+    async def unblock_device_http(
+        device_id: str,
+        x_mh_device_id: str | None = Header(default=None),
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        _authenticate_http(x_mh_device_id, authorization)
         return {"ok": pairing.unblock_device(device_id), "device_id": device_id}
 
     @app.post("/devices/{target_device_id}/wake")

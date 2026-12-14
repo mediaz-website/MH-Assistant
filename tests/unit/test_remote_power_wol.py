@@ -81,7 +81,13 @@ def test_live_host_wake_endpoints_require_auth():
     client = TestClient(app)
 
     # Power profile endpoint returns valid schema
-    prof = client.get("/api/power-profile")
+    prof = client.get(
+        "/api/power-profile",
+        headers={
+            "X-MH-Device-Id": "android-1",
+            "Authorization": f"Bearer {token}",
+        },
+    )
     assert prof.status_code == 200
     assert prof.json()["host_id"] == "hp-test"
 
