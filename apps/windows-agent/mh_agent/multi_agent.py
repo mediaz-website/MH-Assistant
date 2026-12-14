@@ -64,8 +64,8 @@ class SpecialistProfile:
 SPECIALIST_PROFILES: dict[str, SpecialistProfile] = {
     "ComputerOperatorAgent": SpecialistProfile(
         name="ComputerOperatorAgent",
-        scope="Windows apps, windows, processes, GUI input and system status",
-        allowed_tools=("system_status", "list_windows", "launch_app", "close_app", "focus_window", "gui_input", "read_screen"),
+        scope="Windows apps, windows, processes, GUI input, app capability discovery and system status",
+        allowed_tools=("system_status", "list_windows", "launch_app", "close_app", "focus_window", "gui_input", "read_screen", "run_skill"),
     ),
     "BrowserResearchAgent": SpecialistProfile(
         name="BrowserResearchAgent",

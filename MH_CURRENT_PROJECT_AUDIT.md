@@ -2,7 +2,7 @@
 
 **Audit Date:** 2026-12-14  
 **Repository:** c:\Antigravity projects\mh-computer-assistant  
-**Verified Baseline:** `10 passed` (`test_real_desktop_capture.py` + Phase 5 tests), `90 passed, 1 failed, 1 warning in 40.12s` (full suite)
+**Verified Baseline:** Practical Exams 1–3 (`19/19`, `6/6`, `15/15` subtasks), Targeted (`8 passed`), Full Suite (`90 passed, 1 failed, 1 warning in 109.54s`)
 
 ---
 
@@ -33,5 +33,6 @@
 - **Phase 4 E2E + Live Tracker & Result Actions Fix (`test_phase4_multi_agent_e2e.py`, `test_phase4_chat_progress_fix.py`):** `6 passed, 1 warning in 10.11s` (`exit code 0`; animated `_TaskTrackerCard` status transitions, grouped specialist agent steps, real `AutonomousAIAgent` 3-file execution, `verify_task_completion` partial-completion gate, authenticated `/api/task/view` & `/api/task/correct`, and `APP_VERSION = "2.30"`).
 - **Phase 3 E2E (`test_phase3_e2e_workflows.py`):** `8 passed`
 - **Real Desktop Capture (`test_real_desktop_capture.py`):** Fixed `getcolors(maxcolors=4096)` returning `None` on >4096-color desktop screenshots by using `sample.getcolors(maxcolors=sample.width * sample.height)` with `set(sample.getdata())` fallback + non-flat `extrema` range check and blank/2-color placeholder rejection test (`4 passed in targeted run`).
-- **Full Regression Suite (`pytest -q`):** **`90 passed, 1 failed, 1 warning in 40.12s`** (remaining 1 failure is `test_real_mss_and_imagegrab_capture_active_desktop` at `ImageGrab.grab(all_screens=False)` raising `OSError: screen grab failed` when the Windows display locks/transitions; `MssCaptureBackend` passed).
+- **Phase 0–5 Master Practical Examination (`MH_PRACTICAL_EXAM_MASTER_REPORT.md`):** Exam 1 (`19/19`), Exam 2 (`6/6`), Exam 3 (`15/15` subtasks across 6 specialists) all passed after fixing 7 defects (`DEFECT-01..07` in `multi_agent.py`, `computer_operator.py`, `command_router.py`, `task_lifecycle.py`, `memory_engine.py`).
+- **Full Regression Suite (`pytest -q`):** **`90 passed, 1 failed, 1 warning in 109.54s`** (remaining 1 failure is `test_real_mss_and_imagegrab_capture_active_desktop` at `ImageGrab.grab(all_screens=False)` raising `OSError: screen grab failed` when the Windows display locks/transitions; `MssCaptureBackend` passed).
 - **Real Desktop Acceptance Audit (2026-12-14):** Tasks 1, 2, 3, 4, 5 (Library OOXML/PDF), 7, 9, 10 **Real Desktop Verified** (Chrome launch, `os.startfile` View, Correction + `.mh_backups` backup, `pytest` coding run, real screenshot `52,426 B`); Task 6 Playwright DOM navigation **Blocked** (`ms-playwright` browser binary not installed); Native MS Office & Adobe apps **Blocked** (not installed on laptop).

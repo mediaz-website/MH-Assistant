@@ -169,7 +169,7 @@ class DialogGuard:
                 action="safe_dismiss",
                 message=f"Unexpected popup detected ('{title}'). Safe dismiss or report.",
             )
-        if combined.strip():
+        if any(k in combined for k in ("popup", "dialog", "confirm", "prompt", "alert", "unknown", "retry", "abort", "allow", "deny")):
             return DialogDecision(
                 detected=True,
                 kind="unknown_dialog",

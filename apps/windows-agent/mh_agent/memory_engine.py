@@ -170,8 +170,8 @@ class BackgroundMemoryWorker:
 
     def flush(self, timeout: float = 2.0) -> None:
         deadline = time.time() + timeout
-        while not self._q.empty() and time.time() < deadline:
-            time.sleep(0.02)
+        while self._q.unfinished_tasks > 0 and time.time() < deadline:
+            time.sleep(0.01)
 
     def stop(self) -> None:
         self._stop_event.set()
