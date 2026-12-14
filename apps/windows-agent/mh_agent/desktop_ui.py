@@ -2448,6 +2448,26 @@ class MHDesktopWindow(QMainWindow):
                             task_manager=task_mgr,
                         )
                     hybrid = self._hybrid_engine
+                    from .multi_agent import MainAgentCoordinator
+
+                    if not hasattr(self, "_main_coordinator") or self._main_coordinator is None:
+                        self._main_coordinator = MainAgentCoordinator(
+                            hybrid.local_engine,
+                            task_manager=task_mgr,
+                        )
+                    decomposed = self._main_coordinator.decompose_goal(q)
+                    if len(decomposed) > 1:
+                        deliv = await self._main_coordinator.execute_objective(
+                            q,
+                            context={"pc_context": pc_ctx},
+                            subtasks=decomposed,
+                        )
+                        for ev in task_mgr.list_events(task_id=deliv.task_id, limit=20):
+                            self_w.progress_ev.emit(ev)
+                        if deliv.verified:
+                            return deliv.summary
+                        return deliv.clarification_question or deliv.summary
+
                     decision = hybrid.router.classify(q, language_mode=selected_lang)
                     if decision.route in {RouteKind.DIRECT_LOCAL, RouteKind.CLARIFY} or MHAPIProvider().is_configured():
                         ctx = await hybrid.submit_and_run(

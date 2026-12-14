@@ -1251,12 +1251,18 @@ def build_live_host_app(
         return HTMLResponse(WEB_CONSOLE_HTML)
 
     from .hybrid_engine import build_default_hybrid_engine
+    from .multi_agent import MainAgentCoordinator, SubtaskSpec
     from .task_lifecycle import CorrectionEngine, StructuredTaskResult, ViewActionHandler
 
     hybrid_engine = build_default_hybrid_engine(service.router, service.audit)
     correction_engine = CorrectionEngine(service.router)
+    main_coordinator = MainAgentCoordinator(
+        hybrid_engine.local_engine,
+        task_manager=hybrid_engine.task_manager,
+    )
     app.state.hybrid_engine = hybrid_engine
     app.state.correction_engine = correction_engine
+    app.state.main_coordinator = main_coordinator
 
     def _build_artifact_from_ctx(ctx: Any) -> StructuredTaskResult:
         files_created: list[str] = []
@@ -1302,6 +1308,52 @@ def build_live_host_app(
             "task": ctx.to_dict(),
             "result_artifact": artifact.to_dict(),
             "usage": hybrid_engine.usage.snapshot(),
+        }
+
+    @app.post("/api/agent/objective")
+    async def agent_objective(
+        body: dict[str, Any],
+        x_device_id: str | None = Header(default=None),
+        x_device_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if not verify_or_enroll(x_device_id or "", x_device_token or ""):
+            raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
+        goal = str(body.get("goal") or "").strip()
+        raw_subs = body.get("subtasks")
+        subtasks = (
+            [SubtaskSpec(**s) for s in raw_subs]
+            if isinstance(raw_subs, list)
+            else None
+        )
+        deliv = await main_coordinator.execute_objective(goal, context=body, subtasks=subtasks)
+        files_created = [
+            str(h.data["path"])
+            for h in deliv.handoffs
+            if isinstance(h.data, dict) and h.data.get("path")
+        ]
+        art = StructuredTaskResult(
+            task_id=deliv.task_id,
+            command=goal,
+            status="verified" if deliv.verified else deliv.status,
+            summary=deliv.summary,
+            completed_steps=[h.subtask_id for h in deliv.handoffs if h.status == "completed"],
+            files_created=files_created,
+            verification_results={"verified": deliv.verified, "specialists_used": deliv.specialists_used},
+        )
+        correction_engine.register_task(art)
+        events = hybrid_engine.task_manager.list_events(task_id=deliv.task_id, limit=50)
+        return {
+            "deliverable": {
+                "task_id": deliv.task_id,
+                "status": deliv.status,
+                "summary": deliv.summary,
+                "specialists_used": deliv.specialists_used,
+                "verified": deliv.verified,
+                "tokens_used": deliv.tokens_used,
+                "clarification_question": deliv.clarification_question,
+            },
+            "result_artifact": art.to_dict(),
+            "events": events,
         }
 
     @app.post("/api/task/view")

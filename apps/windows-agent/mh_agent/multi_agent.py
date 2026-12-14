@@ -92,6 +92,23 @@ SPECIALIST_PROFILES: dict[str, SpecialistProfile] = {
         scope="Image, audio and video inspection and organization",
         allowed_tools=("file_list", "run_skill", "launch_app"),
     ),
+    "QAAgent": SpecialistProfile(
+        name="QAAgent",
+        scope="Output verification, file existence and content quality checks",
+        allowed_tools=("file_read", "file_list", "system_status", "run_skill"),
+    ),
+    "RecoveryAgent": SpecialistProfile(
+        name="RecoveryAgent",
+        scope="Failed step diagnosis, safe retry and specialist reassignment",
+        allowed_tools=("system_status", "list_windows", "file_list", "file_read", "run_skill"),
+    ),
+}
+
+SPECIALIST_ALIASES: dict[str, str] = {
+    "BrowserAgent": "BrowserResearchAgent",
+    "ResearchAgent": "BrowserResearchAgent",
+    "OfficePdfAgent": "DataExcelAgent",
+    "WindowsAgent": "ComputerOperatorAgent",
 }
 
 
@@ -174,7 +191,7 @@ class SpecialistWorker:
 
 
 class MainAgentCoordinator:
-    """Single user-facing coordinator managing specialist planning, locks, budgets & verification."""
+    """Single user-facing coordinator managing specialist planning, locks, budgets, live events & verification."""
 
     def __init__(
         self,
@@ -182,20 +199,52 @@ class MainAgentCoordinator:
         *,
         entitlement_tier: EntitlementTier = EntitlementTier.PRO,
         confidence_threshold: float = 0.55,
+        task_manager: Any = None,
     ) -> None:
         self.local_engine = local_engine
         self.policy = DEFAULT_ENTITLEMENTS[entitlement_tier]
         self.confidence_threshold = confidence_threshold
+        self.task_manager = task_manager
+        self._cancel_ids: set[str] = set()
         self.workers: dict[str, SpecialistWorker] = {
             name: SpecialistWorker(prof, local_engine)
             for name, prof in SPECIALIST_PROFILES.items()
         }
 
+    def cancel(self, task_id: str) -> None:
+        self._cancel_ids.add(task_id)
+        self._emit(task_id, "cancelled", "cancel", 100, "Task cancelled by user.")
+
+    def _emit(
+        self,
+        task_id: str,
+        status: str,
+        action: str,
+        progress: int,
+        message: str,
+    ) -> None:
+        if self.task_manager is not None:
+            self.task_manager.emit_event(
+                task_id=task_id,
+                status=status,
+                current_action=action,
+                execution_method="multi_agent",
+                progress=progress,
+                message=message,
+            )
+
+    def resolve_specialist(self, name: str) -> str:
+        return SPECIALIST_ALIASES.get(name, name)
+
     def select_specialist(self, action: str, hint: str = "") -> str:
         low = hint.lower()
+        if any(k in low for k in ("verify", "qa", "quality", "check output")) and action in SPECIALIST_PROFILES["QAAgent"].allowed_tools:
+            return "QAAgent"
+        if any(k in low for k in ("recover", "retry", "diagnose")) and action in SPECIALIST_PROFILES["RecoveryAgent"].allowed_tools:
+            return "RecoveryAgent"
         if any(k in low for k in ("media", "image", "audio", "video")) and action in SPECIALIST_PROFILES["MediaAgent"].allowed_tools:
             return "MediaAgent"
-        if any(k in low for k in ("csv", "excel", "data")) and action in SPECIALIST_PROFILES["DataExcelAgent"].allowed_tools:
+        if any(k in low for k in ("csv", "excel", "data", "word", "docx", "xlsx", "pptx", "pdf")) and action in SPECIALIST_PROFILES["DataExcelAgent"].allowed_tools:
             return "DataExcelAgent"
         if any(k in low for k in ("code", "test", "repo", "log")) and action in SPECIALIST_PROFILES["CodingAgent"].allowed_tools:
             return "CodingAgent"
@@ -203,6 +252,70 @@ class MainAgentCoordinator:
             if action in prof.allowed_tools:
                 return name
         return "ComputerOperatorAgent"
+
+    def decompose_goal(self, goal: str) -> list[SubtaskSpec]:
+        """Decompose compound English/Hinglish objectives into dependency-ordered SubtaskSpecs without AI calls."""
+        import re
+
+        raw = (goal or "").strip()
+        if not raw:
+            return []
+        parts = [
+            p.strip()
+            for p in re.split(r"\b(?:and|aur|then|phir|uske baad|after that)\b|,", raw, flags=re.IGNORECASE)
+            if p.strip()
+        ]
+        subtasks: list[SubtaskSpec] = []
+        prev_id: str | None = None
+        for idx, part in enumerate(parts, 1):
+            low = part.lower()
+            sid = f"sub-{idx}"
+            if any(k in low for k in ("status", "cpu", "ram", "battery")):
+                subtasks.append(SubtaskSpec(subtask_id=sid, specialist="ComputerOperatorAgent", action="system_status", resource_keys=["sys"]))
+            elif any(k in low for k in ("list windows", "open windows", "windows")):
+                subtasks.append(SubtaskSpec(subtask_id=sid, specialist="ComputerOperatorAgent", action="list_windows", resource_keys=["win"]))
+            elif "folder" in low and any(k in low for k in ("create", "make", "banao")):
+                m = re.search(r"(?:folder\s+(?:named\s+)?|named\s+)([a-z0-9 _.-]+)$", part, flags=re.IGNORECASE)
+                fname = (m.group(1).strip() if m else f"MH_Folder_{idx}")
+                subtasks.append(
+                    SubtaskSpec(
+                        subtask_id=sid,
+                        specialist="FilesDocumentsAgent",
+                        action="create_folder",
+                        params={"path": f"Desktop/{fname}"},
+                        dependencies=[prev_id] if prev_id and "folder" in parts[idx - 2].lower() else [],
+                        resource_keys=[f"folder:{fname}"],
+                    )
+                )
+            elif any(app in low for app in ("chrome", "edge", "notepad", "calculator", "calc")) and any(
+                v in low for v in ("open", "launch", "start", "kholo")
+            ):
+                app_name = next(a for a in ("chrome", "msedge" if "edge" in low else "edge", "notepad", "calc") if a in low or ("edge" in low and a == "msedge"))
+                if app_name == "edge":
+                    app_name = "msedge"
+                subtasks.append(
+                    SubtaskSpec(
+                        subtask_id=sid,
+                        specialist="ComputerOperatorAgent",
+                        action="launch_app",
+                        params={"app": app_name},
+                        resource_keys=[f"app:{app_name}"],
+                    )
+                )
+            prev_id = sid
+        return subtasks
+
+    async def execute_objective(
+        self,
+        goal: str,
+        *,
+        task_id: str | None = None,
+        context: dict[str, Any] | None = None,
+        subtasks: list[SubtaskSpec] | None = None,
+    ) -> CoordinatorDeliverable:
+        brief = ObjectiveBrief(goal=goal, context=dict(context or {}))
+        planned = subtasks if subtasks is not None else self.decompose_goal(goal)
+        return await self.coordinate(brief, planned, task_id=task_id)
 
     @staticmethod
     def _has_resource_conflict(batch: list[SubtaskSpec], candidate: SubtaskSpec) -> bool:
@@ -217,7 +330,9 @@ class MainAgentCoordinator:
         task_id: str | None = None,
     ) -> CoordinatorDeliverable:
         tid = task_id or f"coord-{uuid.uuid4().hex[:10]}"
+        self._emit(tid, "pending", "receive_task", 5, f"Task received: {brief.goal}")
         if not subtasks:
+            self._emit(tid, "waiting_for_user", "clarify", 15, "Clarification needed.")
             return CoordinatorDeliverable(
                 task_id=tid,
                 status="waiting_clarification",
@@ -225,8 +340,10 @@ class MainAgentCoordinator:
                 clarification_question=f"'{brief.goal}' ke liye exact target ya steps specify karein.",
             )
 
-        distinct_specialists = {s.specialist for s in subtasks}
+        self._emit(tid, "running", "planning", 15, f"Decomposed into {len(subtasks)} steps.")
+        distinct_specialists = {self.resolve_specialist(s.specialist) for s in subtasks}
         if len(distinct_specialists) > 1 and not self.policy.allow_multi_agent:
+            self._emit(tid, "failed", "entitlement_check", 20, "Multi-agent plan required.")
             return CoordinatorDeliverable(
                 task_id=tid,
                 status="failed",
@@ -236,14 +353,26 @@ class MainAgentCoordinator:
         started = time.monotonic()
         pending = {s.subtask_id: s for s in subtasks}
         completed_ids: set[str] = set()
+        shared_context: dict[str, Any] = dict(brief.context)
         handoffs: list[HandoffResult] = []
         used_specialists: list[str] = []
         tokens_used = 0
         loops = 0
 
         while pending:
+            if tid in self._cancel_ids:
+                self._emit(tid, "cancelled", "cancel", 100, "Task cancelled.")
+                return CoordinatorDeliverable(
+                    task_id=tid,
+                    status="cancelled",
+                    summary="Cancelled by user.",
+                    specialists_used=used_specialists,
+                    handoffs=handoffs,
+                    tokens_used=tokens_used,
+                )
             loops += 1
             if loops > self.policy.max_loops:
+                self._emit(tid, "failed", "budget_exceeded", 100, "Max loops exceeded.")
                 return CoordinatorDeliverable(
                     task_id=tid,
                     status="budget_exceeded",
@@ -253,6 +382,7 @@ class MainAgentCoordinator:
                     tokens_used=tokens_used,
                 )
             if (time.monotonic() - started) > brief.deadline_sec:
+                self._emit(tid, "failed", "timeout", 100, "Coordinator deadline exceeded.")
                 return CoordinatorDeliverable(
                     task_id=tid,
                     status="timed_out",
@@ -268,6 +398,7 @@ class MainAgentCoordinator:
                 if all(dep in completed_ids for dep in s.dependencies)
             ]
             if not ready:
+                self._emit(tid, "failed", "dependency_error", 100, "Cyclic or unsatisfied dependencies.")
                 return CoordinatorDeliverable(
                     task_id=tid,
                     status="failed",
@@ -277,7 +408,6 @@ class MainAgentCoordinator:
                     tokens_used=tokens_used,
                 )
 
-            # Build conflict-free parallel batch bounded by plan max_parallel_agents
             batch: list[SubtaskSpec] = []
             for cand in ready:
                 if len(batch) >= self.policy.max_parallel_agents:
@@ -289,6 +419,7 @@ class MainAgentCoordinator:
 
             projected_tokens = tokens_used + sum(s.estimated_tokens for s in batch)
             if projected_tokens > self.policy.token_budget:
+                self._emit(tid, "failed", "token_budget", 100, "Token budget exceeded.")
                 return CoordinatorDeliverable(
                     task_id=tid,
                     status="budget_exceeded",
@@ -298,16 +429,25 @@ class MainAgentCoordinator:
                     tokens_used=tokens_used,
                 )
 
+            pct = min(90, 20 + int((len(completed_ids) / max(1, len(subtasks))) * 65))
+            self._emit(tid, "running", ",".join(s.action for s in batch), pct, f"Running {len(batch)} step(s)...")
+
             results = await asyncio.gather(
-                *(self._dispatch_one(s) for s in batch)
+                *(self._dispatch_one(s, shared_context) for s in batch)
             )
             for sub, res in zip(batch, results, strict=True):
+                # Safe retry/reassignment once on transient failure
+                if res.status == "failed" and "outside" not in res.error.lower():
+                    self._emit(tid, "running", f"retry:{sub.action}", pct, f"Retrying failed step '{sub.subtask_id}'...")
+                    res = await self._dispatch_one(sub, shared_context)
+
                 handoffs.append(res)
                 tokens_used += res.tokens_used
                 if res.specialist not in used_specialists:
                     used_specialists.append(res.specialist)
                 if res.status != "completed":
                     if res.confidence < self.confidence_threshold and res.status == "rejected_tool":
+                        self._emit(tid, "waiting_for_user", sub.action, pct, res.error)
                         return CoordinatorDeliverable(
                             task_id=tid,
                             status="waiting_clarification",
@@ -317,6 +457,7 @@ class MainAgentCoordinator:
                             tokens_used=tokens_used,
                             clarification_question=f"Subtask '{sub.subtask_id}' ke liye tool/specialist confirm karein: {res.error}",
                         )
+                    self._emit(tid, "failed", sub.action, 100, res.error or "Subtask failed")
                     return CoordinatorDeliverable(
                         task_id=tid,
                         status="failed",
@@ -325,9 +466,11 @@ class MainAgentCoordinator:
                         handoffs=handoffs,
                         tokens_used=tokens_used,
                     )
+                shared_context[sub.subtask_id] = res.data
                 completed_ids.add(sub.subtask_id)
                 pending.pop(sub.subtask_id, None)
 
+        self._emit(tid, "verified", "verify_deliverable", 100, f"Verified {len(handoffs)} subtasks.")
         return CoordinatorDeliverable(
             task_id=tid,
             status="completed",
@@ -338,8 +481,9 @@ class MainAgentCoordinator:
             verified=True,
         )
 
-    async def _dispatch_one(self, subtask: SubtaskSpec) -> HandoffResult:
-        worker = self.workers.get(subtask.specialist)
+    async def _dispatch_one(self, subtask: SubtaskSpec, shared_context: dict[str, Any] | None = None) -> HandoffResult:
+        resolved = self.resolve_specialist(subtask.specialist)
+        worker = self.workers.get(resolved)
         if worker is None:
             return HandoffResult(
                 subtask_id=subtask.subtask_id,

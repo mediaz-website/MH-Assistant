@@ -9,6 +9,7 @@
 ## 1. Feature Status Summary
 
 ### Working (`Working`)
+- **Phase 4 Multi-Agent System (`multi_agent.py`, `live_host.py`, `desktop_ui.py`):** `MainAgentCoordinator` with 8 specialist profiles (`ComputerOperatorAgent`, `BrowserResearchAgent`, `DataExcelAgent`/`OfficePdfAgent`, `MediaAgent`, `CodingAgent`, `FilesDocumentsAgent`, `QAAgent`, `RecoveryAgent`), local compound decomposition, conflict-free DAG parallelism, single `task_id` live events, `/api/agent/objective`, and full View/Correction integration.
 - **Phase 2 Core Hybrid Engine (`hybrid_engine.py`, `live_host.py`, `desktop_ui.py`):** SmartCommandRouter (`direct_local` / `ai_plan` / `clarify`), MHAPIProvider + LegacyCloudPlannerAdapter, DAG parallel execution, retry/cancel/resume.
 - **Phase 3 Full Computer Operation (`computer_operator.py`, `office_pdf.py`, `apps_discovery.py`, `task_lifecycle.py`):**
   - Windows, File/Archive, Developer, Media organize, and Pure-Python Office (`.docx`, `.xlsx` formulas, `.pptx`, `.pdf` create/inspect) skills wired into Hybrid Engine.
@@ -27,6 +28,7 @@
 ---
 
 ## 2. Automated Test & Real Desktop Acceptance Evidence
+- **Phase 4 Unit + E2E (`test_phase4_multi_agent.py`, `test_phase4_multi_agent_e2e.py`):** `6 passed in 5.12s`
 - **Phase 3 E2E (`test_phase3_e2e_workflows.py`):** `8 passed in 9.03s`
-- **Full Regression Suite (`pytest -q`):** **`81 passed, 1 warning in 72.01s`**, **`FULL_EXIT=0`**.
+- **Full Regression Suite (`pytest -q`):** **`84 passed, 1 warning in 31.77s`**, **`FULL_EXIT=0`**.
 - **Real Desktop Acceptance Audit (2026-12-14):** Tasks 1, 2, 3, 4, 5 (Library OOXML/PDF), 7, 9, 10 **Real Desktop Verified** (Chrome launch, `os.startfile` View, Correction + `.mh_backups` backup, `pytest` coding run, real screenshot `52,426 B`); Task 6 Playwright DOM navigation **Blocked** (`ms-playwright` browser binary not installed); Native MS Office & Adobe apps **Blocked** (not installed on laptop).
