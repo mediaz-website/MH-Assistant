@@ -10,7 +10,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 /// Downloads the latest APK with streaming % progress, validates it, and launches installer.
 class AppUpdateService {
-  static const String appVersion = '2.28';
+  static const String appVersion = '2.32';
   static const String defaultRelayUrl = 'wss://relay.mediazhub.com';
   static const String cloudflareHttpBase = 'https://relay.mediazhub.com';
 
@@ -66,12 +66,40 @@ class AppUpdateService {
       }
     } catch (_) {}
   }
+  // Fallback: query Cloudflare Relay update-hub for live host LAN URL + version
+  final hubInfo = await resolveUpdateInfoFromRelay();
+  if (hubInfo.isNotEmpty) {
+    anyReachable = true;
+    final remoteVer = (hubInfo['version'] ?? '').toString();
+    final apkAvail = hubInfo['apk_available'] == true;
+    final apkUrl = (hubInfo['apk_url'] ?? '').toString();
+    final lanUrl = (hubInfo['lan_url'] ?? '').toString();
+    final resolvedUrl = apkUrl.isNotEmpty
+        ? apkUrl
+        : (lanUrl.isNotEmpty ? '${relayToHttpBase(lanUrl)}/api/app-update.apk' : '');
+    if (remoteVer.isNotEmpty) latestSeenVersion = remoteVer;
+    if (apkAvail &&
+        resolvedUrl.isNotEmpty &&
+        (remoteVer.isEmpty || isNewerVersion(remoteVer, appVersion))) {
+      return {
+        'updateAvailable': true,
+        'reachable': true,
+        'remoteVersion': remoteVer.isNotEmpty ? remoteVer : appVersion,
+        'apkUrl': resolvedUrl,
+        'message': remoteVer.isNotEmpty
+            ? 'New update available: v$remoteVer'
+            : 'New update available on PC host',
+      };
+    }
+  }
   return {
     'updateAvailable': false,
     'reachable': anyReachable,
     'remoteVersion': latestSeenVersion,
     'apkUrl': '',
-    'message': 'Already Updated (v$appVersion)',
+    'message': anyReachable
+        ? 'Already Updated (v$appVersion)'
+        : 'Update server unreachable. Connect to PC or same Wi-Fi and try again.',
   };
   }
 
@@ -89,8 +117,8 @@ class AppUpdateService {
     return trimmed;
   }
 
-  /// Query Cloudflare Relay (`update-hub`) for the live host LAN URL serving the latest APK.
-  static Future<String?> resolveUpdateUrlFromRelay({
+  /// Query Cloudflare Relay (`update-hub`) for full update info map.
+  static Future<Map<String, dynamic>> resolveUpdateInfoFromRelay({
     String relayUrl = defaultRelayUrl,
   }) async {
     WebSocketChannel? ch;
@@ -133,16 +161,24 @@ class AppUpdateService {
       final info = await completer.future
           .timeout(const Duration(seconds: 5), onTimeout: () => {});
       await sub.cancel();
-      final apkUrl = (info['apk_url'] as String?) ?? '';
-      if (apkUrl.isNotEmpty) return apkUrl;
-      final lanUrl = (info['lan_url'] as String?) ?? '';
-      if (lanUrl.isNotEmpty) return '${relayToHttpBase(lanUrl)}/api/app-update.apk';
-      return null;
+      return info;
     } catch (_) {
-      return null;
+      return {};
     } finally {
       await ch?.sink.close();
     }
+  }
+
+  /// Query Cloudflare Relay (`update-hub`) for the live host LAN URL serving the latest APK.
+  static Future<String?> resolveUpdateUrlFromRelay({
+    String relayUrl = defaultRelayUrl,
+  }) async {
+    final info = await resolveUpdateInfoFromRelay(relayUrl: relayUrl);
+    final apkUrl = (info['apk_url'] as String?) ?? '';
+    if (apkUrl.isNotEmpty) return apkUrl;
+    final lanUrl = (info['lan_url'] as String?) ?? '';
+    if (lanUrl.isNotEmpty) return '${relayToHttpBase(lanUrl)}/api/app-update.apk';
+    return null;
   }
 
   static Future<String> downloadAndInstallUpdate(
@@ -175,7 +211,7 @@ class AppUpdateService {
     try {
       final request = http.Request('GET', uri);
       final response =
-          await client.send(request).timeout(const Duration(seconds: 60));
+          await client.send(request).timeout(const Duration(seconds: 10));
       if (response.statusCode != 200) {
         throw Exception(
           'Host returned HTTP ${response.statusCode}. Use your Windows PC LAN URL (e.g. http://192.168.1.5:8765).',

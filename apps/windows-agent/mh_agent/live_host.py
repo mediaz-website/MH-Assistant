@@ -1665,6 +1665,7 @@ async def _update_hub_loop(app: FastAPI, relay_url: str) -> None:
                                 payload={
                                     "host_id": pairing.host_id,
                                     "host_name": pairing.host_name,
+                                    "version": APP_VERSION,
                                     "lan_url": lan_url,
                                     "apk_available": apk_p is not None,
                                     "apk_url": f"{lan_url}/api/app-update.apk" if apk_p else "",

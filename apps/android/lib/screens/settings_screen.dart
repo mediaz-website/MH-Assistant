@@ -63,17 +63,40 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _updateProgress = 0.0;
     });
     try {
-      final check = await AppUpdateService.checkForUpdate();
+      final check = await AppUpdateService.checkForUpdate(
+        hostUrl: widget.suggestedUpdateUrl,
+      );
       if (check['updateAvailable'] == true) {
-        await AppUpdateService.downloadAndInstallUpdate(
-          null,
+        try {
+          await AppUpdateService.downloadAndInstallUpdate(
+            widget.suggestedUpdateUrl,
+            fallbackUrl: (check['apkUrl'] ?? '').toString(),
+            onProgress: (p) {
+              if (mounted) setState(() => _updateProgress = p);
+            },
+          );
+        } catch (httpErr) {
+          if (widget.isConnected && widget.onRelayUpdate != null) {
+            await widget.onRelayUpdate!(
+              onProgress: (p) {
+                if (mounted) setState(() => _updateProgress = p);
+              },
+            );
+          } else {
+            rethrow;
+          }
+        }
+      } else if (check['reachable'] != true &&
+          widget.isConnected &&
+          widget.onRelayUpdate != null) {
+        await widget.onRelayUpdate!(
           onProgress: (p) {
             if (mounted) setState(() => _updateProgress = p);
           },
         );
       } else {
         if (mounted) {
-          setState(() => _alreadyUpdated = true);
+          setState(() => _alreadyUpdated = check['reachable'] == true);
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(
