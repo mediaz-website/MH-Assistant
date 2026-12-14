@@ -606,7 +606,7 @@ class VoiceOrbWidget(QWidget):
 class MHDesktopWindow(QMainWindow):
     """MH Assistant Monochrome 3D-Style Desktop Dashboard."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, start_bridge_on_init: bool = True, skip_os_hooks: bool = False) -> None:
         super().__init__()
         self.setWindowTitle("MH Assistant — Intelligent Remote Control")
         self.setMinimumSize(900, 650)
@@ -640,39 +640,29 @@ class MHDesktopWindow(QMainWindow):
         self._user_mic_muted = False
         self._user_tts_rate = 0
         self._seen_operator_ids: set[str] = set()
-        if not is_windows_autostart_enabled():
-            set_windows_autostart(True)
-        try:
-            import ctypes as _ct
+        if not skip_os_hooks:
+            if not is_windows_autostart_enabled():
+                set_windows_autostart(True)
+            try:
+                import ctypes as _ct
 
-            if _ct.windll.shell32.IsUserAnAdmin():
-                if not is_prelogin_service_running():
+                if _ct.windll.shell32.IsUserAnAdmin() and not is_prelogin_service_running():
                     install_prelogin_service(start_now=True)
-            elif not is_prelogin_service_installed():
-                flag_file = Path(os.environ.get("LOCALAPPDATA", ".")) / "MH-Assistant" / "prelogin_uac_prompted.flag"
-                if not flag_file.exists():
-                    flag_file.parent.mkdir(parents=True, exist_ok=True)
-                    flag_file.write_text("1", encoding="utf-8")
-                    if getattr(sys, "frozen", False):
-                        _ct.windll.shell32.ShellExecuteW(None, "runas", sys.executable, "--install-service", None, 0)
-                    else:
-                        _launcher = str(Path(__file__).resolve().parents[1] / "launch_desktop.py")
-                        _ct.windll.shell32.ShellExecuteW(
-                            None, "runas", sys.executable, f'"{_launcher}" --install-service', None, 0
-                        )
-        except Exception:
-            pass
+            except Exception:
+                pass
 
         self._setup_styles()
         self._build_ui()
-        self._setup_tray()
-        self._setup_activation_server()
+        if not skip_os_hooks:
+            self._setup_tray()
+            self._setup_activation_server()
 
         self._status_timer = QTimer(self)
         self._status_timer.timeout.connect(self._refresh_status)
         self._status_timer.start(1500)
 
-        self.start_bridge()
+        if start_bridge_on_init:
+            self.start_bridge()
 
     def _setup_styles(self) -> None:
         self.setStyleSheet(FIGMA_DARK_QSS)
@@ -3249,9 +3239,20 @@ class MHDesktopWindow(QMainWindow):
                 "\n".join(f"{e['ts']} | {e['event']} | {e.get('details', '')}" for e in admin_entries)
             )
 
-    def _quit_app(self) -> None:
+    def shutdown(self) -> None:
+        """Cleanly stop background timers, bridge thread, tray icon, and local IPC server."""
+        for timer in self.findChildren(QTimer):
+            timer.stop()
+        if hasattr(self, "_activation_server"):
+            self._activation_server.close()
         self.stop_bridge()
-        self.tray.hide()
+        if getattr(self, "_bridge_thread", None) is not None and self._bridge_thread.isRunning():
+            self._bridge_thread.wait(3000)
+        if hasattr(self, "tray"):
+            self.tray.hide()
+
+    def _quit_app(self) -> None:
+        self.shutdown()
         QApplication.quit()
 
     def closeEvent(self, event) -> None:  # type: ignore[override]

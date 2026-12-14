@@ -152,14 +152,19 @@ def test_phase10_launch_audit_and_ui_smoke(monkeypatch: pytest.MonkeyPatch) -> N
     wiz = OnboardingWizardDialog()
     wiz.close()
 
-    win = MHDesktopWindow()
+    win = MHDesktopWindow(start_bridge_on_init=False, skip_os_hooks=True)
     # Progressive UI: secondary nav buttons hidden by default, admin_panel removed
     assert all(not b.isVisible() for b in win._secondary_nav_buttons)
     assert win._admin_panel is None
-    win._bridge_thread.stop_bridge()
-    win._bridge_thread.wait(2000)
-    win.close()
+    win.shutdown()
+    win.deleteLater()
+    splash.deleteLater()
+    wiz.deleteLater()
     app.processEvents()
+    import gc
+
+    del win, splash, wiz
+    gc.collect()
 
     auditor = LaunchReadinessAuditor()
     auditor.add_check("product", "Phases 01-10 modules", True, "All modules verified")
