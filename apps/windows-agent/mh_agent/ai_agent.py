@@ -181,6 +181,7 @@ class AutonomousAIAgent:
             error: str | None = None,
             result: Any | None = None,
         ) -> None:
+            done_steps = sum(1 for s in plan_steps_log if str(s.get("status") or "").lower() in {"completed", "verified"})
             std_ev = (
                 self.task_manager.emit_event(
                     task_id=task_id,
@@ -191,6 +192,10 @@ class AutonomousAIAgent:
                     message=detail,
                     error=error,
                     result=result,
+                    subagents=list(subagents_used),
+                    plan_steps=list(plan_steps_log),
+                    completed_count=done_steps,
+                    total_count=len(plan_steps_log),
                 )
                 if self.task_manager is not None
                 else build_task_event(
@@ -202,6 +207,10 @@ class AutonomousAIAgent:
                     message=detail,
                     error=error,
                     result=result,
+                    subagents=list(subagents_used),
+                    plan_steps=list(plan_steps_log),
+                    completed_count=done_steps,
+                    total_count=len(plan_steps_log),
                 )
             )
             if on_progress:

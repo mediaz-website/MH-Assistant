@@ -1130,67 +1130,17 @@ class MHDesktopWindow(QMainWindow):
         home_scroll.setWidget(home_page)
         self.nav_stack.addWidget(home_scroll)
 
-        # ---------------- PAGE 1: AI OPERATOR (VOICE & CHAT) ----------------
+        # ---------------- PAGE 1: AI OPERATOR (MAIN CHAT + RIGHT SIDEBAR) ----------------
         ai_page = QWidget()
-        ai_p_l = QVBoxLayout(ai_page)
-        ai_p_l.setContentsMargins(24, 18, 24, 20)
-        ai_p_l.setSpacing(12)
+        ai_p_l = QHBoxLayout(ai_page)
+        ai_p_l.setContentsMargins(20, 16, 20, 16)
+        ai_p_l.setSpacing(14)
 
+        # Main Section: Clean Chat Feed + Live Execution Cards
         ai_card = MhCard()
         ur = QVBoxLayout(ai_card)
-        ur.setContentsMargins(20, 18, 20, 18)
-        ur.setSpacing(10)
-
-        u_ai_hdr = QHBoxLayout()
-        u_ai_sec = QLabel("AI OPERATOR — REAL-TIME VOICE & TEXT")
-        u_ai_sec.setObjectName("SectionHeader")
-        u_ai_hdr.addWidget(u_ai_sec, 1)
-
-        self.user_viewer_lbl = QLabel("Live Screen Viewer: None")
-        self.user_viewer_lbl.setStyleSheet("color:#94A3B8; font-size:11px;")
-        u_ai_hdr.addWidget(self.user_viewer_lbl)
-
-        self.user_mute_btn = QPushButton("🎙 Unmuted")
-        self.user_mute_btn.setObjectName("SecondaryBtn")
-        self.user_mute_btn.clicked.connect(self._toggle_user_mute)
-        u_ai_hdr.addWidget(self.user_mute_btn)
-
-        self.user_stop_btn = QPushButton("⏹ Stop")
-        self.user_stop_btn.setObjectName("DangerBtn")
-        self.user_stop_btn.clicked.connect(self._stop_speaking)
-        u_ai_hdr.addWidget(self.user_stop_btn)
-
-        u_chats_btn = QPushButton("🕘 Chats")
-        u_chats_btn.setObjectName("SecondaryBtn")
-        u_chats_btn.clicked.connect(self._open_user_chat_sessions)
-        u_ai_hdr.addWidget(u_chats_btn)
-
-        u_how_btn = QPushButton("❓ How to Use")
-        u_how_btn.setObjectName("SecondaryBtn")
-        u_how_btn.clicked.connect(self._open_how_to_use_dialog)
-        u_ai_hdr.addWidget(u_how_btn)
-
-        u_new_chat_btn = QPushButton("+ New Chat")
-        u_new_chat_btn.setObjectName("SecondaryBtn")
-        u_new_chat_btn.clicked.connect(self._new_user_ai_chat)
-        u_ai_hdr.addWidget(u_new_chat_btn)
-        ur.addLayout(u_ai_hdr)
-
-        orb_bar = QHBoxLayout()
-        self.user_voice_orb = VoiceOrbWidget(self)
-        self.user_voice_orb.clicked.connect(self._toggle_live_voice_mode)
-        orb_bar.addWidget(self.user_voice_orb)
-        orb_meta = QVBoxLayout()
-        self.user_voice_state_lbl = QLabel("Tap Voice Orb for Live Chat • Auto Language Ready")
-        self.user_voice_state_lbl.setStyleSheet("color:#F8FAFC; font-size:13px; font-weight:700;")
-        orb_meta.addWidget(self.user_voice_state_lbl)
-        self.user_voice_sub_lbl = QLabel("Supports Hindi, Hinglish & English automatically • Groq AI Primary + Gemini Fallback")
-        self.user_voice_sub_lbl.setStyleSheet("color:#94A3B8; font-size:11px;")
-        orb_meta.addWidget(self.user_voice_sub_lbl)
-        orb_bar.addLayout(orb_meta, 1)
-        self.ai_robot = Robot3DWidget(compact=True, parent=ai_card)
-        orb_bar.addWidget(self.ai_robot)
-        ur.addLayout(orb_bar)
+        ur.setContentsMargins(16, 14, 16, 14)
+        ur.setSpacing(8)
 
         self.user_ai_chat = ChatSectionWidget(self)
         self.user_ai_input = self.user_ai_chat.input_box
@@ -1205,9 +1155,66 @@ class MHDesktopWindow(QMainWindow):
         self.user_ai_chat.view_action_requested.connect(self._handle_view_action)
         self.user_ai_chat.correction_requested.connect(self._handle_correction_dialog)
         ur.addWidget(self.user_ai_chat, 1)
+        ai_p_l.addWidget(ai_card, 1)
+
+        # Right Sidebar: Compact Robot, Voice, Model/Voice Selectors, Controls, Chats & Help
+        ai_side = MhCard()
+        ai_side.setFixedWidth(262)
+        sr = QVBoxLayout(ai_side)
+        sr.setContentsMargins(14, 14, 14, 14)
+        sr.setSpacing(8)
+
+        bot_row = QHBoxLayout()
+        self.ai_robot = Robot3DWidget(compact=True, parent=ai_side)
+        self.ai_robot.setFixedSize(92, 82)
+        self.user_voice_orb = VoiceOrbWidget(self)
+        self.user_voice_orb.setFixedSize(56, 56)
+        self.user_voice_orb.clicked.connect(self._toggle_live_voice_mode)
+        bot_row.addWidget(self.ai_robot)
+        bot_row.addWidget(self.user_voice_orb)
+        sr.addLayout(bot_row)
+
+        self.user_voice_state_lbl = QLabel("Voice Ready • Auto Hindi/Hinglish/EN")
+        self.user_voice_state_lbl.setStyleSheet("color:#F8FAFC; font-size:11px; font-weight:700;")
+        self.user_voice_state_lbl.setWordWrap(True)
+        sr.addWidget(self.user_voice_state_lbl)
+
+        self.user_viewer_lbl = QLabel("Live Screen Viewer: None")
+        self.user_viewer_lbl.setStyleSheet("color:#94A3B8; font-size:10px;")
+        sr.addWidget(self.user_viewer_lbl)
+
+        v_row = QHBoxLayout()
+        self.user_mute_btn = QPushButton("🎙 Unmuted")
+        self.user_mute_btn.setObjectName("SecondaryBtn")
+        self.user_mute_btn.clicked.connect(self._toggle_user_mute)
+        self.user_stop_btn = QPushButton("⏹ Stop")
+        self.user_stop_btn.setObjectName("DangerBtn")
+        self.user_stop_btn.clicked.connect(self._stop_speaking)
+        v_row.addWidget(self.user_mute_btn)
+        v_row.addWidget(self.user_stop_btn)
+        sr.addLayout(v_row)
+
+        c_row = QHBoxLayout()
+        u_new_chat_btn = QPushButton("+ New Chat")
+        u_new_chat_btn.setObjectName("SecondaryBtn")
+        u_new_chat_btn.clicked.connect(self._new_user_ai_chat)
+        u_chats_btn = QPushButton("🕘 Chats")
+        u_chats_btn.setObjectName("SecondaryBtn")
+        u_chats_btn.clicked.connect(self._open_user_chat_sessions)
+        c_row.addWidget(u_new_chat_btn)
+        c_row.addWidget(u_chats_btn)
+        sr.addLayout(c_row)
+
+        u_how_btn = QPushButton("❓ How to Use")
+        u_how_btn.setObjectName("SecondaryBtn")
+        u_how_btn.clicked.connect(self._open_how_to_use_dialog)
+        sr.addWidget(u_how_btn)
+
+        self.user_ai_chat.move_controls_to_sidebar(sr)
+        sr.addStretch(1)
+        ai_p_l.addWidget(ai_side)
 
         self._load_user_chat_history()
-        ai_p_l.addWidget(ai_card, 1)
         self.nav_stack.addWidget(ai_page)
 
         # ---------------- PAGE 2: REMOTE & FILES ----------------
@@ -2420,7 +2427,9 @@ class MHDesktopWindow(QMainWindow):
 
         selected_provider = self.user_ai_chat.selected_provider() if hasattr(self, "user_ai_chat") else "auto"
         selected_model = self.user_ai_chat.selected_model() if hasattr(self, "user_ai_chat") else "openai/gpt-oss-120b"
-        selected_lang = "Auto"
+        from .voice_router import detect_reply_style
+
+        selected_lang = detect_reply_style(q).title()
         service = self._bridge_thread.service if self._bridge_thread else None
         connected_names = ", ".join(str(p.get("label") or k) for k, p in self._connected_peers.items()) or "None"
         pc_ctx = f"Host PC: {socket.gethostname()}, Connected Paired Devices: {connected_names}"
@@ -2611,7 +2620,7 @@ class MHDesktopWindow(QMainWindow):
                             }
 
                         async def _on_ev(ev: dict[str, Any]) -> None:
-                            _on_live_event(ev)
+                            self_w.progress_ev.emit(ev)
 
                         res = await agent.run(
                             q,
@@ -2621,6 +2630,26 @@ class MHDesktopWindow(QMainWindow):
                             approval_callback=_approve_if_safe,
                             on_event=_on_ev,
                         )
+                        siya_tid = next(
+                            (e.get("task_id") for e in task_mgr.list_events(limit=5) if str(e.get("task_id") or "").startswith("siya-")),
+                            f"siya-{abs(hash(q)) % 100000}",
+                        )
+                        created_files = [
+                            str(r.data["path"])
+                            for r in res.results
+                            if isinstance(r.data, dict) and r.data.get("path")
+                        ]
+                        art = StructuredTaskResult(
+                            task_id=str(siya_tid),
+                            command=q,
+                            status="verified" if res.status == "complete" else res.status,
+                            summary=res.spoken_reply or "Done.",
+                            files_created=created_files,
+                            verification_results={"verified": res.quality_verified, "specialists_used": res.subagents_used},
+                        )
+                        self._correction_engine.register_task(art)
+                        last_artifact = art.to_dict()
+                        self._last_task_artifact = art
                         return res.spoken_reply or "Done."
                     finally:
                         task_mgr.unsubscribe(_on_live_event)

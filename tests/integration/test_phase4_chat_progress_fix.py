@@ -100,3 +100,129 @@ async def test_live_events_subagents_and_chat_tracker_widget(
     app.processEvents()
     del chat
     gc.collect()
+
+
+@pytest.mark.anyio
+async def test_siya_tracker_rendering_and_desktop_sidebar_screenshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from mh_agent.ai_agent import AutonomousAIAgent
+    from mh_agent.desktop_ui import MHDesktopWindow
+
+    app = QApplication.instance() or QApplication([])
+    win = MHDesktopWindow(start_bridge_on_init=False, skip_os_hooks=True)
+    win.resize(1280, 760)
+    win._switch_page(1)  # AI Operator page
+
+    cfg = AgentConfig(approved_directories=[str(tmp_path)])
+    audit = AuditLogger(tmp_path / "audit.jsonl")
+    router = CommandRouter(cfg, audit)
+    tm = TaskManager()
+
+    # Subscribe desktop chat tracker to live TaskManager events
+    def _on_ev(ev: dict) -> None:
+        win.user_ai_chat.update_agent_activity(
+            str(ev.get("stage") or ev.get("status") or "executing"),
+            str(ev.get("detail") or ev.get("message") or ""),
+            plan_steps=ev.get("plan_steps"),
+            subagents=ev.get("subagents"),
+        )
+        win.user_ai_chat.upsert_task_tracker(ev, task_name="SIYA — Report Creation")
+
+    tm.subscribe(_on_ev)
+    try:
+        # Simulate SIYA task start -> retry -> multi-specialist -> completion under ONE task_id
+        siya_id = "siya-61562"
+        tm.emit_event(
+            task_id=siya_id,
+            status="planning",
+            current_action="planning",
+            execution_method="siya_react",
+            progress=20,
+            message="Planning steps",
+            subagents=["FilesDocumentsAgent", "QAAgent"],
+            plan_steps=[
+                {"subagent": "FilesDocumentsAgent", "action": "create_folder", "status": "running"},
+                {"subagent": "FilesDocumentsAgent", "action": "file_write", "status": "pending"},
+                {"subagent": "QAAgent", "action": "file_read", "status": "pending"},
+            ],
+            completed_count=0,
+            total_count=3,
+        )
+        tm.emit_event(
+            task_id=siya_id,
+            status="debugging",
+            current_action="retry:file_write",
+            execution_method="siya_react",
+            progress=50,
+            message="Retry after timeout",
+            error="Transient timeout; retrying",
+            subagents=["FilesDocumentsAgent", "QAAgent"],
+            plan_steps=[
+                {"subagent": "FilesDocumentsAgent", "action": "create_folder", "status": "completed"},
+                {"subagent": "FilesDocumentsAgent", "action": "file_write", "status": "running"},
+                {"subagent": "QAAgent", "action": "file_read", "status": "pending"},
+            ],
+            completed_count=1,
+            total_count=3,
+        )
+        out_file = tmp_path / "siya_report.txt"
+        out_file.write_text("SIYA real report content", encoding="utf-8")
+        tm.emit_event(
+            task_id=siya_id,
+            status="verified",
+            current_action="complete",
+            execution_method="siya_react",
+            progress=100,
+            message="Completed & Verified",
+            subagents=["FilesDocumentsAgent", "QAAgent"],
+            plan_steps=[
+                {"subagent": "FilesDocumentsAgent", "action": "create_folder", "status": "completed"},
+                {"subagent": "FilesDocumentsAgent", "action": "file_write", "status": "completed"},
+                {"subagent": "QAAgent", "action": "file_read", "status": "completed"},
+            ],
+            completed_count=3,
+            total_count=3,
+        )
+    finally:
+        tm.unsubscribe(_on_ev)
+
+    # No duplicate cards for same SIYA task_id; single visible card updated in place
+    assert list(win.user_ai_chat._trackers.keys()) == [siya_id]
+    card = win.user_ai_chat._trackers[siya_id]
+    assert "3 / 3" in card.progress_lbl.text()
+    assert "FilesDocumentsAgent, QAAgent" in card.meta_lbl.text()
+    assert "Retry after timeout" in card.err_lbl.text() or "Transient timeout" in card.err_lbl.text()
+
+    corr = CorrectionEngine(router)
+    art = StructuredTaskResult(
+        task_id=siya_id,
+        command="Create SIYA report",
+        status="verified",
+        summary="Report created & verified",
+        files_created=[str(out_file)],
+        verification_results={"verified": True},
+    )
+    corr.register_task(art)
+    win.user_ai_chat.attach_task_result(siya_id, art.to_dict())
+    assert card.actions_row.count() >= 3
+
+    # Compact robot + sidebar controls verified
+    assert win.ai_robot.width() <= 100
+    assert "Idle" not in win.user_ai_chat._subagent_lbl.text()
+
+    win.show()
+    app.processEvents()
+    shot_path = Path(r"C:\Users\hp\.gemini\antigravity\brain\26321ea9-6ce0-464c-b102-3b01c71f9efb\scratch\phase4_inline_tracker_evidence.png")
+    shot_path.parent.mkdir(parents=True, exist_ok=True)
+    win.grab().save(str(shot_path))
+    assert shot_path.exists() and shot_path.stat().st_size > 5000
+
+    win.shutdown()
+    win.hide()
+    win.deleteLater()
+    app.processEvents()
+    del win
+    gc.collect()

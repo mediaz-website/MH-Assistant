@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -243,10 +244,10 @@ class _TaskTrackerCard(QFrame):
         root.setSpacing(6)
 
         top = QHBoxLayout()
-        self.title_lbl = QLabel(f"Task: {task_name[:75]}")
-        self.title_lbl.setStyleSheet("color: #F8FAFC; font-size: 12px; font-weight: 700; border: none;")
+        self.title_lbl = QLabel(task_name[:75])
+        self.title_lbl.setStyleSheet("color: #F8FAFC; font-size: 13px; font-weight: 700; border: none;")
         self.stage_lbl = QLabel("● Task Received")
-        self.stage_lbl.setStyleSheet("color: #38BDF8; font-size: 11px; font-weight: 700; border: none;")
+        self.stage_lbl.setStyleSheet("background: rgba(56,189,248,0.16); color: #38BDF8; border-radius: 8px; padding: 2px 8px; font-size: 11px; font-weight: 700; border: none;")
         self.toggle_btn = QPushButton("▾ Details")
         self.toggle_btn.setStyleSheet("background: transparent; color: #94A3B8; font-size: 11px; border: none;")
         self.toggle_btn.clicked.connect(self._toggle)
@@ -255,7 +256,26 @@ class _TaskTrackerCard(QFrame):
         top.addWidget(self.toggle_btn)
         root.addLayout(top)
 
-        self.meta_lbl = QLabel("Agents: Pending  •  Subtasks: 0/0")
+        self.task_id_lbl = QLabel(f"Task: {task_id}")
+        self.task_id_lbl.setStyleSheet("color: #64748B; font-size: 11px; border: none;")
+        root.addWidget(self.task_id_lbl)
+
+        self.progress_lbl = QLabel("Progress  0 / 0 steps")
+        self.progress_lbl.setStyleSheet("color: #E2E8F0; font-size: 12px; font-weight: 700; border: none;")
+        root.addWidget(self.progress_lbl)
+
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(10)
+        self.progress_bar.setTextVisible(False)
+        self.progress_bar.setFixedHeight(6)
+        self.progress_bar.setStyleSheet(
+            "QProgressBar { background:#0B101B; border-radius:3px; border:none; }"
+            "QProgressBar::chunk { background:#10B981; border-radius:3px; }"
+        )
+        root.addWidget(self.progress_bar)
+
+        self.meta_lbl = QLabel("Agents: Pending")
         self.meta_lbl.setStyleSheet("color: #94A3B8; font-size: 11px; border: none;")
         self.meta_lbl.setWordWrap(True)
         root.addWidget(self.meta_lbl)
@@ -302,22 +322,30 @@ class _TaskTrackerCard(QFrame):
             "waiting_for_user": "Waiting for User",
         }
         label = stage_names.get(st, st.title())
+        bg = "rgba(16,185,129,0.16)" if st in {"verified", "completed", "complete"} else ("rgba(239,68,68,0.16)" if st in {"failed", "error", "cancelled"} else "rgba(56,189,248,0.16)")
         color = "#34D399" if st in {"verified", "completed", "complete"} else ("#F87171" if st in {"failed", "error", "cancelled"} else "#38BDF8")
-        self.stage_lbl.setStyleSheet(f"color: {color}; font-size: 11px; font-weight: 700; border: none;")
+        self.stage_lbl.setStyleSheet(f"background: {bg}; color: {color}; border-radius: 8px; padding: 2px 8px; font-size: 11px; font-weight: 700; border: none;")
         self.stage_lbl.setText(f"● {label}")
 
         subs = ev.get("subagents") or []
         subs_txt = ", ".join(str(s) for s in subs) if subs else "MainAgent"
         done_c = int(ev.get("completed_count") or 0)
         tot_c = int(ev.get("total_count") or len(ev.get("plan_steps") or []))
+        if st in {"verified", "completed", "complete"} and tot_c > 0 and done_c == 0:
+            done_c = tot_c
+        pct = int(ev.get("progress") or (100 if st in {"verified", "completed", "complete"} else 20))
+        self.progress_bar.setValue(max(5, min(100, pct)))
+        bar_col = "#EF4444" if st in {"failed", "error", "cancelled"} else ("#10B981" if st in {"verified", "completed", "complete"} else "#38BDF8")
+        self.progress_bar.setStyleSheet(f"QProgressBar {{ background:#0B101B; border-radius:3px; border:none; }} QProgressBar::chunk {{ background:{bar_col}; border-radius:3px; }}")
+        self.progress_lbl.setText(f"Progress  {done_c} / {tot_c} steps")
         msg = str(ev.get("detail") or ev.get("message") or "")
         self.meta_lbl.setText(f"Agents: {subs_txt}  •  Subtasks: {done_c}/{tot_c}" + (f"  •  {msg}" if msg else ""))
 
         plan_steps = ev.get("plan_steps") or []
         if plan_steps:
             lines = [
-                f"[{s.get('status', 'pending')}] {s.get('subagent', 'Agent')} -> {s.get('action', '')}"
-                for s in plan_steps
+                f"{idx}. {s.get('action', '')} ({s.get('subagent', 'Agent')})  [{s.get('status', 'pending')}]"
+                for idx, s in enumerate(plan_steps, 1)
             ]
             self.steps_lbl.setText("\n".join(lines))
 
@@ -696,5 +724,23 @@ class ChatSectionWidget(QWidget):
         self.scroll_to_bottom()
 
     def scroll_to_bottom(self) -> None:
-        sb = self.scroll.verticalScrollBar()
-        sb.setValue(sb.maximum())
+        if hasattr(self, "scroll"):
+            sb = self.scroll.verticalScrollBar()
+            sb.setValue(sb.maximum())
+
+    def move_controls_to_sidebar(self, target_layout: QVBoxLayout) -> None:
+        """Move model/voice/plan/pause/cancel controls into the right sidebar cleanly."""
+        self._activity_bar.hide()
+        for w in (
+            self._stage_pill,
+            self._subagent_lbl,
+            self._provider_combo,
+            self._model_combo,
+            self._voice_combo,
+            self._plan_toggle_btn,
+            self._pause_task_btn,
+            self._resume_task_btn,
+            self._cancel_task_btn,
+            self._plan_logs_box,
+        ):
+            target_layout.addWidget(w)

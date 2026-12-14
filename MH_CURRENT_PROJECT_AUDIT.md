@@ -28,7 +28,7 @@
 ---
 
 ## 2. Automated Test & Real Desktop Acceptance Evidence
-- **Phase 4 E2E + Chat Progress Fix (`test_phase4_multi_agent_e2e.py`, `test_phase4_chat_progress_fix.py`):** `4 passed in 11.05s` (inline `_TaskTrackerCard`, live `TaskManager.subscribe`, `Sub-Agents` sync, `Executing` reset, View & Correction buttons verified).
+- **Phase 4 E2E + SIYA Inline Tracker & Sidebar Fix (`test_phase4_multi_agent_e2e.py`, `test_phase4_chat_progress_fix.py`):** `5 passed` (`UI_EXIT=0`; inline `_TaskTrackerCard` with `QProgressBar`, `siya-*` unified `TaskManager` events, compact Right Sidebar, View & Correction buttons, and screenshot evidence verified; `APP_VERSION = "2.30"`).
 - **Phase 3 E2E (`test_phase3_e2e_workflows.py`):** `8 passed in 9.03s`
 - **Full Regression Suite (`pytest -q`):** **`84 passed, 1 failed, 1 warning in 85.11s`** (`test_real_desktop_capture.py::test_real_mss_and_imagegrab_capture_active_desktop` failed with `OSError: screen grab failed` on locked/inactive Windows display).
 - **Real Desktop Acceptance Audit (2026-12-14):** Tasks 1, 2, 3, 4, 5 (Library OOXML/PDF), 7, 9, 10 **Real Desktop Verified** (Chrome launch, `os.startfile` View, Correction + `.mh_backups` backup, `pytest` coding run, real screenshot `52,426 B`); Task 6 Playwright DOM navigation **Blocked** (`ms-playwright` browser binary not installed); Native MS Office & Adobe apps **Blocked** (not installed on laptop).

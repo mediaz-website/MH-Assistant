@@ -56,3 +56,25 @@
 - **Phase 4 E2E + Chat Progress Fix (`test_phase4_multi_agent_e2e.py`, `test_phase4_chat_progress_fix.py`):** **`4 passed in 11.05s`** (`DONE`).
 - **Full 85-Test Suite:** **`84 passed, 1 failed, 1 warning in 85.11s`** — the 1 failure is `test_real_desktop_capture.py::test_real_mss_and_imagegrab_capture_active_desktop` (`OSError: screen grab failed` from `ImageGrab.grab` when Windows display is locked/inactive; `MssCaptureBackend` passed).
 
+---
+
+## 5. Inline Progress Tracker Rendering Fix & AI Operator Sidebar Redesign (`v2.30`)
+
+### Root Cause (Why `siya-61562` / `siya-27606` Had No Visible Tracker Card)
+1. `ai_agent.py:_emit()` called `self.task_manager.emit_event(...)` **without** `subagents` or `plan_steps`, and then called `on_event(payload)` with the **same `event_id`**. `desktop_ui.py` deduplicated `on_event` because `seen_evt_ids` had already recorded `std_ev["event_id"]` — dropping the `plan_steps` and `subagents` payload.
+2. `AutonomousAIAgent` (`siya-*`) tasks did not build/register `StructuredTaskResult` into `CorrectionEngine`, so `attach_task_result` was never called for SIYA tasks.
+3. Static `selected_lang = "Auto"` caused English-only replies in some paths.
+
+### Fixes Implemented
+- **Version Bump (`2.30`):** Updated `APP_VERSION = "2.30"` (`config.py`), `2.30.0+230` (`pubspec.yaml`), and `test_universal_operator_v203.py`.
+- **Unified SIYA -> TaskManager -> Tracker (`ai_agent.py`, `desktop_ui.py`):** `ai_agent.py:_emit()` now passes `subagents`, `plan_steps`, `completed_count`, and `total_count` directly into `TaskManager.emit_event()`, and `desktop_ui.py` registers `StructuredTaskResult` for `siya-*` tasks so `attach_task_result()` renders `View File`, `Open Folder`, and `✎ Correct / Modify`.
+- **Expected UI `_TaskTrackerCard` (`chat_widget.py`):** Added `QProgressBar`, `Task: <task_id>`, `Progress X / Y steps`, numbered step rows, error/retry display, and View/Correction buttons.
+- **AI Operator Right Sidebar (`desktop_ui.py`, `chat_widget.py`):** Moved compact 3D Robot (`92x82`), Voice Orb, Unmute/Stop, New Chat/Chats, How to Use, Model/Provider/Voice Gender selectors, Stage/Sub-Agents, Pause/Resume/Cancel, and Plan & Logs into the right sidebar; kept main section focused on live chat & progress cards.
+- **Dynamic Language (`desktop_ui.py`):** `selected_lang = detect_reply_style(q).title()` dynamically mirrors Hindi, Hinglish, or English.
+
+### Evidence & Verification
+- **SIYA Tracker & Sidebar UI Tests (`test_phase4_chat_progress_fix.py`):** **`2 passed in 2.72s`**, **`UI_EXIT=0`**.
+- **Targeted Suite (`test_phase4_chat_progress_fix.py`, `test_universal_operator_v203.py`, `test_phase5_voice_pipeline.py`, `test_phases_06_to_10.py`):** **`15 passed in 13.14s`**.
+- **Screenshot Evidence:** `C:\Users\hp\.gemini\antigravity\brain\26321ea9-6ce0-464c-b102-3b01c71f9efb\scratch\phase4_inline_tracker_evidence.png` (visually inspected; shows inline `_TaskTrackerCard` with green progress bar + View/Folder/Correction buttons and compact Right Sidebar).
+
+

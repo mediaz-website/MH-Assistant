@@ -99,8 +99,8 @@ def test_mcp_server_and_task_dedup_and_live_host_endpoints(tmp_path: Path, monke
         secret_backend=InMemorySecretBackend(),
     )
 
-    # Verify version is 2.29.
-    assert APP_VERSION == "2.29"
+    # Verify version is 2.30.
+    assert APP_VERSION == "2.30"
 
     # TaskManager duplicate guard.
     tm = app.state.tasks
