@@ -1580,7 +1580,10 @@ class MHDesktopWindow(QMainWindow):
         try:
             from .persistence import get_operator_db
 
-            for det in get_operator_db().list_chat_task_details(self._current_chat_id):
+            for det in get_operator_db().list_chat_task_details(
+                self._current_chat_id,
+                user_id=os.environ.get("USERNAME", "default"),
+            ):
                 self.user_ai_chat.load_task_detail_record(det)
         except Exception:
             pass
@@ -2820,11 +2823,13 @@ class MHDesktopWindow(QMainWindow):
                                 context={"pc_context": pc_ctx},
                                 subtasks=decomposed,
                             )
-                            created = [
-                                str(h.data["path"])
-                                for h in deliv.handoffs
-                                if isinstance(h.data, dict) and h.data.get("path")
-                            ]
+                            created = list(
+                                dict.fromkeys(
+                                    str(h.data["path"])
+                                    for h in deliv.handoffs
+                                    if isinstance(h.data, dict) and h.data.get("path")
+                                )
+                            )
                             art = StructuredTaskResult(
                                 task_id=deliv.task_id,
                                 command=q,

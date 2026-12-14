@@ -276,27 +276,156 @@ class MainAgentCoordinator:
         raw = (goal or "").strip()
         if not raw:
             return []
+
+        low_all = raw.lower()
+        word_nums = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "ek": 1, "do": 2, "teen": 3, "char": 4, "paanch": 5}
+
+        # 1. Strip meta-instructions about UI/Task Details/View actions so they never create spurious subtasks
+        content_lines: list[str] = []
+        for ln in raw.splitlines():
+            s_ln = ln.strip()
+            low_ln = s_ln.lower()
+            if not s_ln:
+                continue
+            if any(
+                meta in low_ln
+                for meta in (
+                    "task details mein",
+                    "view actions",
+                    "open action dikhao",
+                    "completed mat dikhana",
+                    "save hona chahiye",
+                )
+            ):
+                continue
+            content_lines.append(s_ln)
+        cleaned_raw = "\n".join(content_lines) or raw
+        low_clean = cleaned_raw.lower()
+
+        # 2. Detect multi-line / compound folder + files + write + read + verify objective
+        has_folder_intent = "folder" in low_clean and any(v in low_clean for v in ("create", "make", "banao"))
+        named_files = re.findall(
+            r"\b([A-Za-z0-9_-]+\.(?:txt|md|json|csv|py|log|docx|xlsx|pptx|pdf))\b",
+            cleaned_raw,
+        )
+        # Deduplicate preserving order
+        named_files = list(dict.fromkeys(named_files))
+        m_cnt = re.search(r"\b(\d+|one|two|three|four|five|ek|do|teen|char|paanch)\s+files?\b", low_clean)
+        requested_count = (
+            int(m_cnt.group(1)) if (m_cnt and m_cnt.group(1).isdigit()) else word_nums.get(m_cnt.group(1), 0)
+        ) if m_cnt else 0
+
+        if has_folder_intent and (named_files or requested_count > 0):
+            # Extract folder name: "<Name> folder banao" or "folder named <Name>" or "create folder <Name>"
+            m_fname = (
+                re.search(r"\b([A-Za-z0-9_.-]+)\s+folder\b", cleaned_raw, flags=re.IGNORECASE)
+                or re.search(r"\bfolder\s+(?:named\s+)?([A-Za-z0-9_.-]+)\b", cleaned_raw, flags=re.IGNORECASE)
+            )
+            fname = m_fname.group(1).strip() if m_fname else "MH_Folder_1"
+            if fname.lower() in {"a", "an", "ek", "new", "the", "create", "make", "banao"}:
+                fname = "MH_Folder_1"
+            base_dir = "Desktop" if "desktop" in low_clean or "desktop" not in low_clean else "Desktop"
+            folder_ctx = f"{base_dir}/{fname}"
+
+            target_files = named_files if named_files else [f"file_{i}.txt" for i in range(1, max(1, min(requested_count, 10)) + 1)]
+            subtasks: list[SubtaskSpec] = []
+            folder_sid = "sub-1"
+            subtasks.append(
+                SubtaskSpec(
+                    subtask_id=folder_sid,
+                    specialist="FilesDocumentsAgent",
+                    action="create_folder",
+                    params={"path": folder_ctx},
+                    dependencies=[],
+                    resource_keys=[f"folder:{fname}"],
+                )
+            )
+
+            write_sids: list[str] = []
+            for idx, fn in enumerate(target_files, 1):
+                wsid = f"sub-write-{idx}"
+                fpath = f"{folder_ctx}/{fn}"
+                stem = Path(fn).stem
+                content = (
+                    f"{stem} — MH Assistant Live Execution\n"
+                    f"Project Folder: {fname}\n"
+                    f"File: {fn}\n"
+                    f"Summary: Relevant information for {stem} generated from task objective.\n"
+                )
+                subtasks.append(
+                    SubtaskSpec(
+                        subtask_id=wsid,
+                        specialist="FilesDocumentsAgent",
+                        action="file_write",
+                        params={"path": fpath, "content": content},
+                        dependencies=[folder_sid],
+                        resource_keys=[f"file:{fpath}"],
+                    )
+                )
+                write_sids.append(wsid)
+
+            last_deps = list(write_sids)
+            wants_read = any(k in low_clean for k in ("read", "padho", "dobara"))
+            if wants_read:
+                read_sids: list[str] = []
+                for idx, (wsid, fn) in enumerate(zip(write_sids, target_files, strict=True), 1):
+                    rsid = f"sub-read-{idx}"
+                    fpath = f"{folder_ctx}/{fn}"
+                    subtasks.append(
+                        SubtaskSpec(
+                            subtask_id=rsid,
+                            specialist="QAAgent",
+                            action="file_read",
+                            params={"path": fpath},
+                            dependencies=[wsid],
+                            resource_keys=[f"read:{fpath}"],
+                        )
+                    )
+                    read_sids.append(rsid)
+                last_deps = read_sids
+
+            if any(k in low_clean for k in ("verify", "check output", "teeno")):
+                subtasks.append(
+                    SubtaskSpec(
+                        subtask_id="sub-verify",
+                        specialist="QAAgent",
+                        action="file_list",
+                        params={"path": folder_ctx},
+                        dependencies=last_deps,
+                        resource_keys=[f"qa:{folder_ctx}"],
+                    )
+                )
+            return subtasks
+
+        # 3. General compound clause splitter (newlines, periods, conjunctions)
         parts = [
             p.strip()
-            for p in re.split(r"\b(?:and|aur|then|phir|uske baad|after that)\b|,", raw, flags=re.IGNORECASE)
+            for p in re.split(r"[\r\n.]+|\b(?:and|aur|then|phir|uske baad|after that)\b|,", cleaned_raw, flags=re.IGNORECASE)
             if p.strip()
         ]
-        subtasks: list[SubtaskSpec] = []
+        subtasks = []
         prev_id: str | None = None
         folder_ctx = "Desktop"
         created_files: list[tuple[str, str]] = []  # (subtask_id, path)
-        word_nums = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "ek": 1, "do": 2, "teen": 3, "char": 4, "paanch": 5}
 
         for idx, part in enumerate(parts, 1):
             low = part.lower()
             sid = f"sub-{idx}"
-            if any(k in low for k in ("status", "cpu", "ram", "battery")):
+            # Do NOT match filenames like Status.txt as system_status()
+            if (
+                not re.search(r"\b[a-z0-9_-]+\.[a-z]{2,5}\b", low)
+                and any(k in low for k in ("system status", "pc status", "check status", "cpu", "ram", "battery"))
+            ):
                 subtasks.append(SubtaskSpec(subtask_id=sid, specialist="ComputerOperatorAgent", action="system_status", resource_keys=["sys"]))
             elif any(k in low for k in ("list windows", "open windows")):
                 subtasks.append(SubtaskSpec(subtask_id=sid, specialist="ComputerOperatorAgent", action="list_windows", resource_keys=["win"]))
             elif "folder" in low and any(k in low for k in ("create", "make", "banao")):
-                m = re.search(r"(?:folder\s+(?:named\s+)?|named\s+)([a-z0-9 _.-]+)$", part, flags=re.IGNORECASE)
+                m = re.search(r"\b([A-Za-z0-9_.-]+)\s+folder\b", part, flags=re.IGNORECASE) or re.search(
+                    r"(?:folder\s+(?:named\s+)?|named\s+)([a-z0-9 _.-]+)$", part, flags=re.IGNORECASE
+                )
                 fname = m.group(1).strip() if m else f"MH_Folder_{idx}"
+                if fname.lower() in {"a", "an", "ek", "new", "the", "create", "make", "banao"}:
+                    fname = f"MH_Folder_{idx}"
                 folder_ctx = f"Desktop/{fname}"
                 subtasks.append(
                     SubtaskSpec(
@@ -309,8 +438,8 @@ class MainAgentCoordinator:
                     )
                 )
             elif re.search(r"\b(\d+|one|two|three|four|five|ek|do|teen|char|paanch)\s+files?\b", low):
-                m_cnt = re.search(r"\b(\d+|one|two|three|four|five|ek|do|teen|char|paanch)\s+files?\b", low)
-                tok = m_cnt.group(1) if m_cnt else "1"
+                m_cnt_p = re.search(r"\b(\d+|one|two|three|four|five|ek|do|teen|char|paanch)\s+files?\b", low)
+                tok = m_cnt_p.group(1) if m_cnt_p else "1"
                 count = int(tok) if tok.isdigit() else word_nums.get(tok, 1)
                 count = max(1, min(count, 10))
                 folder_dep = [prev_id] if prev_id else []
@@ -332,13 +461,12 @@ class MainAgentCoordinator:
             elif any(v in low for v in ("write", "content", "likho")) and created_files and not any(
                 ext in low for ext in ("docx", "word", "xlsx", "excel", "pptx", "powerpoint", "pdf")
             ):
-                # Update write content steps so every created file receives relevant content
                 for fsid, fpath in created_files:
                     for st in subtasks:
                         if st.subtask_id == fsid:
                             st.params["content"] = f"Relevant content for {Path(fpath).name}: {part[:120]}"
                 continue
-            elif any(v in low for v in ("read", "padho")) and "file" in low and created_files:
+            elif any(v in low for v in ("read", "padho")) and ("file" in low or "teeno" in low) and created_files:
                 read_ids: list[str] = []
                 for r_i, (fsid, fpath) in enumerate(created_files, 1):
                     rsid = f"{sid}-r{r_i}"

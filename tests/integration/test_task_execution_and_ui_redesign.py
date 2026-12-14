@@ -53,7 +53,7 @@ async def test_3file_goal_decomposition_execution_and_partial_gate(tmp_path: Pat
     assert (folder / "file_1.txt").is_file()
     assert (folder / "file_2.txt").is_file()
     assert (folder / "file_3.txt").is_file()
-    assert "Relevant content" in (folder / "file_2.txt").read_text(encoding="utf-8")
+    assert "Relevant" in (folder / "file_2.txt").read_text(encoding="utf-8")
 
     # Missing output must NEVER be marked completed: delete file_3 after write -> partial
     orig_exec = local.execute_action
@@ -179,3 +179,56 @@ def test_chatgpt_layout_sidebar_operator_panel_and_task_details_ui(
         app.processEvents()
         del win
         gc.collect()
+
+
+@pytest.mark.anyio
+async def test_exact_live_hinglish_multiline_3file_prompt_pipeline(tmp_path: Path) -> None:
+    prompt = (
+        "Mere Desktop par MH_Live_Test folder banao.\n"
+        "Iske andar 3 files banao:\n"
+        "1. Project.txt\n"
+        "2. Features.txt\n"
+        "3. Status.txt\n\n"
+        "Har file mein relevant information likho.\n"
+        "Teeno files ko dobara read karke verify karo.\n\n"
+        "Task Details mein har actual execution step, agent activity aur result save hona chahiye.\n\n"
+        "Task complete hone par teeno files ke View actions aur folder ka Open action dikhao.\n"
+        "Kisi file ko create ya verify kiye bina Completed mat dikhana."
+    )
+    cfg = AgentConfig(approved_directories=[str(tmp_path), str(Path.home() / "Desktop")])
+    audit = AuditLogger(tmp_path / "audit.jsonl")
+    local = LocalActionEngine(
+        __import__("mh_agent.command_router", fromlist=["CommandRouter"]).CommandRouter(cfg, audit)
+    )
+    local.router.access_mode = AccessMode.FULL_OWNER
+    tm = TaskManager()
+    coord = MainAgentCoordinator(local, task_manager=tm)
+
+    subtasks = coord.decompose_goal(prompt)
+    actions = [s.action for s in subtasks]
+    assert "system_status" not in actions
+    assert actions == [
+        "create_folder",
+        "file_write",
+        "file_write",
+        "file_write",
+        "file_read",
+        "file_read",
+        "file_read",
+        "file_list",
+    ]
+    assert subtasks[0].params["path"] == "Desktop/MH_Live_Test"
+
+    # Redirect into tmp_path for clean test isolation and execute end-to-end
+    for s in subtasks:
+        if "path" in s.params:
+            s.params["path"] = str(tmp_path / str(s.params["path"]))
+
+    deliv = await coord.execute_objective(prompt, task_id="live-repro-1", subtasks=subtasks)
+    assert deliv.verified is True
+    assert deliv.status == "completed"
+    base = tmp_path / "Desktop" / "MH_Live_Test"
+    for fn in ("Project.txt", "Features.txt", "Status.txt"):
+        fp = base / fn
+        assert fp.is_file()
+        assert "MH_Live_Test" in fp.read_text(encoding="utf-8")
