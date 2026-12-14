@@ -2,7 +2,7 @@
 
 **Audit Date:** 2026-12-14  
 **Repository:** c:\Antigravity projects\mh-computer-assistant  
-**Verified Baseline:** `6 passed` (Phase 5 memory unit + integration), `87 passed, 3 failed, 1 warning in 40.30s` (full suite)
+**Verified Baseline:** `10 passed` (`test_real_desktop_capture.py` + Phase 5 tests), `90 passed, 1 failed, 1 warning in 40.12s` (full suite)
 
 ---
 
@@ -32,5 +32,6 @@
 - **Phase 5 Memory, Learning & Personalization (`test_phase5_memory_and_sync.py`, `test_phase5_memory_integration.py`):** `6 passed, 1 warning in 4.52s` (`exit code 0`; preference learning from correction, workflow promotion, unverified-failure exclusion, error->solution learning, per-specialist scoping, `alice`/`bob` isolation, restart persistence, corruption recovery, `/api/memory/*` auth, and latency checks).
 - **Phase 4 E2E + Live Tracker & Result Actions Fix (`test_phase4_multi_agent_e2e.py`, `test_phase4_chat_progress_fix.py`):** `6 passed, 1 warning in 10.11s` (`exit code 0`; animated `_TaskTrackerCard` status transitions, grouped specialist agent steps, real `AutonomousAIAgent` 3-file execution, `verify_task_completion` partial-completion gate, authenticated `/api/task/view` & `/api/task/correct`, and `APP_VERSION = "2.30"`).
 - **Phase 3 E2E (`test_phase3_e2e_workflows.py`):** `8 passed`
-- **Full Regression Suite (`pytest -q`):** **`87 passed, 3 failed, 1 warning in 40.30s`** (all 3 failures in `tests/integration/test_real_desktop_capture.py` due to `getcolors(maxcolors=4096)` returning `None` -> `0` distinct colors on active live desktop frames).
+- **Real Desktop Capture (`test_real_desktop_capture.py`):** Fixed `getcolors(maxcolors=4096)` returning `None` on >4096-color desktop screenshots by using `sample.getcolors(maxcolors=sample.width * sample.height)` with `set(sample.getdata())` fallback + non-flat `extrema` range check and blank/2-color placeholder rejection test (`4 passed in targeted run`).
+- **Full Regression Suite (`pytest -q`):** **`90 passed, 1 failed, 1 warning in 40.12s`** (remaining 1 failure is `test_real_mss_and_imagegrab_capture_active_desktop` at `ImageGrab.grab(all_screens=False)` raising `OSError: screen grab failed` when the Windows display locks/transitions; `MssCaptureBackend` passed).
 - **Real Desktop Acceptance Audit (2026-12-14):** Tasks 1, 2, 3, 4, 5 (Library OOXML/PDF), 7, 9, 10 **Real Desktop Verified** (Chrome launch, `os.startfile` View, Correction + `.mh_backups` backup, `pytest` coding run, real screenshot `52,426 B`); Task 6 Playwright DOM navigation **Blocked** (`ms-playwright` browser binary not installed); Native MS Office & Adobe apps **Blocked** (not installed on laptop).

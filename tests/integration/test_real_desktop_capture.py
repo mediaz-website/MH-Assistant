@@ -23,8 +23,10 @@ def _assert_real_desktop_pixels(img: Image.Image) -> None:
     # Placeholder has only dark background (14,14,16) and text (235,235,240);
     # real desktop has broad dynamic range and many distinct colors.
     sample = img.resize((160, 90)).convert("RGB")
-    distinct_colors = len(sample.getcolors(maxcolors=4096) or [])
+    colors = sample.getcolors(maxcolors=sample.width * sample.height)
+    distinct_colors = len(colors) if colors is not None else len(set(sample.getdata()))
     assert distinct_colors > 20, f"Expected rich desktop pixels, got only {distinct_colors} colors (extrema={extrema})"
+    assert any(hi - lo > 10 for lo, hi in extrema), f"Expected non-flat dynamic range (extrema={extrema})"
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Real Windows desktop capture test")
@@ -109,3 +111,15 @@ def test_real_continuous_frame_streaming_over_websocket():
     assert len(received_frames) == 3
     ids = [f["meta"]["frame_id"] for f in received_frames]
     assert ids == [1, 2, 3]
+
+
+def test_placeholder_and_blank_frames_are_rejected():
+    blank = Image.new("RGB", (1280, 720), (0, 0, 0))
+    with pytest.raises(AssertionError):
+        _assert_real_desktop_pixels(blank)
+
+    placeholder = Image.new("RGB", (1280, 720), (14, 14, 16))
+    for x in range(100, 300):
+        placeholder.putpixel((x, 100), (235, 235, 240))
+    with pytest.raises(AssertionError):
+        _assert_real_desktop_pixels(placeholder)
