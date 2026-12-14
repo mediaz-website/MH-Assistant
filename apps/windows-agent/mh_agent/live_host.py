@@ -1250,6 +1250,72 @@ def build_live_host_app(
     async def web_console() -> HTMLResponse:
         return HTMLResponse(WEB_CONSOLE_HTML)
 
+    from .hybrid_engine import build_default_hybrid_engine
+
+    hybrid_engine = build_default_hybrid_engine(service.router, service.audit)
+    app.state.hybrid_engine = hybrid_engine
+
+    @app.post("/api/hybrid/execute")
+    async def hybrid_execute(
+        body: dict[str, Any],
+        x_device_id: str | None = Header(default=None),
+        x_device_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if not verify_or_enroll(x_device_id or "", x_device_token or ""):
+            raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
+        command = str(body.get("command") or "").strip()
+        lang = str(body.get("language_mode") or "Auto")
+        ctx = await hybrid_engine.submit_and_run(command, language_mode=lang, context_data=body)
+        return {"task": ctx.to_dict(), "usage": hybrid_engine.usage.snapshot()}
+
+    @app.get("/api/hybrid/status/{task_id}")
+    async def hybrid_status(
+        task_id: str,
+        x_device_id: str | None = Header(default=None),
+        x_device_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if not verify_or_enroll(x_device_id or "", x_device_token or ""):
+            raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
+        ctx = hybrid_engine.contexts.get(task_id)
+        if ctx is None:
+            raise HTTPException(status_code=404, detail="Hybrid task not found.")
+        return ctx.to_dict()
+
+    @app.post("/api/hybrid/cancel/{task_id}")
+    async def hybrid_cancel(
+        task_id: str,
+        x_device_id: str | None = Header(default=None),
+        x_device_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if not verify_or_enroll(x_device_id or "", x_device_token or ""):
+            raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
+        ok = hybrid_engine.cancel(task_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Hybrid task not found.")
+        return {"cancelled": True, "task_id": task_id}
+
+    @app.post("/api/hybrid/resume/{task_id}")
+    async def hybrid_resume(
+        task_id: str,
+        x_device_id: str | None = Header(default=None),
+        x_device_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if not verify_or_enroll(x_device_id or "", x_device_token or ""):
+            raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
+        if task_id not in hybrid_engine.contexts:
+            raise HTTPException(status_code=404, detail="Hybrid task not found.")
+        ctx = await hybrid_engine.resume(task_id)
+        return {"task": ctx.to_dict(), "usage": hybrid_engine.usage.snapshot()}
+
+    @app.get("/api/hybrid/usage")
+    async def hybrid_usage(
+        x_device_id: str | None = Header(default=None),
+        x_device_token: str | None = Header(default=None),
+    ) -> dict[str, int]:
+        if not verify_or_enroll(x_device_id or "", x_device_token or ""):
+            raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
+        return hybrid_engine.usage.snapshot()
+
     return app, pairing, service, active_payload.model_dump_json()
 
 

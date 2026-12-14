@@ -2426,12 +2426,41 @@ class MHDesktopWindow(QMainWindow):
                             self._fallback_agent_service = AgentService(AgentConfig())
                         active_svc = self._fallback_agent_service
 
+                    from .hybrid_engine import (
+                        HybridTaskState,
+                        MHAPIProvider,
+                        RouteKind,
+                        build_default_hybrid_engine,
+                    )
                     from .persistence import get_operator_db
                     from .task_manager import TaskManager
 
                     if not hasattr(self, "_desktop_task_manager") or self._desktop_task_manager is None:
                         self._desktop_task_manager = TaskManager(db=get_operator_db())
                     task_mgr = self._desktop_task_manager
+
+                    if not hasattr(self, "_hybrid_engine") or self._hybrid_engine is None:
+                        self._hybrid_engine = build_default_hybrid_engine(
+                            active_svc.router,
+                            active_svc.audit,
+                            model=selected_model,
+                            provider_pref=selected_provider,
+                            task_manager=task_mgr,
+                        )
+                    hybrid = self._hybrid_engine
+                    decision = hybrid.router.classify(q, language_mode=selected_lang)
+                    if decision.route in {RouteKind.DIRECT_LOCAL, RouteKind.CLARIFY} or MHAPIProvider().is_configured():
+                        ctx = await hybrid.submit_and_run(
+                            q,
+                            language_mode=selected_lang,
+                            context_data={"pc_context": pc_ctx},
+                        )
+                        if ctx.state == HybridTaskState.WAITING_CLARIFICATION:
+                            return ctx.clarification_question
+                        if ctx.state == HybridTaskState.COMPLETED and ctx.plan is not None:
+                            return ctx.plan.spoken_reply or "Done."
+                        if ctx.state == HybridTaskState.FAILED and ctx.error:
+                            return f"Could not complete: {ctx.error}"
 
                     provider = CloudLLMPlannerProvider(model=selected_model, provider_pref=selected_provider)
                     agent = AutonomousAIAgent(

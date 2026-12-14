@@ -588,3 +588,42 @@ class HybridExecutionEngine:
                 await asyncio.sleep(0.02)
         assert last_res is not None
         return last_res
+
+
+class LegacyCloudPlannerAdapter:
+    """Bridges existing CloudLLMPlannerProvider (Groq/Gemini) as an AIProvider fallback."""
+
+    name = "cloud_llm_fallback"
+
+    def __init__(self, model: str = "openai/gpt-oss-120b", provider_pref: str = "auto") -> None:
+        self.model = model
+        self.provider_pref = provider_pref
+
+    async def plan(self, goal: str, context: dict[str, Any]) -> ExecutionPlan:
+        from .ai_planner import CloudLLMPlannerProvider
+
+        provider = CloudLLMPlannerProvider(model=self.model, provider_pref=self.provider_pref)
+        safe_ctx = str(context.get("pc_context") or "")
+        return await provider.generate_plan(goal, safe_ctx)
+
+
+def build_default_hybrid_engine(
+    router: CommandRouter,
+    audit: AuditLogger,
+    *,
+    model: str = "openai/gpt-oss-120b",
+    provider_pref: str = "auto",
+    task_manager: TaskManager | None = None,
+) -> HybridExecutionEngine:
+    """Construct a wired HybridExecutionEngine with Phase 03 skills and MH-primary + Cloud fallback."""
+    from .computer_operator import ComputerOperator, register_phase3_skills
+
+    local = LocalActionEngine(router)
+    register_phase3_skills(local.skills, ComputerOperator(router))
+    return HybridExecutionEngine(
+        local,
+        audit,
+        primary_provider=MHAPIProvider(),
+        fallback_providers=[LegacyCloudPlannerAdapter(model=model, provider_pref=provider_pref)],
+        task_manager=task_manager,
+    )
