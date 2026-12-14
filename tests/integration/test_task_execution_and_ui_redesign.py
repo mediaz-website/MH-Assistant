@@ -140,7 +140,8 @@ def test_chatgpt_layout_sidebar_operator_panel_and_task_details_ui(
         win.toggle_sidebar_btn.click()
         assert win.left_sidebar.isHidden() is False
 
-        # Dashboard is intact & accessible via Menu, independent from AI Operator
+        # Top-bar Menu button exists & Dashboard is intact & accessible via Menu, independent from AI Operator
+        assert hasattr(win, "top_menu_btn")
         assert "🏠  Dashboard" in win._menu_actions
         win._menu_actions["🏠  Dashboard"].trigger()
         assert win.nav_stack.currentIndex() == 0

@@ -775,7 +775,7 @@ class MHDesktopWindow(QMainWindow):
             act = self._menu_popup.addAction(label)
             act.triggered.connect(cb)
             self._menu_actions[label] = act
-        self._menu_btn.setMenu(self._menu_popup)
+        self._menu_btn.clicked.connect(lambda: self._menu_popup.exec(self._menu_btn.mapToGlobal(self._menu_btn.rect().topLeft())))
         sb_layout.addWidget(self._menu_btn)
 
         # Sidebar bottom Relay card
@@ -847,6 +847,12 @@ class MHDesktopWindow(QMainWindow):
         self.new_chat_top_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.new_chat_top_btn.clicked.connect(lambda: (self._new_user_ai_chat(), self._switch_page(1)))
         tb.addWidget(self.new_chat_top_btn)
+
+        self.top_menu_btn = QPushButton("☰ Menu ▾")
+        self.top_menu_btn.setObjectName("SecondaryBtn")
+        self.top_menu_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.top_menu_btn.clicked.connect(lambda: self._menu_popup.exec(self.top_menu_btn.mapToGlobal(self.top_menu_btn.rect().bottomLeft())))
+        tb.addWidget(self.top_menu_btn)
 
         self.top_relay_pill = QLabel("● Relay connecting...")
         self.top_relay_pill.setStyleSheet(
