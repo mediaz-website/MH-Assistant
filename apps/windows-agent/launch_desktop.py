@@ -5,6 +5,17 @@ import sys
 import traceback
 from pathlib import Path
 
+if not getattr(sys, "frozen", False):
+    _repo_root = Path(__file__).resolve().parents[2]
+    for _p in (
+        _repo_root / "apps" / "windows-agent",
+        _repo_root / "packages" / "action-protocol",
+        _repo_root / "services" / "signaling-relay",
+    ):
+        _s = str(_p)
+        if _p.is_dir() and _s not in sys.path:
+            sys.path.insert(0, _s)
+
 if "--service" in sys.argv or "--prelogin-host" in sys.argv:
     _log_dir = Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) / "MH-Assistant"
     _log_dir.mkdir(parents=True, exist_ok=True)

@@ -608,7 +608,8 @@ class MHDesktopWindow(QMainWindow):
 
     def __init__(self, *, start_bridge_on_init: bool = True, skip_os_hooks: bool = False) -> None:
         super().__init__()
-        self.setWindowTitle("MH Assistant — Intelligent Remote Control")
+        _mode_tag = "PACKAGED EXE" if getattr(sys, "frozen", False) else "SOURCE DEV"
+        self.setWindowTitle(f"MH Assistant — Intelligent Remote Control [{_mode_tag}]")
         self.setMinimumSize(900, 650)
         self.setWindowIcon(_create_tray_icon())
 
@@ -865,7 +866,8 @@ class MHDesktopWindow(QMainWindow):
         )
         tb.addWidget(self.top_mode_pill)
 
-        self.installed_ver_lbl = QLabel(f"v{DESKTOP_VERSION}")
+        _mode_tag = "PACKAGED EXE" if getattr(sys, "frozen", False) else "SOURCE DEV"
+        self.installed_ver_lbl = QLabel(f"v{DESKTOP_VERSION} • {_mode_tag}")
         self.installed_ver_lbl.setStyleSheet(
             "background: rgba(59,130,246,0.16); color: #93C5FD; border: 1px solid rgba(59,130,246,0.35); "
             "border-radius: 8px; padding: 4px 10px; font-size: 11px; font-weight: 700;"
