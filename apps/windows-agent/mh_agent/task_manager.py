@@ -20,16 +20,26 @@ def build_task_event(
     message: str = "",
     error: str | None = None,
     result: Any | None = None,
+    subagents: list[str] | None = None,
+    plan_steps: list[dict[str, Any]] | None = None,
+    completed_count: int = 0,
+    total_count: int = 0,
 ) -> dict[str, Any]:
     """Create a standardized task lifecycle event for Desktop, Mobile, and future live tracking."""
     return {
         "task_id": task_id,
         "event_id": f"evt-{uuid.uuid4().hex[:10]}",
         "status": status,
+        "stage": status,
         "current_action": current_action,
         "execution_method": execution_method,
         "progress": max(0, min(100, int(progress))),
         "message": message,
+        "detail": message,
+        "subagents": list(subagents or []),
+        "plan_steps": list(plan_steps or []),
+        "completed_count": int(completed_count),
+        "total_count": int(total_count),
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "error": error,
         "result": result,
@@ -75,6 +85,15 @@ class TaskManager:
         self._events: list[dict[str, Any]] = []
         self._recent_hashes: dict[str, float] = {}
         self._db = db
+        self._listeners: list[Any] = []
+
+    def subscribe(self, callback: Any) -> None:
+        if callback not in self._listeners:
+            self._listeners.append(callback)
+
+    def unsubscribe(self, callback: Any) -> None:
+        if callback in self._listeners:
+            self._listeners.remove(callback)
 
     def emit_event(
         self,
@@ -87,6 +106,10 @@ class TaskManager:
         message: str = "",
         error: str | None = None,
         result: Any | None = None,
+        subagents: list[str] | None = None,
+        plan_steps: list[dict[str, Any]] | None = None,
+        completed_count: int = 0,
+        total_count: int = 0,
     ) -> dict[str, Any]:
         ev = build_task_event(
             task_id=task_id,
@@ -97,10 +120,19 @@ class TaskManager:
             message=message,
             error=error,
             result=result,
+            subagents=subagents,
+            plan_steps=plan_steps,
+            completed_count=completed_count,
+            total_count=total_count,
         )
         self._events.append(ev)
         if len(self._events) > 500:
             self._events = self._events[-500:]
+        for cb in list(self._listeners):
+            try:
+                cb(ev)
+            except Exception:
+                pass
         if self._db is not None:
             try:
                 self._db.log_action(

@@ -60,7 +60,7 @@ async def test_coordinator_live_events_retry_and_cancel(tmp_path: Path) -> None:
     assert deliv.verified is True
     events = tm.list_events(task_id="p4-live-1", limit=20)
     statuses = [e["status"] for e in events]
-    assert "verified" in statuses and "running" in statuses and "pending" in statuses
+    assert "verified" in statuses and ("running" in statuses or "executing" in statuses) and "pending" in statuses
 
     # Pre-cancelled task stays cancelled
     coord.cancel("p4-cancel-1")

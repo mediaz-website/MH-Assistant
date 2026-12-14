@@ -218,6 +218,141 @@ class _ChatMessageRow(QWidget):
             outer.addStretch(1)
 
 
+class _TaskTrackerCard(QFrame):
+    """Inline collapsible task progress & View/Correction card inside chat history."""
+
+    def __init__(
+        self,
+        task_id: str,
+        task_name: str,
+        on_view: Callable[[str, str], None],
+        on_correct: Callable[[str], None],
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.task_id = task_id
+        self._on_view = on_view
+        self._on_correct = on_correct
+        self._expanded = True
+        self.setMaximumWidth(640)
+        self.setStyleSheet(
+            "QFrame { background: rgba(15, 23, 42, 0.92); border: 1px solid rgba(56,189,248,0.35); border-radius: 12px; }"
+        )
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 10, 12, 10)
+        root.setSpacing(6)
+
+        top = QHBoxLayout()
+        self.title_lbl = QLabel(f"Task: {task_name[:75]}")
+        self.title_lbl.setStyleSheet("color: #F8FAFC; font-size: 12px; font-weight: 700; border: none;")
+        self.stage_lbl = QLabel("● Task Received")
+        self.stage_lbl.setStyleSheet("color: #38BDF8; font-size: 11px; font-weight: 700; border: none;")
+        self.toggle_btn = QPushButton("▾ Details")
+        self.toggle_btn.setStyleSheet("background: transparent; color: #94A3B8; font-size: 11px; border: none;")
+        self.toggle_btn.clicked.connect(self._toggle)
+        top.addWidget(self.title_lbl, 1)
+        top.addWidget(self.stage_lbl)
+        top.addWidget(self.toggle_btn)
+        root.addLayout(top)
+
+        self.meta_lbl = QLabel("Agents: Pending  •  Subtasks: 0/0")
+        self.meta_lbl.setStyleSheet("color: #94A3B8; font-size: 11px; border: none;")
+        self.meta_lbl.setWordWrap(True)
+        root.addWidget(self.meta_lbl)
+
+        self.body_widget = QWidget()
+        bl = QVBoxLayout(self.body_widget)
+        bl.setContentsMargins(0, 2, 0, 2)
+        bl.setSpacing(4)
+        self.steps_lbl = QLabel("Waiting for steps...")
+        self.steps_lbl.setStyleSheet("color: #CBD5E1; font-size: 11px; font-family: Consolas, monospace; border: none;")
+        self.steps_lbl.setWordWrap(True)
+        self.err_lbl = QLabel("")
+        self.err_lbl.setStyleSheet("color: #F87171; font-size: 11px; border: none;")
+        self.err_lbl.setWordWrap(True)
+        self.err_lbl.hide()
+        bl.addWidget(self.steps_lbl)
+        bl.addWidget(self.err_lbl)
+        root.addWidget(self.body_widget)
+
+        self.actions_row = QHBoxLayout()
+        self.actions_row.setSpacing(6)
+        root.addLayout(self.actions_row)
+
+    def _toggle(self) -> None:
+        self._expanded = not self._expanded
+        self.body_widget.setVisible(self._expanded)
+        self.toggle_btn.setText("▾ Details" if self._expanded else "▸ Summary")
+
+    def update_from_event(self, ev: dict[str, Any]) -> None:
+        st = str(ev.get("stage") or ev.get("status") or "running").strip().lower()
+        stage_names = {
+            "pending": "Task Received",
+            "planning": "Planning & Agents Assigned",
+            "executing": "Executing",
+            "running": "Executing",
+            "debugging": "Recovery / Retry",
+            "verifying": "Verification",
+            "verified": "Verified",
+            "completed": "Completed",
+            "complete": "Completed",
+            "failed": "Failed",
+            "error": "Failed",
+            "cancelled": "Cancelled",
+            "waiting_for_user": "Waiting for User",
+        }
+        label = stage_names.get(st, st.title())
+        color = "#34D399" if st in {"verified", "completed", "complete"} else ("#F87171" if st in {"failed", "error", "cancelled"} else "#38BDF8")
+        self.stage_lbl.setStyleSheet(f"color: {color}; font-size: 11px; font-weight: 700; border: none;")
+        self.stage_lbl.setText(f"● {label}")
+
+        subs = ev.get("subagents") or []
+        subs_txt = ", ".join(str(s) for s in subs) if subs else "MainAgent"
+        done_c = int(ev.get("completed_count") or 0)
+        tot_c = int(ev.get("total_count") or len(ev.get("plan_steps") or []))
+        msg = str(ev.get("detail") or ev.get("message") or "")
+        self.meta_lbl.setText(f"Agents: {subs_txt}  •  Subtasks: {done_c}/{tot_c}" + (f"  •  {msg}" if msg else ""))
+
+        plan_steps = ev.get("plan_steps") or []
+        if plan_steps:
+            lines = [
+                f"[{s.get('status', 'pending')}] {s.get('subagent', 'Agent')} -> {s.get('action', '')}"
+                for s in plan_steps
+            ]
+            self.steps_lbl.setText("\n".join(lines))
+
+        err = str(ev.get("error") or "").strip()
+        if err:
+            self.err_lbl.setText(f"Error / Recovery: {err}")
+            self.err_lbl.show()
+
+    def attach_result(self, artifact: dict[str, Any]) -> None:
+        while self.actions_row.count():
+            item = self.actions_row.takeAt(0)
+            if item and item.widget():
+                item.widget().deleteLater()
+        btn_style = (
+            "QPushButton { background: rgba(56,189,248,0.16); color: #E0F2FE; border: 1px solid rgba(56,189,248,0.45); "
+            "border-radius: 7px; padding: 4px 10px; font-size: 11px; font-weight: 700; }"
+            "QPushButton:hover { background: rgba(56,189,248,0.28); }"
+        )
+        for act in (artifact.get("view_actions") or []):
+            if not act.get("enabled", True):
+                continue
+            b = QPushButton(str(act.get("label") or "View"))
+            b.setStyleSheet(btn_style)
+            at = str(act.get("action_type") or "view_file")
+            tg = str(act.get("target") or "")
+            b.clicked.connect(lambda _c=False, a=at, t=tg: self._on_view(a, t))
+            self.actions_row.addWidget(b)
+        if artifact.get("files_created") or artifact.get("files_modified"):
+            cb = QPushButton("✎ Correct / Modify")
+            cb.setStyleSheet(btn_style)
+            cb.clicked.connect(lambda _c=False, tid=self.task_id: self._on_correct(tid))
+            self.actions_row.addWidget(cb)
+        self.actions_row.addStretch(1)
+
+
 class ChatSectionWidget(QWidget):
     """Drop-in futuristic Chat Section + rounded composer for the AI Operator screen."""
 
@@ -228,10 +363,13 @@ class ChatSectionWidget(QWidget):
     cancel_requested = Signal()
     pause_requested = Signal()
     resume_requested = Signal()
+    view_action_requested = Signal(str, str)
+    correction_requested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._processing_row: _ChatMessageRow | None = None
+        self._trackers: dict[str, _TaskTrackerCard] = {}
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -471,12 +609,12 @@ class ChatSectionWidget(QWidget):
         logs: list[str] | None = None,
     ) -> None:
         st = (stage or "ready").strip().lower()
-        is_active = st in {"planning", "executing", "debugging", "verifying"}
-        is_paused = st in {"paused", "waiting_handoff"}
+        is_active = st in {"pending", "planning", "executing", "running", "debugging", "verifying"}
+        is_paused = st in {"paused", "waiting_handoff", "waiting_for_user"}
         self._pause_task_btn.setVisible(is_active)
         self._resume_task_btn.setVisible(is_paused)
         self._cancel_task_btn.setVisible(is_active or is_paused)
-        if st in {"complete", "completed", "ready"}:
+        if st in {"complete", "completed", "verified", "ready"}:
             bg, fg = "rgba(16,185,129,0.14)", "#34D399"
         elif st in {"failed", "error", "cancelled"}:
             bg, fg = "rgba(239,68,68,0.16)", "#F87171"
@@ -497,6 +635,28 @@ class ChatSectionWidget(QWidget):
             lines.extend(logs[-12:])
         if lines:
             self._plan_logs_box.setPlainText("\n".join(lines))
+
+    def upsert_task_tracker(self, ev: dict[str, Any], task_name: str = "") -> None:
+        tid = str(ev.get("task_id") or "active-task")
+        card = self._trackers.get(tid)
+        if card is None:
+            card = _TaskTrackerCard(
+                task_id=tid,
+                task_name=task_name or str(ev.get("message") or tid),
+                on_view=lambda a, t: self.view_action_requested.emit(a, t),
+                on_correct=lambda t_id: self.correction_requested.emit(t_id),
+                parent=self._container,
+            )
+            self._trackers[tid] = card
+            self._msg_layout.insertWidget(self._msg_layout.count() - 1, card)
+            self.scroll_to_bottom()
+        card.update_from_event(ev)
+
+    def attach_task_result(self, task_id: str, artifact: dict[str, Any]) -> None:
+        card = self._trackers.get(task_id)
+        if card is not None:
+            card.attach_result(artifact)
+            self.scroll_to_bottom()
 
     def _emit_send(self) -> None:
         self.send_requested.emit(self.input_box.text())

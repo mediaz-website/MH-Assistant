@@ -222,6 +222,12 @@ class MainAgentCoordinator:
         action: str,
         progress: int,
         message: str,
+        *,
+        subagents: list[str] | None = None,
+        plan_steps: list[dict[str, Any]] | None = None,
+        completed_count: int = 0,
+        total_count: int = 0,
+        error: str | None = None,
     ) -> None:
         if self.task_manager is not None:
             self.task_manager.emit_event(
@@ -231,6 +237,11 @@ class MainAgentCoordinator:
                 execution_method="multi_agent",
                 progress=progress,
                 message=message,
+                error=error,
+                subagents=subagents,
+                plan_steps=plan_steps,
+                completed_count=completed_count,
+                total_count=total_count,
             )
 
     def resolve_specialist(self, name: str) -> str:
@@ -267,6 +278,7 @@ class MainAgentCoordinator:
         ]
         subtasks: list[SubtaskSpec] = []
         prev_id: str | None = None
+        folder_ctx = "Desktop"
         for idx, part in enumerate(parts, 1):
             low = part.lower()
             sid = f"sub-{idx}"
@@ -277,14 +289,47 @@ class MainAgentCoordinator:
             elif "folder" in low and any(k in low for k in ("create", "make", "banao")):
                 m = re.search(r"(?:folder\s+(?:named\s+)?|named\s+)([a-z0-9 _.-]+)$", part, flags=re.IGNORECASE)
                 fname = (m.group(1).strip() if m else f"MH_Folder_{idx}")
+                folder_ctx = f"Desktop/{fname}"
                 subtasks.append(
                     SubtaskSpec(
                         subtask_id=sid,
                         specialist="FilesDocumentsAgent",
                         action="create_folder",
-                        params={"path": f"Desktop/{fname}"},
+                        params={"path": folder_ctx},
                         dependencies=[prev_id] if prev_id and "folder" in parts[idx - 2].lower() else [],
                         resource_keys=[f"folder:{fname}"],
+                    )
+                )
+            elif any(ext in low for ext in ("docx", "word", "xlsx", "excel", "pptx", "powerpoint", "pdf")) and any(
+                v in low for v in ("create", "make", "banao", "generate", "write")
+            ):
+                skill = "create_docx"
+                fname = "MH_Report.docx"
+                if "xlsx" in low or "excel" in low:
+                    skill, fname = "create_xlsx", "MH_Sheet.xlsx"
+                elif "pptx" in low or "powerpoint" in low:
+                    skill, fname = "create_pptx", "MH_Deck.pptx"
+                elif "pdf" in low:
+                    skill, fname = "create_pdf", "MH_Summary.pdf"
+                subtasks.append(
+                    SubtaskSpec(
+                        subtask_id=sid,
+                        specialist="OfficePdfAgent",
+                        action="run_skill",
+                        params={"skill": skill, "path": f"{folder_ctx}/{fname}", "title": part[:60]},
+                        dependencies=[prev_id] if prev_id else [],
+                        resource_keys=[f"file:{fname}"],
+                    )
+                )
+            elif "verify" in low or "check output" in low:
+                subtasks.append(
+                    SubtaskSpec(
+                        subtask_id=sid,
+                        specialist="QAAgent",
+                        action="file_list",
+                        params={"path": folder_ctx},
+                        dependencies=[prev_id] if prev_id else [],
+                        resource_keys=[f"qa:{folder_ctx}"],
                     )
                 )
             elif any(app in low for app in ("chrome", "edge", "notepad", "calculator", "calc")) and any(
@@ -340,7 +385,31 @@ class MainAgentCoordinator:
                 clarification_question=f"'{brief.goal}' ke liye exact target ya steps specify karein.",
             )
 
-        self._emit(tid, "running", "planning", 15, f"Decomposed into {len(subtasks)} steps.")
+        assigned_agents = sorted({self.resolve_specialist(s.specialist) for s in subtasks})
+        step_states: dict[str, str] = {s.subtask_id: "pending" for s in subtasks}
+
+        def _snapshot_steps() -> list[dict[str, Any]]:
+            return [
+                {
+                    "step_id": s.subtask_id,
+                    "subagent": self.resolve_specialist(s.specialist),
+                    "action": s.action,
+                    "status": step_states.get(s.subtask_id, "pending"),
+                }
+                for s in subtasks
+            ]
+
+        self._emit(
+            tid,
+            "planning",
+            "planning",
+            15,
+            f"Assigned {len(assigned_agents)} specialist(s): {', '.join(assigned_agents)}",
+            subagents=assigned_agents,
+            plan_steps=_snapshot_steps(),
+            completed_count=0,
+            total_count=len(subtasks),
+        )
         distinct_specialists = {self.resolve_specialist(s.specialist) for s in subtasks}
         if len(distinct_specialists) > 1 and not self.policy.allow_multi_agent:
             self._emit(tid, "failed", "entitlement_check", 20, "Multi-agent plan required.")
@@ -430,7 +499,20 @@ class MainAgentCoordinator:
                 )
 
             pct = min(90, 20 + int((len(completed_ids) / max(1, len(subtasks))) * 65))
-            self._emit(tid, "running", ",".join(s.action for s in batch), pct, f"Running {len(batch)} step(s)...")
+            for s in batch:
+                step_states[s.subtask_id] = "running"
+            active_subs = sorted({self.resolve_specialist(s.specialist) for s in batch})
+            self._emit(
+                tid,
+                "executing",
+                ",".join(s.action for s in batch),
+                pct,
+                f"Running {', '.join(active_subs)} ({len(completed_ids)}/{len(subtasks)} done)",
+                subagents=assigned_agents,
+                plan_steps=_snapshot_steps(),
+                completed_count=len(completed_ids),
+                total_count=len(subtasks),
+            )
 
             results = await asyncio.gather(
                 *(self._dispatch_one(s, shared_context) for s in batch)
@@ -438,7 +520,18 @@ class MainAgentCoordinator:
             for sub, res in zip(batch, results, strict=True):
                 # Safe retry/reassignment once on transient failure
                 if res.status == "failed" and "outside" not in res.error.lower():
-                    self._emit(tid, "running", f"retry:{sub.action}", pct, f"Retrying failed step '{sub.subtask_id}'...")
+                    self._emit(
+                        tid,
+                        "debugging",
+                        f"retry:{sub.action}",
+                        pct,
+                        f"Retrying failed step '{sub.subtask_id}'...",
+                        subagents=assigned_agents,
+                        plan_steps=_snapshot_steps(),
+                        completed_count=len(completed_ids),
+                        total_count=len(subtasks),
+                        error=res.error,
+                    )
                     res = await self._dispatch_one(sub, shared_context)
 
                 handoffs.append(res)
@@ -446,8 +539,20 @@ class MainAgentCoordinator:
                 if res.specialist not in used_specialists:
                     used_specialists.append(res.specialist)
                 if res.status != "completed":
+                    step_states[sub.subtask_id] = "failed"
                     if res.confidence < self.confidence_threshold and res.status == "rejected_tool":
-                        self._emit(tid, "waiting_for_user", sub.action, pct, res.error)
+                        self._emit(
+                            tid,
+                            "waiting_for_user",
+                            sub.action,
+                            pct,
+                            res.error,
+                            subagents=used_specialists or assigned_agents,
+                            plan_steps=_snapshot_steps(),
+                            completed_count=len(completed_ids),
+                            total_count=len(subtasks),
+                            error=res.error,
+                        )
                         return CoordinatorDeliverable(
                             task_id=tid,
                             status="waiting_clarification",
@@ -457,7 +562,18 @@ class MainAgentCoordinator:
                             tokens_used=tokens_used,
                             clarification_question=f"Subtask '{sub.subtask_id}' ke liye tool/specialist confirm karein: {res.error}",
                         )
-                    self._emit(tid, "failed", sub.action, 100, res.error or "Subtask failed")
+                    self._emit(
+                        tid,
+                        "failed",
+                        sub.action,
+                        100,
+                        res.error or "Subtask failed",
+                        subagents=used_specialists or assigned_agents,
+                        plan_steps=_snapshot_steps(),
+                        completed_count=len(completed_ids),
+                        total_count=len(subtasks),
+                        error=res.error or "Subtask failed",
+                    )
                     return CoordinatorDeliverable(
                         task_id=tid,
                         status="failed",
@@ -466,11 +582,22 @@ class MainAgentCoordinator:
                         handoffs=handoffs,
                         tokens_used=tokens_used,
                     )
+                step_states[sub.subtask_id] = "completed"
                 shared_context[sub.subtask_id] = res.data
                 completed_ids.add(sub.subtask_id)
                 pending.pop(sub.subtask_id, None)
 
-        self._emit(tid, "verified", "verify_deliverable", 100, f"Verified {len(handoffs)} subtasks.")
+        self._emit(
+            tid,
+            "verified",
+            "verify_deliverable",
+            100,
+            f"Verified {len(handoffs)}/{len(subtasks)} subtasks.",
+            subagents=used_specialists or assigned_agents,
+            plan_steps=_snapshot_steps(),
+            completed_count=len(completed_ids),
+            total_count=len(subtasks),
+        )
         return CoordinatorDeliverable(
             task_id=tid,
             status="completed",

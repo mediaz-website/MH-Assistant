@@ -36,3 +36,23 @@
 - **Performance:** Deterministic compound objectives decompose locally (`decompose_goal`) with `0` AI/API calls; bounded parallel batches respect `max_parallel_agents` and `resource_keys` locks.
 - **Security:** Every specialist executes strictly through `LocalActionEngine` -> `CommandRouter`, preserving all 6 `AccessMode`s, path safety, and `allowed_tools` scope enforcement.
 - **Automated + Regression Suite:** **`84 passed, 1 warning in 31.77s`**, **`FULL_EXIT=0`**.
+
+---
+
+## 4. Phase 4 Integration Bug Fix (Chat UI + Live Progress + Sub-Agent Sync)
+
+### Root Causes Found
+1. **Reversed & Mismatched Event Keys:** `desktop_ui.py` emitted `task_mgr.list_events(...)` (which returned newest-first) *after* `execute_objective()` finished, and `TaskManager.emit_event()` lacked `stage`, `detail`, `subagents`, `plan_steps`, `completed_count`, `total_count` — causing `desktop_ui.py` to default `stage` to `"executing"` and `subagents` to `None` (`Sub-Agents: Idle`).
+2. **No Live Stream & Stuck `Executing`:** `_on_reply()` never reset `update_agent_activity` on completion/failure of `MainAgentCoordinator` / `HybridExecutionEngine`, leaving the UI stuck on `● Executing`.
+3. **No Inline Chat Progress Tracker / Result Buttons:** Progress was hidden behind the separate `Plan Logs` button rather than shown inline in chat history with clickable View & Correction buttons.
+
+### Fixes Implemented
+- `apps/windows-agent/mh_agent/task_manager.py`: Added live `subscribe()` / `unsubscribe()` and `stage`, `detail`, `subagents`, `plan_steps`, `completed_count`, `total_count` fields on `emit_event()`.
+- `apps/windows-agent/mh_agent/multi_agent.py`: `MainAgentCoordinator._emit()` streams real `subagents`, live `plan_steps` states (`pending`/`running`/`completed`/`failed`), and `completed_count`/`total_count`; `decompose_goal()` also decomposes `.docx`/`.xlsx`/`.pptx`/`.pdf` and `verify` steps.
+- `apps/windows-agent/mh_agent/chat_widget.py`: Added collapsible inline `_TaskTrackerCard` (`upsert_task_tracker`, `attach_task_result`) + `view_action_requested` / `correction_requested` signals + clean `Executing` reset in `update_agent_activity()`.
+- `apps/windows-agent/mh_agent/desktop_ui.py`: Subscribes to `task_mgr` with `event_id` deduplication, updates inline tracker + header `Sub-Agents` pill live, clears `Executing` on completion/error, and wires `_handle_view_action` & `_handle_correction_dialog`.
+
+### Post-Fix Verification
+- **Phase 4 E2E + Chat Progress Fix (`test_phase4_multi_agent_e2e.py`, `test_phase4_chat_progress_fix.py`):** **`4 passed in 11.05s`** (`DONE`).
+- **Full 85-Test Suite:** **`84 passed, 1 failed, 1 warning in 85.11s`** — the 1 failure is `test_real_desktop_capture.py::test_real_mss_and_imagegrab_capture_active_desktop` (`OSError: screen grab failed` from `ImageGrab.grab` when Windows display is locked/inactive; `MssCaptureBackend` passed).
+

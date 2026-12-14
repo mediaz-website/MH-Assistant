@@ -1202,6 +1202,8 @@ class MHDesktopWindow(QMainWindow):
         self.user_ai_chat.cancel_requested.connect(self._cancel_active_ai_agent)
         self.user_ai_chat.pause_requested.connect(self._pause_active_ai_agent)
         self.user_ai_chat.resume_requested.connect(self._resume_active_ai_agent)
+        self.user_ai_chat.view_action_requested.connect(self._handle_view_action)
+        self.user_ai_chat.correction_requested.connect(self._handle_correction_dialog)
         ur.addWidget(self.user_ai_chat, 1)
 
         self._load_user_chat_history()
@@ -2366,6 +2368,46 @@ class MHDesktopWindow(QMainWindow):
             ag.resume()
         self.user_ai_chat.update_agent_activity("executing", "Resuming task from checkpoint...")
 
+    def _handle_view_action(self, action_type: str, target: str) -> None:
+        from .task_lifecycle import ViewActionHandler
+
+        svc = self._bridge_thread.service if self._bridge_thread else getattr(self, "_fallback_agent_service", None)
+        if svc is None:
+            return
+        try:
+            ViewActionHandler.execute_view(action_type, target, svc.router, dry_run=False)
+        except Exception as exc:  # noqa: BLE001
+            self._append_user_chat_msg("ai", f"Could not open output: {exc}")
+
+    def _handle_correction_dialog(self, task_id: str) -> None:
+        from PySide6.QtWidgets import QInputDialog
+
+        eng = getattr(self, "_correction_engine", None)
+        if eng is None or task_id not in eng.records:
+            self._append_user_chat_msg("ai", "Original task context not found for correction.")
+            return
+        text, ok = QInputDialog.getText(
+            self,
+            "Correct / Modify Result",
+            "Enter new file name or correction instruction:",
+        )
+        if not ok or not text.strip():
+            return
+        req = text.strip()
+        try:
+            new_name = req if "." in req and " " not in req else ""
+            updated = eng.apply_correction(
+                task_id,
+                correction_request=req,
+                new_name=new_name,
+                new_content="" if new_name else req,
+            )
+            art = updated.to_dict()
+            self.user_ai_chat.attach_task_result(task_id, art)
+            self._append_user_chat_msg("ai", updated.summary)
+        except Exception as exc:  # noqa: BLE001
+            self._append_user_chat_msg("ai", f"Correction failed: {exc}")
+
     def _ask_user_ai(self, speak_reply: bool = False) -> None:
         q = self.user_ai_input.text().strip()
         if not q:
@@ -2395,7 +2437,7 @@ class MHDesktopWindow(QMainWindow):
         wait_timer.start(2500)
 
         class _AiWorker(QThread):
-            done = Signal(str)
+            done = Signal(str, dict)
             progress_ev = Signal(dict)
 
             def run(self_w) -> None:
@@ -2405,7 +2447,11 @@ class MHDesktopWindow(QMainWindow):
                 from .ai_planner import CloudLLMPlannerProvider
                 from .voice_router import IntentRouteType, VoiceIntentRouter
 
+                seen_evt_ids: set[str] = set()
+                last_artifact: dict[str, Any] = {}
+
                 async def _exec() -> str:
+                    nonlocal last_artifact
                     low = q.lower()
                     if "bluetooth" in low and any(k in low for k in ("list", "show", "check", "connect", "device")):
                         devs = list_windows_bluetooth_devices()
@@ -2432,132 +2478,187 @@ class MHDesktopWindow(QMainWindow):
                         RouteKind,
                         build_default_hybrid_engine,
                     )
+                    from .multi_agent import MainAgentCoordinator
                     from .persistence import get_operator_db
+                    from .task_lifecycle import CorrectionEngine, StructuredTaskResult
                     from .task_manager import TaskManager
 
                     if not hasattr(self, "_desktop_task_manager") or self._desktop_task_manager is None:
                         self._desktop_task_manager = TaskManager(db=get_operator_db())
                     task_mgr = self._desktop_task_manager
+                    if not hasattr(self, "_correction_engine") or self._correction_engine is None:
+                        self._correction_engine = CorrectionEngine(active_svc.router)
 
-                    if not hasattr(self, "_hybrid_engine") or self._hybrid_engine is None:
-                        self._hybrid_engine = build_default_hybrid_engine(
-                            active_svc.router,
-                            active_svc.audit,
-                            model=selected_model,
-                            provider_pref=selected_provider,
-                            task_manager=task_mgr,
-                        )
-                    hybrid = self._hybrid_engine
-                    from .multi_agent import MainAgentCoordinator
-
-                    if not hasattr(self, "_main_coordinator") or self._main_coordinator is None:
-                        self._main_coordinator = MainAgentCoordinator(
-                            hybrid.local_engine,
-                            task_manager=task_mgr,
-                        )
-                    decomposed = self._main_coordinator.decompose_goal(q)
-                    if len(decomposed) > 1:
-                        deliv = await self._main_coordinator.execute_objective(
-                            q,
-                            context={"pc_context": pc_ctx},
-                            subtasks=decomposed,
-                        )
-                        for ev in task_mgr.list_events(task_id=deliv.task_id, limit=20):
-                            self_w.progress_ev.emit(ev)
-                        if deliv.verified:
-                            return deliv.summary
-                        return deliv.clarification_question or deliv.summary
-
-                    decision = hybrid.router.classify(q, language_mode=selected_lang)
-                    if decision.route in {RouteKind.DIRECT_LOCAL, RouteKind.CLARIFY} or MHAPIProvider().is_configured():
-                        ctx = await hybrid.submit_and_run(
-                            q,
-                            language_mode=selected_lang,
-                            context_data={"pc_context": pc_ctx},
-                        )
-                        if ctx.state == HybridTaskState.WAITING_CLARIFICATION:
-                            return ctx.clarification_question
-                        if ctx.state == HybridTaskState.COMPLETED and ctx.plan is not None:
-                            from .task_lifecycle import CorrectionEngine, StructuredTaskResult
-
-                            if not hasattr(self, "_correction_engine") or self._correction_engine is None:
-                                self._correction_engine = CorrectionEngine(active_svc.router)
-                            created = [
-                                str(r.data["path"])
-                                for r in ctx.completed_steps.values()
-                                if isinstance(r.data, dict) and r.data.get("path")
-                            ]
-                            art = StructuredTaskResult(
-                                task_id=ctx.task_id,
-                                command=q,
-                                status="verified",
-                                summary=ctx.plan.spoken_reply or "Done.",
-                                files_created=created,
-                                verification_results={"verified": True},
-                            )
-                            self._correction_engine.register_task(art)
-                            self._last_task_artifact = art
-                            paths_note = f"\nOutput: {', '.join(created)}" if created else ""
-                            return (ctx.plan.spoken_reply or "Done.") + paths_note
-                        if ctx.state == HybridTaskState.FAILED and ctx.error:
-                            return f"Could not complete: {ctx.error}"
-
-                    provider = CloudLLMPlannerProvider(model=selected_model, provider_pref=selected_provider)
-                    agent = AutonomousAIAgent(
-                        active_svc.router,
-                        active_svc.audit,
-                        provider=provider,
-                        task_manager=task_mgr,
-                    )
-                    self._active_desktop_agent = agent
-
-                    async def _approve_if_safe(step) -> bool:
-                        if step.action == "file_delete":
-                            return False
-                        if step.action == "run_terminal":
-                            cmd_low = str(step.params.get("command") or "").lower()
-                            if any(bad in cmd_low for bad in ("remove-item", "del ", "rmdir", "format", "shutdown", "restart-computer")):
-                                return False
-                        from mh_protocol import AccessMode
-
-                        return active_svc.router.access_mode in {
-                            AccessMode.STANDARD,
-                            AccessMode.ADVANCED,
-                            AccessMode.FULL_OWNER,
-                        }
-
-                    async def _on_ev(ev: dict[str, Any]) -> None:
+                    def _on_live_event(ev: dict[str, Any]) -> None:
+                        eid = str(ev.get("event_id") or "")
+                        if eid and eid in seen_evt_ids:
+                            return
+                        if eid:
+                            seen_evt_ids.add(eid)
                         self_w.progress_ev.emit(ev)
 
-                    res = await agent.run(
-                        q,
-                        pc_context=pc_ctx,
-                        language_mode=selected_lang,
-                        conversation_id="desktop-user",
-                        approval_callback=_approve_if_safe,
-                        on_event=_on_ev,
-                    )
-                    return res.spoken_reply or "Done."
+                    task_mgr.subscribe(_on_live_event)
+                    try:
+                        if not hasattr(self, "_hybrid_engine") or self._hybrid_engine is None:
+                            self._hybrid_engine = build_default_hybrid_engine(
+                                active_svc.router,
+                                active_svc.audit,
+                                model=selected_model,
+                                provider_pref=selected_provider,
+                                task_manager=task_mgr,
+                            )
+                        hybrid = self._hybrid_engine
+                        if not hasattr(self, "_main_coordinator") or self._main_coordinator is None:
+                            self._main_coordinator = MainAgentCoordinator(
+                                hybrid.local_engine,
+                                task_manager=task_mgr,
+                            )
+
+                        decomposed = self._main_coordinator.decompose_goal(q)
+                        if len(decomposed) > 1:
+                            deliv = await self._main_coordinator.execute_objective(
+                                q,
+                                context={"pc_context": pc_ctx},
+                                subtasks=decomposed,
+                            )
+                            created = [
+                                str(h.data["path"])
+                                for h in deliv.handoffs
+                                if isinstance(h.data, dict) and h.data.get("path")
+                            ]
+                            art = StructuredTaskResult(
+                                task_id=deliv.task_id,
+                                command=q,
+                                status="verified" if deliv.verified else deliv.status,
+                                summary=deliv.summary,
+                                completed_steps=[h.subtask_id for h in deliv.handoffs if h.status == "completed"],
+                                files_created=created,
+                                verification_results={"verified": deliv.verified, "specialists_used": deliv.specialists_used},
+                            )
+                            self._correction_engine.register_task(art)
+                            last_artifact = art.to_dict()
+                            self._last_task_artifact = art
+                            if deliv.verified:
+                                paths_note = f"\nOutput: {', '.join(created)}" if created else ""
+                                return deliv.summary + paths_note
+                            return deliv.clarification_question or deliv.summary
+
+                        decision = hybrid.router.classify(q, language_mode=selected_lang)
+                        if decision.route in {RouteKind.DIRECT_LOCAL, RouteKind.CLARIFY} or MHAPIProvider().is_configured():
+                            task_mgr.emit_event(
+                                task_id=f"hyb-ui-{int(time.time())}",
+                                status="executing",
+                                current_action=decision.route.value,
+                                execution_method="local_fast",
+                                progress=35,
+                                message=f"Running via {decision.route.value}",
+                                subagents=["LocalActionEngine"],
+                            )
+                            ctx = await hybrid.submit_and_run(
+                                q,
+                                language_mode=selected_lang,
+                                context_data={"pc_context": pc_ctx},
+                            )
+                            if ctx.state == HybridTaskState.WAITING_CLARIFICATION:
+                                task_mgr.emit_event(task_id=ctx.task_id, status="waiting_for_user", current_action="clarify", progress=100, message=ctx.clarification_question, subagents=["SmartRouter"])
+                                return ctx.clarification_question
+                            if ctx.state == HybridTaskState.COMPLETED and ctx.plan is not None:
+                                created = [
+                                    str(r.data["path"])
+                                    for r in ctx.completed_steps.values()
+                                    if isinstance(r.data, dict) and r.data.get("path")
+                                ]
+                                art = StructuredTaskResult(
+                                    task_id=ctx.task_id,
+                                    command=q,
+                                    status="verified",
+                                    summary=ctx.plan.spoken_reply or "Done.",
+                                    files_created=created,
+                                    verification_results={"verified": True},
+                                )
+                                self._correction_engine.register_task(art)
+                                last_artifact = art.to_dict()
+                                self._last_task_artifact = art
+                                task_mgr.emit_event(task_id=ctx.task_id, status="verified", current_action="complete", progress=100, message=art.summary, subagents=["LocalActionEngine"])
+                                paths_note = f"\nOutput: {', '.join(created)}" if created else ""
+                                return (ctx.plan.spoken_reply or "Done.") + paths_note
+                            if ctx.state == HybridTaskState.FAILED and ctx.error:
+                                task_mgr.emit_event(task_id=ctx.task_id, status="failed", current_action="failed", progress=100, message=ctx.error, error=ctx.error, subagents=["LocalActionEngine"])
+                                return f"Could not complete: {ctx.error}"
+
+                        provider = CloudLLMPlannerProvider(model=selected_model, provider_pref=selected_provider)
+                        agent = AutonomousAIAgent(
+                            active_svc.router,
+                            active_svc.audit,
+                            provider=provider,
+                            task_manager=task_mgr,
+                        )
+                        self._active_desktop_agent = agent
+
+                        async def _approve_if_safe(step) -> bool:
+                            if step.action == "file_delete":
+                                return False
+                            if step.action == "run_terminal":
+                                cmd_low = str(step.params.get("command") or "").lower()
+                                if any(bad in cmd_low for bad in ("remove-item", "del ", "rmdir", "format", "shutdown", "restart-computer")):
+                                    return False
+                            from mh_protocol import AccessMode
+
+                            return active_svc.router.access_mode in {
+                                AccessMode.STANDARD,
+                                AccessMode.ADVANCED,
+                                AccessMode.FULL_OWNER,
+                            }
+
+                        async def _on_ev(ev: dict[str, Any]) -> None:
+                            _on_live_event(ev)
+
+                        res = await agent.run(
+                            q,
+                            pc_context=pc_ctx,
+                            language_mode=selected_lang,
+                            conversation_id="desktop-user",
+                            approval_callback=_approve_if_safe,
+                            on_event=_on_ev,
+                        )
+                        return res.spoken_reply or "Done."
+                    finally:
+                        task_mgr.unsubscribe(_on_live_event)
 
                 try:
                     reply = _aio.run(_exec())
                 except Exception as exc:  # noqa: BLE001
                     reply = f"Error: {exc}"
-                self_w.done.emit(reply)
+                self_w.done.emit(reply, last_artifact)
 
         self._user_ai_worker = _AiWorker(self)
-        self._user_ai_worker.progress_ev.connect(
-            lambda ev: self.user_ai_chat.update_agent_activity(
-                str(ev.get("stage") or "executing"),
-                str(ev.get("detail") or ""),
+
+        def _handle_progress_ev(ev: dict[str, Any]) -> None:
+            stage = str(ev.get("stage") or ev.get("status") or "executing")
+            detail = str(ev.get("detail") or ev.get("message") or "")
+            self.user_ai_chat.update_agent_activity(
+                stage,
+                detail,
                 plan_steps=ev.get("plan_steps"),
                 subagents=ev.get("subagents"),
                 logs=ev.get("logs"),
             )
-        )
+            self.user_ai_chat.upsert_task_tracker(ev, task_name=q)
 
-        def _on_reply(reply: str) -> None:
+        self._user_ai_worker.progress_ev.connect(_handle_progress_ev)
+
+        def _on_reply(reply: str, artifact: dict[str, Any]) -> None:
             wait_timer.stop()
+            if artifact and artifact.get("task_id"):
+                self.user_ai_chat.attach_task_result(str(artifact["task_id"]), artifact)
+            if "Error:" in reply or "Could not complete" in reply:
+                self.user_ai_chat.update_agent_activity("failed", reply[:70])
+            else:
+                self.user_ai_chat.update_agent_activity(
+                    "completed",
+                    "Ready",
+                    subagents=(artifact.get("verification_results", {}).get("specialists_used") if artifact else None),
+                )
             self._append_user_chat_msg("ai", reply)
             if speak_reply:
                 self._speak_text(
