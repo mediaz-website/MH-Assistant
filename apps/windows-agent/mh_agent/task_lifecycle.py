@@ -198,7 +198,11 @@ class CorrectionEngine:
             if not Path(clean_name).suffix and orig_path.suffix:
                 clean_name = f"{clean_name}{orig_path.suffix}"
             candidate = self.router._is_approved_path(str(orig_path.parent / clean_name))
-            orig_path.rename(candidate)
+            if candidate.exists() and candidate != orig_path:
+                shutil.copy2(candidate, backup_dir / f"{candidate.name}.{int(time.time())}.bak")
+                orig_path.replace(candidate)
+            else:
+                orig_path.rename(candidate)
             updated_path = candidate
 
         if new_content or updated_path.suffix.lower() == ".docx":

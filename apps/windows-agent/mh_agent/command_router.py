@@ -728,13 +728,21 @@ class CommandRouter:
     def _handle_web_fetch(self, params: dict[str, Any]) -> dict[str, Any]:
         import html
         import re
+        import ssl
         import urllib.request
 
         url = str(params.get("url") or "").strip()
         if not url.startswith(("http://", "https://")):
             raise ValueError("URL must start with http:// or https://")
-        req = urllib.request.Request(url, headers={"User-Agent": "MH-Assistant/2.03"})
-        with urllib.request.urlopen(req, timeout=12) as resp:
+        ctx = ssl.create_default_context()
+        try:
+            import certifi
+
+            ctx = ssl.create_default_context(cafile=certifi.where())
+        except Exception:
+            pass
+        req = urllib.request.Request(url, headers={"User-Agent": "MH-Assistant/2.33"})
+        with urllib.request.urlopen(req, timeout=12, context=ctx) as resp:
             raw = resp.read(262144).decode("utf-8", errors="replace")
         title_m = re.search(r"<title[^>]*>(.*?)</title>", raw, re.IGNORECASE | re.DOTALL)
         title = html.unescape(title_m.group(1)).strip() if title_m else ""

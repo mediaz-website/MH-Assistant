@@ -75,7 +75,7 @@ SPECIALIST_PROFILES: dict[str, SpecialistProfile] = {
     "CodingAgent": SpecialistProfile(
         name="CodingAgent",
         scope="Code reading/writing, project summary, tests and log inspection",
-        allowed_tools=("file_read", "file_write", "run_terminal", "run_skill"),
+        allowed_tools=("file_read", "file_write", "file_list", "create_folder", "run_terminal", "run_skill"),
     ),
     "DataExcelAgent": SpecialistProfile(
         name="DataExcelAgent",
@@ -84,8 +84,8 @@ SPECIALIST_PROFILES: dict[str, SpecialistProfile] = {
     ),
     "FilesDocumentsAgent": SpecialistProfile(
         name="FilesDocumentsAgent",
-        scope="File/folder search, create, copy, move, rename, archive and safe delete",
-        allowed_tools=("file_list", "search_files", "create_folder", "file_rename", "file_move", "file_delete", "run_skill"),
+        scope="File/folder search, create, read, write, copy, move, rename, archive and safe delete",
+        allowed_tools=("file_list", "file_read", "file_write", "search_files", "create_folder", "file_rename", "file_move", "file_delete", "run_skill"),
     ),
     "MediaAgent": SpecialistProfile(
         name="MediaAgent",

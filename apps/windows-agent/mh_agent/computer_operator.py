@@ -169,6 +169,13 @@ class DialogGuard:
                 action="safe_dismiss",
                 message=f"Unexpected popup detected ('{title}'). Safe dismiss or report.",
             )
+        if combined.strip():
+            return DialogDecision(
+                detected=True,
+                kind="unknown_dialog",
+                action="ask_user",
+                message=f"Unknown dialog/popup detected ('{title}'). Pausing to ask user.",
+            )
         return DialogDecision(detected=False, kind="none", action="continue", message="")
 
 
@@ -452,8 +459,14 @@ def register_phase3_skills(skills_registry: Any, operator: ComputerOperator) -> 
         out = inspect_pdf(p)
         return ActionResult(request_id=f"p3-{uuid.uuid4().hex[:8]}", action="run_skill", status=ActionStatus.COMPLETED, data=out)
 
+    async def _skill_run_project_tests(params: dict[str, Any], _eng: Any) -> ActionResult:
+        out = operator.run_python_tests(str(params["path"]), test_target=str(params.get("test_target") or ""))
+        return ActionResult(request_id=f"p3-{uuid.uuid4().hex[:8]}", action="run_skill", status=ActionStatus.COMPLETED, data=out)
+
     skills_registry.register("create_docx", _skill_create_docx)
     skills_registry.register("create_xlsx", _skill_create_xlsx)
     skills_registry.register("create_pptx", _skill_create_pptx)
     skills_registry.register("create_pdf", _skill_create_pdf)
     skills_registry.register("inspect_pdf", _skill_inspect_pdf)
+    skills_registry.register("read_pdf", _skill_inspect_pdf)
+    skills_registry.register("run_project_tests", _skill_run_project_tests)
