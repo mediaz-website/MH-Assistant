@@ -1251,9 +1251,40 @@ def build_live_host_app(
         return HTMLResponse(WEB_CONSOLE_HTML)
 
     from .hybrid_engine import build_default_hybrid_engine
+    from .task_lifecycle import CorrectionEngine, StructuredTaskResult, ViewActionHandler
 
     hybrid_engine = build_default_hybrid_engine(service.router, service.audit)
+    correction_engine = CorrectionEngine(service.router)
     app.state.hybrid_engine = hybrid_engine
+    app.state.correction_engine = correction_engine
+
+    def _build_artifact_from_ctx(ctx: Any) -> StructuredTaskResult:
+        files_created: list[str] = []
+        apps_opened: list[str] = []
+        output_locations: list[str] = []
+        for res in ctx.completed_steps.values():
+            data = res.data or {}
+            for k in ("path", "destination", "zip_path"):
+                if data.get(k):
+                    files_created.append(str(data[k]))
+            if data.get("folder"):
+                output_locations.append(str(data["folder"]))
+            if res.action == "launch_app" and data.get("app"):
+                apps_opened.append(str(data["app"]))
+        art = StructuredTaskResult(
+            task_id=ctx.task_id,
+            command=ctx.command,
+            status="verified" if ctx.state.value == "completed" else ctx.state.value,
+            summary=ctx.plan.spoken_reply if ctx.plan else (ctx.error or ctx.state.value),
+            planned_steps=[s.action for s in (ctx.plan.steps if ctx.plan else [])],
+            completed_steps=list(ctx.completed_steps.keys()),
+            files_created=files_created,
+            apps_opened=apps_opened,
+            output_locations=output_locations,
+            verification_results={"verified": ctx.state.value == "completed"},
+        )
+        correction_engine.register_task(art)
+        return art
 
     @app.post("/api/hybrid/execute")
     async def hybrid_execute(
@@ -1266,7 +1297,58 @@ def build_live_host_app(
         command = str(body.get("command") or "").strip()
         lang = str(body.get("language_mode") or "Auto")
         ctx = await hybrid_engine.submit_and_run(command, language_mode=lang, context_data=body)
-        return {"task": ctx.to_dict(), "usage": hybrid_engine.usage.snapshot()}
+        artifact = _build_artifact_from_ctx(ctx)
+        return {
+            "task": ctx.to_dict(),
+            "result_artifact": artifact.to_dict(),
+            "usage": hybrid_engine.usage.snapshot(),
+        }
+
+    @app.post("/api/task/view")
+    async def task_view_action(
+        body: dict[str, Any],
+        x_device_id: str | None = Header(default=None),
+        x_device_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if not verify_or_enroll(x_device_id or "", x_device_token or ""):
+            raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
+        action_type = str(body.get("action_type") or "view_file")
+        target = str(body.get("target") or "").strip()
+        dry_run = bool(body.get("dry_run", False))
+        try:
+            return ViewActionHandler.execute_view(action_type, target, service.router, dry_run=dry_run)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/task/correct")
+    async def task_correct_action(
+        body: dict[str, Any],
+        x_device_id: str | None = Header(default=None),
+        x_device_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if not verify_or_enroll(x_device_id or "", x_device_token or ""):
+            raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
+        tid = str(body.get("task_id") or "").strip()
+        req_text = str(body.get("correction_request") or "").strip()
+        if not tid or not req_text:
+            raise HTTPException(status_code=400, detail="task_id and correction_request are required.")
+        try:
+            updated = correction_engine.apply_correction(
+                tid,
+                correction_request=req_text,
+                new_name=str(body.get("new_name") or ""),
+                new_content=str(body.get("new_content") or ""),
+                heading_bold=bool(body.get("heading_bold", True)),
+            )
+            return {"result_artifact": updated.to_dict()}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/hybrid/status/{task_id}")
     async def hybrid_status(

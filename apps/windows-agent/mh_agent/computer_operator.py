@@ -108,11 +108,15 @@ class DialogDecision:
 
 
 class DialogGuard:
-    """Detects save prompts, permission prompts, unsaved work, and unexpected popups."""
+    """Detects save, open, overwrite, permission, crash, update, dependency & unknown dialogs."""
 
-    _SAVE_KEYWORDS = ("save changes", "unsaved", "want to save", "do you want to save")
-    _PERM_KEYWORDS = ("permission", "administrator", "allow access", "user account control", "uac")
-    _POPUP_KEYWORDS = ("update available", "subscribe", "cookie", "notification", "error", "warning")
+    _SAVE_KEYWORDS = ("save changes", "save as", "unsaved", "want to save", "do you want to save")
+    _OPEN_KEYWORDS = ("open file", "select file", "choose file")
+    _OVERWRITE_KEYWORDS = ("already exists", "overwrite", "replace existing")
+    _PERM_KEYWORDS = ("permission", "administrator", "allow access", "user account control", "uac", "allow site")
+    _CRASH_KEYWORDS = ("stopped working", "not responding", "crash", "fatal error", "unexpectedly quit")
+    _DEP_KEYWORDS = ("missing dependency", "not installed", "dll was not found", "requires .net")
+    _POPUP_KEYWORDS = ("update available", "subscribe", "cookie", "notification", "startup", "warning")
 
     def inspect_text(self, title: str, body_text: str = "") -> DialogDecision:
         combined = f"{title} {body_text}".lower()
@@ -121,14 +125,42 @@ class DialogGuard:
                 detected=True,
                 kind="permission_prompt",
                 action="ask_user",
-                message=f"Permission prompt detected ('{title}'). User confirmation required.",
+                message=f"Permission/security prompt detected ('{title}'). Pausing for user approval.",
+            )
+        if any(k in combined for k in self._OVERWRITE_KEYWORDS):
+            return DialogDecision(
+                detected=True,
+                kind="overwrite_confirmation",
+                action="ask_user",
+                message=f"Overwrite confirmation detected ('{title}'). User confirmation required.",
             )
         if any(k in combined for k in self._SAVE_KEYWORDS):
             return DialogDecision(
                 detected=True,
                 kind="save_prompt",
                 action="ask_user",
-                message=f"Unsaved work / save prompt detected ('{title}'). Confirm Save/Discard before continuing.",
+                message=f"Save / unsaved work prompt detected ('{title}'). Confirm Save/Discard.",
+            )
+        if any(k in combined for k in self._OPEN_KEYWORDS):
+            return DialogDecision(
+                detected=True,
+                kind="open_file_dialog",
+                action="ask_user",
+                message=f"File selection dialog detected ('{title}').",
+            )
+        if any(k in combined for k in self._CRASH_KEYWORDS):
+            return DialogDecision(
+                detected=True,
+                kind="crash_dialog",
+                action="halt",
+                message=f"Application crash/hang dialog detected ('{title}').",
+            )
+        if any(k in combined for k in self._DEP_KEYWORDS):
+            return DialogDecision(
+                detected=True,
+                kind="missing_dependency",
+                action="halt",
+                message=f"Missing dependency warning detected ('{title}').",
             )
         if any(k in combined for k in self._POPUP_KEYWORDS):
             return DialogDecision(
@@ -392,3 +424,36 @@ def register_phase3_skills(skills_registry: Any, operator: ComputerOperator) -> 
     skills_registry.register("organize_media", _skill_media_organize)
     skills_registry.register("summarize_project", _skill_dev_summary)
     skills_registry.register("check_app_capability", _skill_app_capability)
+
+    from .office_pdf import create_docx, create_pdf_from_text, create_pptx, create_xlsx, inspect_pdf
+
+    async def _skill_create_docx(params: dict[str, Any], _eng: Any) -> ActionResult:
+        p = operator.router._resolve_user_path(str(params["path"]))
+        out = create_docx(p, title=str(params.get("title") or p.stem), paragraphs=list(params.get("paragraphs") or []), heading_bold=bool(params.get("heading_bold", True)))
+        return ActionResult(request_id=f"p3-{uuid.uuid4().hex[:8]}", action="run_skill", status=ActionStatus.COMPLETED, data=out)
+
+    async def _skill_create_xlsx(params: dict[str, Any], _eng: Any) -> ActionResult:
+        p = operator.router._resolve_user_path(str(params["path"]))
+        out = create_xlsx(p, sheet_name=str(params.get("sheet_name") or "Sheet1"), rows=params.get("rows"))
+        return ActionResult(request_id=f"p3-{uuid.uuid4().hex[:8]}", action="run_skill", status=ActionStatus.COMPLETED, data=out)
+
+    async def _skill_create_pptx(params: dict[str, Any], _eng: Any) -> ActionResult:
+        p = operator.router._resolve_user_path(str(params["path"]))
+        out = create_pptx(p, slides=params.get("slides"))
+        return ActionResult(request_id=f"p3-{uuid.uuid4().hex[:8]}", action="run_skill", status=ActionStatus.COMPLETED, data=out)
+
+    async def _skill_create_pdf(params: dict[str, Any], _eng: Any) -> ActionResult:
+        p = operator.router._resolve_user_path(str(params["path"]))
+        out = create_pdf_from_text(p, title=str(params.get("title") or p.stem), lines=list(params.get("lines") or []))
+        return ActionResult(request_id=f"p3-{uuid.uuid4().hex[:8]}", action="run_skill", status=ActionStatus.COMPLETED, data=out)
+
+    async def _skill_inspect_pdf(params: dict[str, Any], _eng: Any) -> ActionResult:
+        p = operator.router._resolve_user_path(str(params["path"]))
+        out = inspect_pdf(p)
+        return ActionResult(request_id=f"p3-{uuid.uuid4().hex[:8]}", action="run_skill", status=ActionStatus.COMPLETED, data=out)
+
+    skills_registry.register("create_docx", _skill_create_docx)
+    skills_registry.register("create_xlsx", _skill_create_xlsx)
+    skills_registry.register("create_pptx", _skill_create_pptx)
+    skills_registry.register("create_pdf", _skill_create_pdf)
+    skills_registry.register("inspect_pdf", _skill_inspect_pdf)

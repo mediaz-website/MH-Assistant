@@ -1,46 +1,31 @@
-# MH Assistant — Current Implementation Audit Report (Updated Post Phase 0, 1 & 2)
+# MH Assistant — Current Implementation Audit Report (Updated Post Phase 3)
 
 **Audit Date:** 2026-12-14  
 **Repository:** c:\Antigravity projects\mh-computer-assistant  
-**Verified Baseline:** `73 passed, 1 warning in 30.80s`, `FULL_PYTEST_EXIT=0`
+**Verified Baseline:** `81 passed, 1 warning in 72.01s`, `FULL_EXIT=0`
 
 ---
 
 ## 1. Feature Status Summary
 
 ### Working (`Working`)
-- **Local Command Router & Safety (`command_router.py`):** Allowlisted Windows actions, 6 `AccessMode` levels, path safety, timeout/cancel.
-- **Phase 2 Core Hybrid Engine (`hybrid_engine.py` + wired in `live_host.py` & `desktop_ui.py`):**
-  - `SmartCommandRouter` routes deterministic tasks locally (`0` AI calls), ambiguous tasks to `clarify`, and complex tasks to AI.
-  - `MHAPIProvider` primary + `LegacyCloudPlannerAdapter` (Groq/Gemini fallback), `APIUsageTracker` (cache/quota), parallel DAG safe steps, retry/cancel/resume.
-  - Wired into `live_host.py` (`/api/hybrid/execute`, `/status/{task_id}`, `/cancel/{task_id}`, `/resume/{task_id}`, `/usage`) and `desktop_ui.py` (`_ask_user_ai`).
-- **Desktop Screen Capture, Streaming & Input (`screen_capture.py`, `input_controller.py`, `remote_session.py`, `live_host.py`):** Verified end-to-end.
-- **6-Digit Pairing, QR & Cloudflare Relay (`pairing.py`, `desktop_ui.py`, `services/cloudflare-relay/worker.js`):** Live on `https://relay.mediazhub.com/`.
-- **WOL, File Transfer, Dynamic Voice Router & Neural TTS (`wake.py`, `voice_router.py`, `neural_tts.py`):** Verified in tests.
-- **Full-Screen 3D Robot Splash, 3D Cards, Progressive UI & Clean Qt Shutdown (`onboarding_ui.py`, `desktop_ui.py`):** Verified offscreen with `PYTEST_EXIT=0`; startup `runas` UAC prompt removed; `admin_panel.py` removed.
+- **Phase 2 Core Hybrid Engine (`hybrid_engine.py`, `live_host.py`, `desktop_ui.py`):** SmartCommandRouter (`direct_local` / `ai_plan` / `clarify`), MHAPIProvider + LegacyCloudPlannerAdapter, DAG parallel execution, retry/cancel/resume.
+- **Phase 3 Full Computer Operation (`computer_operator.py`, `office_pdf.py`, `apps_discovery.py`, `task_lifecycle.py`):**
+  - Windows, File/Archive, Developer, Media organize, and Pure-Python Office (`.docx`, `.xlsx` formulas, `.pptx`, `.pdf` create/inspect) skills wired into Hybrid Engine.
+  - App Discovery (Uninstall hives + `App Paths`, noise filter, running processes, alternative app suggestions).
+  - Expanded `DialogGuard` (Save/Open/Overwrite/Permission/Crash/Missing Dep/Unknown).
+  - Authenticated `/api/task/view` (`ViewActionHandler`) + `/api/task/correct` (`CorrectionEngine` with `.mh_backups` and `correction_history`).
+- **Existing Core Features Preserved:** Local CommandRouter, 6 `AccessMode`s, screen capture/streaming, mouse/keyboard, WOL, file transfer, 6-digit pairing, Cloudflare Relay (`https://relay.mediazhub.com/`), dynamic Hindi/Hinglish/English voice + neural TTS, 3D Robot Splash, progressive Dashboard (`admin_panel.py` removed).
 
-### Partial (`Partial`)
-- **Phases 03–07 & 10 Standalone Modules (`computer_operator.py` skills wired into `HybridExecutionEngine`, while `multi_agent.py`, `memory_engine.py`, `recovery_engine.py`, `remote_control_v2.py`, `launch_audit.py` remain standalone/unit-tested):** Ready for Phase 3–10 runtime wiring.
-- **Voice Mic STT (`voice_stt.py`):** `winmm.dll` mic capture + Groq/Gemini/SAPI wired; Hindi/Hinglish requires Groq or Gemini API key.
-- **Customer Auth Vault & Razorpay (`customer_platform.py`, `commercial_plans.py`, `onboarding_ui.py`):** Hardcoded static secrets removed (now Keyring/env-backed); live SMS gateway and live `api.razorpay.com` webhooks still pending.
-- **Android (`apps/android`) & Wear OS (`apps/wearos`):** 22 Dart screens/services + Wear OS app exist; `flutter` CLI not on PATH so `flutter test` was not run here.
-
-### Not Implemented / UI Only
-- Live SMS OTP delivery, live Razorpay server checkout/webhooks, deployed `MH_API_URL` server endpoint, and Cloudflare Worker enforcement of MH-to-MH `View`/`Edit`/`Full Control`.
+### Partial / Blocked
+- **Native MS Office & Adobe Apps:** `Blocked` on this test laptop (MS Office, Premiere Pro, After Effects, Photoshop not installed; library OOXML/PDF & explicit limitation messages work).
+- **Voice Mic STT (`voice_stt.py`):** Hindi/Hinglish requires Groq or Gemini API key.
+- **Auth Vault & Billing (`customer_platform.py`, `commercial_plans.py`):** Hardcoded secrets removed; live SMS OTP gateway & live Razorpay server webhooks still pending.
+- **Phases 04–07 Standalone Engines (`multi_agent.py`, `memory_engine.py`, `remote_control_v2.py`):** Unit-tested; remaining live host/relay wiring in Phases 4–7.
+- **Android (`apps/android`) & Wear OS (`apps/wearos`):** `flutter` CLI not on PATH (`Not Tested` here).
 
 ---
 
-## 2. Measured Baseline Metrics (2026-12-14)
-- **Core Module Import Time:** `417.83 ms`
-- **Idle Python RSS:** `41.32 MB`
-- **Local Hybrid Command (`pc status`, 0 API calls):** `114.74 ms`
-- **Real Screen Capture Frame:** `172.55 ms` (`58,565 bytes`)
-- **Full Automated Suite (`pytest -q`):** **`73 passed, 1 warning in 30.80s`**, **Exit Code `0`**.
-
----
-
-## 3. Priority-Wise Pending Work
-1. **P0:** Deploy/configure live `MH_API_URL` backend (currently falls back cleanly to `LegacyCloudPlannerAdapter` Groq/Gemini).
-2. **P1:** Wire Phases 04–07 (`multi_agent.py`, `memory_engine.py`, `recovery_engine.py`, `remote_control_v2.py`) into `live_host.py` & `services/cloudflare-relay/worker.js`.
-3. **P1:** Connect live SMS OTP gateway & live Razorpay server order/webhook endpoints.
-4. **P2:** Run `flutter test` on a Flutter-enabled environment and align Android UI with new Auth/Plans/MH-to-MH permissions.
+## 2. Automated Test Evidence
+- **Phase 3 E2E (`test_phase3_e2e_workflows.py`):** `8 passed in 9.03s`
+- **Full Regression Suite (`pytest -q`):** **`81 passed, 1 warning in 72.01s`**, **`FULL_EXIT=0`**.

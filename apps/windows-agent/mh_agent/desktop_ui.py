@@ -2458,7 +2458,27 @@ class MHDesktopWindow(QMainWindow):
                         if ctx.state == HybridTaskState.WAITING_CLARIFICATION:
                             return ctx.clarification_question
                         if ctx.state == HybridTaskState.COMPLETED and ctx.plan is not None:
-                            return ctx.plan.spoken_reply or "Done."
+                            from .task_lifecycle import CorrectionEngine, StructuredTaskResult
+
+                            if not hasattr(self, "_correction_engine") or self._correction_engine is None:
+                                self._correction_engine = CorrectionEngine(active_svc.router)
+                            created = [
+                                str(r.data["path"])
+                                for r in ctx.completed_steps.values()
+                                if isinstance(r.data, dict) and r.data.get("path")
+                            ]
+                            art = StructuredTaskResult(
+                                task_id=ctx.task_id,
+                                command=q,
+                                status="verified",
+                                summary=ctx.plan.spoken_reply or "Done.",
+                                files_created=created,
+                                verification_results={"verified": True},
+                            )
+                            self._correction_engine.register_task(art)
+                            self._last_task_artifact = art
+                            paths_note = f"\nOutput: {', '.join(created)}" if created else ""
+                            return (ctx.plan.spoken_reply or "Done.") + paths_note
                         if ctx.state == HybridTaskState.FAILED and ctx.error:
                             return f"Could not complete: {ctx.error}"
 
