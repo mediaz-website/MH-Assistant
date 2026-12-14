@@ -1251,15 +1251,19 @@ def build_live_host_app(
         return HTMLResponse(WEB_CONSOLE_HTML)
 
     from .hybrid_engine import build_default_hybrid_engine
+    from .memory_engine import get_memory_engine
     from .multi_agent import MainAgentCoordinator, SubtaskSpec
     from .task_lifecycle import CorrectionEngine, StructuredTaskResult, ViewActionHandler
 
-    hybrid_engine = build_default_hybrid_engine(service.router, service.audit)
-    correction_engine = CorrectionEngine(service.router)
+    memory_engine = get_memory_engine()
+    hybrid_engine = build_default_hybrid_engine(service.router, service.audit, memory_engine=memory_engine)
+    correction_engine = CorrectionEngine(service.router, memory_engine=memory_engine)
     main_coordinator = MainAgentCoordinator(
         hybrid_engine.local_engine,
         task_manager=hybrid_engine.task_manager,
+        memory_engine=memory_engine,
     )
+    app.state.memory_engine = memory_engine
     app.state.hybrid_engine = hybrid_engine
     app.state.correction_engine = correction_engine
     app.state.main_coordinator = main_coordinator
@@ -1449,6 +1453,93 @@ def build_live_host_app(
         if not verify_or_enroll(x_device_id or "", x_device_token or ""):
             raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
         return hybrid_engine.usage.snapshot()
+
+    @app.get("/api/memory/inspect")
+    async def memory_inspect(
+        category: str | None = None,
+        x_device_id: str | None = Header(default=None),
+        x_device_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if not verify_or_enroll(x_device_id or "", x_device_token or ""):
+            raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
+        return memory_engine.inspect_memory(category=category)
+
+    @app.post("/api/memory/entry")
+    async def memory_upsert_entry(
+        body: dict[str, Any],
+        x_device_id: str | None = Header(default=None),
+        x_device_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if not verify_or_enroll(x_device_id or "", x_device_token or ""):
+            raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
+        cat = str(body.get("category") or "user_preferences").strip()
+        key = str(body.get("key") or "").strip()
+        if not key:
+            raise HTTPException(status_code=400, detail="key is required.")
+        try:
+            ok = memory_engine.set_preference(key, body.get("value"), category=cat, source="user_edit")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not ok:
+            raise HTTPException(status_code=400, detail="Invalid category or learning disabled.")
+        return {"ok": True, "category": cat, "key": key}
+
+    @app.delete("/api/memory/entry")
+    async def memory_delete_entry(
+        body: dict[str, Any],
+        x_device_id: str | None = Header(default=None),
+        x_device_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if not verify_or_enroll(x_device_id or "", x_device_token or ""):
+            raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
+        cat = str(body.get("category") or "user_preferences").strip()
+        key = str(body.get("key") or "").strip()
+        return {"deleted": memory_engine.delete_entry(cat, key)}
+
+    @app.post("/api/memory/clear")
+    async def memory_clear_all(
+        x_device_id: str | None = Header(default=None),
+        x_device_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if not verify_or_enroll(x_device_id or "", x_device_token or ""):
+            raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
+        memory_engine.clear_all()
+        return {"cleared": True}
+
+    @app.post("/api/memory/learning")
+    async def memory_toggle_learning(
+        body: dict[str, Any],
+        x_device_id: str | None = Header(default=None),
+        x_device_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if not verify_or_enroll(x_device_id or "", x_device_token or ""):
+            raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
+        enabled = bool(body.get("enabled", True))
+        memory_engine.set_enabled(enabled)
+        return {"learning_enabled": memory_engine.enabled}
+
+    @app.get("/api/memory/export")
+    async def memory_export(
+        x_device_id: str | None = Header(default=None),
+        x_device_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if not verify_or_enroll(x_device_id or "", x_device_token or ""):
+            raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
+        return {"export_json": memory_engine.export_memory()}
+
+    @app.post("/api/memory/import")
+    async def memory_import(
+        body: dict[str, Any],
+        x_device_id: str | None = Header(default=None),
+        x_device_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if not verify_or_enroll(x_device_id or "", x_device_token or ""):
+            raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
+        raw_json = str(body.get("raw_json") or "")
+        try:
+            return memory_engine.import_memory(raw_json)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     return app, pairing, service, active_payload.model_dump_json()
 

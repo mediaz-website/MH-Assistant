@@ -476,6 +476,7 @@ class ChatSectionWidget(QWidget):
     resume_requested = Signal()
     view_action_requested = Signal(str, str)
     correction_requested = Signal(str)
+    memory_manage_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -541,6 +542,15 @@ class ChatSectionWidget(QWidget):
         )
         self._plan_toggle_btn.clicked.connect(self._toggle_plan_panel)
         ab_top.addWidget(self._plan_toggle_btn)
+
+        self._memory_btn = QPushButton("🧠 Memory")
+        self._memory_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._memory_btn.setStyleSheet(
+            "QPushButton { background: rgba(56,189,248,0.12); color: #7DD3FC; border: 1px solid rgba(56,189,248,0.32); border-radius: 7px; padding: 3px 9px; font-size: 10px; font-weight: 600; }"
+            "QPushButton:hover { border-color: #38BDF8; color: #FFFFFF; }"
+        )
+        self._memory_btn.clicked.connect(self.memory_manage_requested.emit)
+        ab_top.addWidget(self._memory_btn)
 
         self._pause_task_btn = QPushButton("⏸ Pause")
         self._pause_task_btn.setCursor(Qt.CursorShape.PointingHandCursor)

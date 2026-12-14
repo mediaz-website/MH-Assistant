@@ -2,13 +2,14 @@
 
 **Audit Date:** 2026-12-14  
 **Repository:** c:\Antigravity projects\mh-computer-assistant  
-**Verified Baseline:** `6 passed` (targeted Phase 4 tracker/actions/multi-agent), `84 passed, 3 failed, 1 warning in 35.32s` (full suite)
+**Verified Baseline:** `6 passed` (Phase 5 memory unit + integration), `87 passed, 3 failed, 1 warning in 40.30s` (full suite)
 
 ---
 
 ## 1. Feature Status Summary
 
 ### Working (`Working`)
+- **Phase 5 Memory, Learning & Personalization (`memory_engine.py`, `hybrid_engine.py`, `multi_agent.py`, `ai_agent.py`, `task_lifecycle.py`, `live_host.py`, `desktop_ui.py`):** Per-user isolated SQLite WAL memory (`LocalMemoryEngine`) with corruption recovery, secret rejection, non-blocking `BackgroundMemoryWorker`, correction-priority learning, specialist-scoped retrieval (`SPECIALIST_MEMORY_SCOPES`), live memory progress events, authenticated `/api/memory/*` endpoints, and Desktop Memory & Learning Manager UI.
 - **Phase 4 Multi-Agent System (`multi_agent.py`, `live_host.py`, `desktop_ui.py`):** `MainAgentCoordinator` with 8 specialist profiles (`ComputerOperatorAgent`, `BrowserResearchAgent`, `DataExcelAgent`/`OfficePdfAgent`, `MediaAgent`, `CodingAgent`, `FilesDocumentsAgent`, `QAAgent`, `RecoveryAgent`), local compound decomposition, conflict-free DAG parallelism, single `task_id` live events, `/api/agent/objective`, and full View/Correction integration.
 - **Phase 2 Core Hybrid Engine (`hybrid_engine.py`, `live_host.py`, `desktop_ui.py`):** SmartCommandRouter (`direct_local` / `ai_plan` / `clarify`), MHAPIProvider + LegacyCloudPlannerAdapter, DAG parallel execution, retry/cancel/resume.
 - **Phase 3 Full Computer Operation (`computer_operator.py`, `office_pdf.py`, `apps_discovery.py`, `task_lifecycle.py`):**
@@ -28,7 +29,8 @@
 ---
 
 ## 2. Automated Test & Real Desktop Acceptance Evidence
+- **Phase 5 Memory, Learning & Personalization (`test_phase5_memory_and_sync.py`, `test_phase5_memory_integration.py`):** `6 passed, 1 warning in 4.52s` (`exit code 0`; preference learning from correction, workflow promotion, unverified-failure exclusion, error->solution learning, per-specialist scoping, `alice`/`bob` isolation, restart persistence, corruption recovery, `/api/memory/*` auth, and latency checks).
 - **Phase 4 E2E + Live Tracker & Result Actions Fix (`test_phase4_multi_agent_e2e.py`, `test_phase4_chat_progress_fix.py`):** `6 passed, 1 warning in 10.11s` (`exit code 0`; animated `_TaskTrackerCard` status transitions, grouped specialist agent steps, real `AutonomousAIAgent` 3-file execution, `verify_task_completion` partial-completion gate, authenticated `/api/task/view` & `/api/task/correct`, and `APP_VERSION = "2.30"`).
 - **Phase 3 E2E (`test_phase3_e2e_workflows.py`):** `8 passed`
-- **Full Regression Suite (`pytest -q`):** **`84 passed, 3 failed, 1 warning in 35.32s`** (all 3 failures in `tests/integration/test_real_desktop_capture.py` due to `getcolors(maxcolors=4096)` returning `None` -> `0` distinct colors on active live desktop frames).
+- **Full Regression Suite (`pytest -q`):** **`87 passed, 3 failed, 1 warning in 40.30s`** (all 3 failures in `tests/integration/test_real_desktop_capture.py` due to `getcolors(maxcolors=4096)` returning `None` -> `0` distinct colors on active live desktop frames).
 - **Real Desktop Acceptance Audit (2026-12-14):** Tasks 1, 2, 3, 4, 5 (Library OOXML/PDF), 7, 9, 10 **Real Desktop Verified** (Chrome launch, `os.startfile` View, Correction + `.mh_backups` backup, `pytest` coding run, real screenshot `52,426 B`); Task 6 Playwright DOM navigation **Blocked** (`ms-playwright` browser binary not installed); Native MS Office & Adobe apps **Blocked** (not installed on laptop).

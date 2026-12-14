@@ -162,8 +162,10 @@ class SpecialistWorker:
     def __init__(self, profile: SpecialistProfile, local_engine: LocalActionEngine) -> None:
         self.profile = profile
         self.local_engine = local_engine
+        self.last_memory_hints: list[str] = []
 
-    async def execute(self, subtask: SubtaskSpec) -> HandoffResult:
+    async def execute(self, subtask: SubtaskSpec, *, memory_hints: list[str] | None = None) -> HandoffResult:
+        self.last_memory_hints = list(memory_hints or [])
         if subtask.action not in self.profile.allowed_tools:
             return HandoffResult(
                 subtask_id=subtask.subtask_id,
@@ -200,11 +202,13 @@ class MainAgentCoordinator:
         entitlement_tier: EntitlementTier = EntitlementTier.PRO,
         confidence_threshold: float = 0.55,
         task_manager: Any = None,
+        memory_engine: Any = None,
     ) -> None:
         self.local_engine = local_engine
         self.policy = DEFAULT_ENTITLEMENTS[entitlement_tier]
         self.confidence_threshold = confidence_threshold
         self.task_manager = task_manager
+        self.memory_engine = memory_engine
         self._cancel_ids: set[str] = set()
         self.workers: dict[str, SpecialistWorker] = {
             name: SpecialistWorker(prof, local_engine)
@@ -388,6 +392,16 @@ class MainAgentCoordinator:
         assigned_agents = sorted({self.resolve_specialist(s.specialist) for s in subtasks})
         step_states: dict[str, str] = {s.subtask_id: "pending" for s in subtasks}
 
+        memory_by_specialist: dict[str, list[str]] = {}
+        if self.memory_engine is not None and getattr(self.memory_engine, "enabled", False):
+            self._emit(tid, "planning", "memory_lookup", 10, "Checking previous workflow...", subagents=assigned_agents)
+            for sp in assigned_agents:
+                hints = self.memory_engine.get_context_for_specialist(brief.goal, sp)
+                if hints:
+                    memory_by_specialist[sp] = hints
+            if memory_by_specialist:
+                self._emit(tid, "planning", "memory_apply", 12, "Found a matching saved preference. Applying your saved settings...", subagents=assigned_agents)
+
         def _snapshot_steps() -> list[dict[str, Any]]:
             return [
                 {
@@ -520,6 +534,7 @@ class MainAgentCoordinator:
             for sub, res in zip(batch, results, strict=True):
                 # Safe retry/reassignment once on transient failure
                 if res.status == "failed" and "outside" not in res.error.lower():
+                    first_err = res.error
                     self._emit(
                         tid,
                         "debugging",
@@ -533,6 +548,13 @@ class MainAgentCoordinator:
                         error=res.error,
                     )
                     res = await self._dispatch_one(sub, shared_context)
+                    if res.status == "completed" and self.memory_engine is not None and getattr(self.memory_engine, "enabled", False):
+                        self.memory_engine.record_error_fix(
+                            first_err,
+                            f"Recovered via retry on {res.specialist}:{sub.action}",
+                            specialist=res.specialist,
+                            verified=True,
+                        )
 
                 handoffs.append(res)
                 tokens_used += res.tokens_used
@@ -587,6 +609,17 @@ class MainAgentCoordinator:
                 completed_ids.add(sub.subtask_id)
                 pending.pop(sub.subtask_id, None)
 
+        if self.memory_engine is not None and getattr(self.memory_engine, "enabled", False):
+            self._emit(tid, "executing", "memory_save", 96, "Saving verified workflow...", subagents=used_specialists or assigned_agents)
+            self.memory_engine.enqueue_task_outcome(
+                goal=brief.goal,
+                steps=[{"action": s.action, "params": s.params, "specialist": self.resolve_specialist(s.specialist)} for s in subtasks],
+                status="completed",
+                verified=True,
+                app_dependency=",".join(used_specialists),
+            )
+            self._emit(tid, "executing", "memory_updated", 98, "Memory updated.", subagents=used_specialists or assigned_agents)
+
         self._emit(
             tid,
             "verified",
@@ -619,4 +652,7 @@ class MainAgentCoordinator:
                 confidence=0.0,
                 error=f"Unknown specialist '{subtask.specialist}'.",
             )
-        return await worker.execute(subtask)
+        hints: list[str] = []
+        if self.memory_engine is not None and getattr(self.memory_engine, "enabled", False):
+            hints = self.memory_engine.get_context_for_specialist(subtask.action, resolved)
+        return await worker.execute(subtask, memory_hints=hints)

@@ -1154,6 +1154,7 @@ class MHDesktopWindow(QMainWindow):
         self.user_ai_chat.resume_requested.connect(self._resume_active_ai_agent)
         self.user_ai_chat.view_action_requested.connect(self._handle_view_action)
         self.user_ai_chat.correction_requested.connect(self._handle_correction_dialog)
+        self.user_ai_chat.memory_manage_requested.connect(self._open_memory_dialog)
         ur.addWidget(self.user_ai_chat, 1)
         ai_p_l.addWidget(ai_card, 1)
 
@@ -2383,13 +2384,110 @@ class MHDesktopWindow(QMainWindow):
             "x-device-token": f"paired-{code}" if code else "",
         }
 
+    def _open_memory_dialog(self) -> None:
+        import json as _json
+        from datetime import datetime
+        from PySide6.QtWidgets import QCheckBox, QDialog, QFileDialog, QHBoxLayout, QInputDialog, QListWidget, QMessageBox, QPushButton, QVBoxLayout
+        from .memory_engine import get_memory_engine
+
+        mem = get_memory_engine()
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Memory & Learning Manager")
+        dlg.resize(620, 440)
+        lay = QVBoxLayout(dlg)
+
+        learn_chk = QCheckBox("Enable background learning & personalization")
+        learn_chk.setChecked(mem.enabled)
+        learn_chk.toggled.connect(mem.set_enabled)
+        lay.addWidget(learn_chk)
+
+        lst = QListWidget()
+        lay.addWidget(lst, 1)
+
+        row_map: list[tuple[str, str, Any]] = []
+
+        def _reload() -> None:
+            lst.clear()
+            row_map.clear()
+            snap = mem.inspect_memory()
+            for cat, items in snap.get("entries", {}).items():
+                for k, meta in items.items():
+                    ts = datetime.fromtimestamp(float(meta.get("updated_at") or 0)).strftime("%Y-%m-%d %H:%M")
+                    src = meta.get("source", "user")
+                    lst.addItem(f"[{cat}] {k} = {meta.get('value')}  (source: {src}, updated: {ts})")
+                    row_map.append((cat, k, meta.get("value")))
+            for wf in snap.get("workflows", []):
+                lst.addItem(f"[workflow] {wf['goal_pattern']} (success: {wf['success_count']}x)")
+                row_map.append(("__workflow__", wf["workflow_id"], wf))
+
+        _reload()
+
+        btns = QHBoxLayout()
+        edit_btn = QPushButton("Edit Selected")
+        del_btn = QPushButton("Delete Selected")
+        clear_btn = QPushButton("Clear All")
+        exp_btn = QPushButton("Export JSON")
+        imp_btn = QPushButton("Import JSON")
+        for b in (edit_btn, del_btn, clear_btn, exp_btn, imp_btn):
+            btns.addWidget(b)
+        lay.addLayout(btns)
+
+        def _edit() -> None:
+            idx = lst.currentRow()
+            if idx < 0 or idx >= len(row_map):
+                return
+            cat, k, old_val = row_map[idx]
+            if cat == "__workflow__":
+                return
+            txt, ok = QInputDialog.getText(dlg, "Edit Memory", f"New value for {cat}.{k}:", text=str(old_val))
+            if ok:
+                try:
+                    mem.edit_entry(cat, k, txt)
+                    _reload()
+                except ValueError as exc:
+                    QMessageBox.warning(dlg, "Blocked", str(exc))
+
+        def _delete() -> None:
+            idx = lst.currentRow()
+            if idx < 0 or idx >= len(row_map):
+                return
+            cat, k, _ = row_map[idx]
+            if cat != "__workflow__":
+                mem.delete_entry(cat, k)
+                _reload()
+
+        def _clear() -> None:
+            if QMessageBox.question(dlg, "Clear Memory", "Delete all local learned memories and workflows?") == QMessageBox.StandardButton.Yes:
+                mem.clear_all()
+                _reload()
+
+        def _export() -> None:
+            out_path, _ = QFileDialog.getSaveFileName(dlg, "Export Memory", "mh_memory_export.json", "JSON (*.json)")
+            if out_path:
+                Path(out_path).write_text(mem.export_memory(), encoding="utf-8")
+
+        def _import() -> None:
+            in_path, _ = QFileDialog.getOpenFileName(dlg, "Import Memory", "", "JSON (*.json)")
+            if in_path:
+                res = mem.import_memory(Path(in_path).read_text(encoding="utf-8"))
+                QMessageBox.information(dlg, "Imported", _json.dumps(res))
+                _reload()
+
+        edit_btn.clicked.connect(_edit)
+        del_btn.clicked.connect(_delete)
+        clear_btn.clicked.connect(_clear)
+        exp_btn.clicked.connect(_export)
+        imp_btn.clicked.connect(_import)
+        dlg.exec()
+
     def _register_task_artifact(self, art: Any) -> None:
         if not hasattr(self, "_correction_engine") or self._correction_engine is None:
             svc = self._bridge_thread.service if self._bridge_thread else getattr(self, "_fallback_agent_service", None)
             if svc is not None:
+                from .memory_engine import get_memory_engine
                 from .task_lifecycle import CorrectionEngine
 
-                self._correction_engine = CorrectionEngine(svc.router)
+                self._correction_engine = CorrectionEngine(svc.router, memory_engine=get_memory_engine())
         if getattr(self, "_correction_engine", None) is not None:
             self._correction_engine.register_task(art)
         bridge_app = getattr(self._bridge_thread, "app", None) if self._bridge_thread else None
@@ -2567,16 +2665,18 @@ class MHDesktopWindow(QMainWindow):
                         RouteKind,
                         build_default_hybrid_engine,
                     )
+                    from .memory_engine import get_memory_engine
                     from .multi_agent import MainAgentCoordinator
                     from .persistence import get_operator_db
                     from .task_lifecycle import CorrectionEngine, StructuredTaskResult
                     from .task_manager import TaskManager
 
+                    mem_eng = get_memory_engine()
                     if not hasattr(self, "_desktop_task_manager") or self._desktop_task_manager is None:
                         self._desktop_task_manager = TaskManager(db=get_operator_db())
                     task_mgr = self._desktop_task_manager
                     if not hasattr(self, "_correction_engine") or self._correction_engine is None:
-                        self._correction_engine = CorrectionEngine(active_svc.router)
+                        self._correction_engine = CorrectionEngine(active_svc.router, memory_engine=mem_eng)
 
                     def _on_live_event(ev: dict[str, Any]) -> None:
                         eid = str(ev.get("event_id") or "")
@@ -2595,12 +2695,14 @@ class MHDesktopWindow(QMainWindow):
                                 model=selected_model,
                                 provider_pref=selected_provider,
                                 task_manager=task_mgr,
+                                memory_engine=mem_eng,
                             )
                         hybrid = self._hybrid_engine
                         if not hasattr(self, "_main_coordinator") or self._main_coordinator is None:
                             self._main_coordinator = MainAgentCoordinator(
                                 hybrid.local_engine,
                                 task_manager=task_mgr,
+                                memory_engine=mem_eng,
                             )
 
                         decomposed = self._main_coordinator.decompose_goal(q)
@@ -2681,6 +2783,7 @@ class MHDesktopWindow(QMainWindow):
                             active_svc.audit,
                             provider=provider,
                             task_manager=task_mgr,
+                            memory_engine=mem_eng,
                         )
                         self._active_desktop_agent = agent
 
@@ -3567,6 +3670,12 @@ class MHDesktopWindow(QMainWindow):
 
     def shutdown(self) -> None:
         """Cleanly stop background timers, bridge thread, tray icon, and local IPC server."""
+        try:
+            from .memory_engine import get_memory_engine
+
+            get_memory_engine(start_background_worker=False).stop_background()
+        except Exception:
+            pass
         if hasattr(self, "user_ai_chat") and hasattr(self.user_ai_chat, "_trackers"):
             for card in list(self.user_ai_chat._trackers.values()):
                 if hasattr(card, "stop_animation"):

@@ -93,6 +93,7 @@ class AutonomousAIAgent:
         provider: CloudLLMPlannerProvider | None = None,
         memory: PersistentAIMemory | None = None,
         task_manager: TaskManager | None = None,
+        memory_engine: Any = None,
         max_iterations: int = 10,
     ) -> None:
         self.router = router
@@ -100,6 +101,7 @@ class AutonomousAIAgent:
         self.provider = provider or CloudLLMPlannerProvider()
         self.memory = memory or PersistentAIMemory()
         self.task_manager = task_manager
+        self.memory_engine = memory_engine
         self.executor = SafePlanExecutor(router, audit)
         self.max_iterations = max(1, min(max_iterations, 30))
         self._cancelled = False
@@ -230,12 +232,19 @@ class AutonomousAIAgent:
 
         tools_info = discover_available_tools()
         mem_ctx = self.memory.get_context_summary(goal)
+        local_mem_hints: list[str] = []
+        if self.memory_engine is not None and getattr(self.memory_engine, "enabled", False):
+            await _emit("planning", "Checking previous workflow...")
+            local_mem_hints = self.memory_engine.search_relevant_memories(goal).get("hints") or []
+            if local_mem_hints:
+                await _emit("planning", "Found a matching saved preference. Applying your saved settings...")
         tools_ctx = (
             f"Discovered Tools -> Actions: {', '.join(tools_info['builtin_actions'])}; "
             f"Playwright Browser: {tools_info['playwright_browser']}; "
             f"Windows UIA: {tools_info['windows_uia']}"
         )
-        full_ctx = "\n".join(p for p in (pc_context, mem_ctx, tools_ctx) if p)
+        hints_block = ("\nSaved User Memory:\n" + "\n".join(f"- {h}" for h in local_mem_hints)) if local_mem_hints else ""
+        full_ctx = "\n".join(p for p in (pc_context, mem_ctx + hints_block, tools_ctx) if p)
 
         _log(f"SIYA starting run (task_id={task_id}, max_iters={max_iters}): {goal[:120]}")
         await _emit("planning", "Understanding & planning on PC...")
@@ -515,6 +524,18 @@ class AutonomousAIAgent:
             self.memory.record_successful_workflow(goal, [r.action for r in all_results])
             self.memory.clear_checkpoint(task_id)
         self.memory.record_task(goal, final_status, final_reply, [r.action for r in all_results])
+        if self.memory_engine is not None and getattr(self.memory_engine, "enabled", False):
+            if final_status == "complete" and quality_ok:
+                await _emit("executing", "Saving verified workflow...")
+            self.memory_engine.enqueue_task_outcome(
+                goal=goal,
+                steps=[{"action": r.action, "status": r.status.value} for r in all_results],
+                status="completed" if final_status == "complete" else "failed",
+                verified=bool(quality_ok and final_status == "complete"),
+                app_dependency=",".join(subagents_used),
+            )
+            if final_status == "complete" and quality_ok:
+                await _emit("executing", "Memory updated.")
         self.audit.log(
             "autonomous_agent_run",
             goal=goal[:120],

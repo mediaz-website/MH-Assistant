@@ -384,6 +384,7 @@ class HybridExecutionEngine:
         fallback_providers: list[AIProvider] | None = None,
         usage: APIUsageTracker | None = None,
         task_manager: TaskManager | None = None,
+        memory_engine: Any = None,
         step_timeout_sec: float = 20.0,
         max_step_retries: int = 1,
     ) -> None:
@@ -394,6 +395,7 @@ class HybridExecutionEngine:
         self.fallback_providers = list(fallback_providers or [])
         self.usage = usage or APIUsageTracker()
         self.task_manager = task_manager or TaskManager()
+        self.memory_engine = memory_engine
         self.step_timeout_sec = step_timeout_sec
         self.max_step_retries = max_step_retries
         self.contexts: dict[str, TaskExecutionContext] = {}
@@ -426,6 +428,27 @@ class HybridExecutionEngine:
             return ctx
 
         ctx.state = HybridTaskState.ROUTING
+        mem_ctx: dict[str, Any] = {"workflows": [], "preferences": {}, "error_solutions": [], "hints": []}
+        if self.memory_engine is not None and getattr(self.memory_engine, "enabled", False):
+            self.task_manager.emit_event(
+                task_id=tid,
+                status="executing",
+                current_action="memory_lookup",
+                progress=10,
+                message="Checking previous workflow...",
+                subagents=["MemoryEngine"],
+            )
+            mem_ctx = self.memory_engine.search_relevant_memories(command)
+            if mem_ctx.get("hints"):
+                self.task_manager.emit_event(
+                    task_id=tid,
+                    status="executing",
+                    current_action="memory_apply",
+                    progress=15,
+                    message="Found a matching saved preference. Applying your saved settings...",
+                    subagents=["MemoryEngine"],
+                )
+
         decision = self.router.classify(command, language_mode=language_mode)
         ctx.route = decision.route
 
@@ -439,19 +462,65 @@ class HybridExecutionEngine:
             self.usage.record_local_hit()
             ctx.plan = decision.local_plan
             ctx.provider_used = "local_engine"
-            return await self._execute_plan(ctx)
+            res_ctx = await self._execute_plan(ctx)
+            self._record_learning_async(res_ctx)
+            return res_ctx
 
         # AI Route (cache -> primary MH API -> fallback providers)
-        plan, provider_name, err = await self._obtain_ai_plan(command, context_data or {})
+        merged_ctx = dict(context_data or {})
+        if mem_ctx.get("hints"):
+            merged_ctx["memory_hints"] = mem_ctx["hints"]
+        if mem_ctx.get("preferences"):
+            merged_ctx["saved_preferences"] = mem_ctx["preferences"]
+        plan, provider_name, err = await self._obtain_ai_plan(command, merged_ctx)
         if plan is None:
             ctx.state = HybridTaskState.FAILED
             ctx.error = err or "AI planning failed"
             ctx.updated_at = time.time()
+            self._record_learning_async(ctx)
             return ctx
 
         ctx.plan = plan
         ctx.provider_used = provider_name
-        return await self._execute_plan(ctx)
+        res_ctx = await self._execute_plan(ctx)
+        self._record_learning_async(res_ctx)
+        return res_ctx
+
+    def _record_learning_async(self, ctx: TaskExecutionContext) -> None:
+        if self.memory_engine is None or not getattr(self.memory_engine, "enabled", False):
+            return
+        steps_data = (
+            [{"step_id": s.step_id, "action": s.action, "params": s.params} for s in ctx.plan.steps]
+            if ctx.plan is not None
+            else []
+        )
+        ok = ctx.state == HybridTaskState.COMPLETED
+        if ok:
+            self.task_manager.emit_event(
+                task_id=ctx.task_id,
+                status="executing",
+                current_action="memory_save",
+                progress=96,
+                message="Saving verified workflow...",
+                subagents=["MemoryEngine"],
+            )
+        self.memory_engine.enqueue_task_outcome(
+            goal=ctx.command,
+            steps=steps_data,
+            status="completed" if ok else "failed",
+            verified=ok,
+            app_dependency=ctx.provider_used or "local_engine",
+            error=ctx.error or "",
+        )
+        if ok:
+            self.task_manager.emit_event(
+                task_id=ctx.task_id,
+                status="executing",
+                current_action="memory_updated",
+                progress=98,
+                message="Memory updated.",
+                subagents=["MemoryEngine"],
+            )
 
     async def resume(self, task_id: str) -> TaskExecutionContext:
         ctx = self.contexts[task_id]
@@ -614,9 +683,11 @@ def build_default_hybrid_engine(
     model: str = "openai/gpt-oss-120b",
     provider_pref: str = "auto",
     task_manager: TaskManager | None = None,
+    memory_engine: Any = None,
 ) -> HybridExecutionEngine:
     """Construct a wired HybridExecutionEngine with Phase 03 skills and MH-primary + Cloud fallback."""
     from .computer_operator import ComputerOperator, register_phase3_skills
+    from .memory_engine import get_memory_engine
 
     local = LocalActionEngine(router)
     register_phase3_skills(local.skills, ComputerOperator(router))
@@ -626,4 +697,5 @@ def build_default_hybrid_engine(
         primary_provider=MHAPIProvider(),
         fallback_providers=[LegacyCloudPlannerAdapter(model=model, provider_pref=provider_pref)],
         task_manager=task_manager,
+        memory_engine=memory_engine or get_memory_engine(),
     )

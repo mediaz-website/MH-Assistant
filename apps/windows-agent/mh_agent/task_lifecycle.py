@@ -156,8 +156,9 @@ class ViewActionHandler:
 class CorrectionEngine:
     """Applies targeted modifications to completed task outputs while preserving context & backups."""
 
-    def __init__(self, router: CommandRouter) -> None:
+    def __init__(self, router: CommandRouter, memory_engine: Any = None) -> None:
         self.router = router
+        self.memory_engine = memory_engine
         self.records: dict[str, StructuredTaskResult] = {}
 
     def register_task(self, result: StructuredTaskResult) -> None:
@@ -228,6 +229,12 @@ class CorrectionEngine:
                 "timestamp": time.time(),
             }
         )
+        if self.memory_engine is not None and getattr(self.memory_engine, "enabled", False) and verified_exists:
+            self.memory_engine.record_correction(
+                rec.command,
+                correction_request,
+                changed_files=[str(updated_path)],
+            )
         return rec
 
 
