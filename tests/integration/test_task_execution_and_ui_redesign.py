@@ -139,6 +139,15 @@ def test_chatgpt_layout_sidebar_operator_panel_and_task_details_ui(
         # Hide/Show toggles work
         win.toggle_sidebar_btn.click()
         assert win.left_sidebar.isHidden() is False
+
+        # Dashboard is intact & accessible via Menu, independent from AI Operator
+        assert "🏠  Dashboard" in win._menu_actions
+        win._menu_actions["🏠  Dashboard"].trigger()
+        assert win.nav_stack.currentIndex() == 0
+        assert hasattr(win, "code_lbl") and hasattr(win, "dash_code_input")
+        win._menu_actions["🤖  AI Operator"].trigger()
+        assert win.nav_stack.currentIndex() == 1
+
         win.toggle_sidebar_btn.click()
         assert win.left_sidebar.isHidden() is True
 

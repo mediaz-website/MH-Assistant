@@ -762,7 +762,7 @@ class MHDesktopWindow(QMainWindow):
         )
         menu_items = [
             ("🤖  AI Operator", lambda: self._switch_page(1)),
-            ("🏠  Home & Pairing", lambda: self._switch_page(0)),
+            ("🏠  Dashboard", lambda: self._switch_page(0)),
             ("🖥️  Remote & Files", lambda: self._switch_page(2)),
             ("🧩  Tools & Automation", lambda: self._switch_page(3)),
             ("🛡️  Activity & Security", lambda: self._switch_page(4)),
@@ -770,9 +770,11 @@ class MHDesktopWindow(QMainWindow):
             ("🧠  Memory & Learning", self._open_memory_dialog),
             ("❓  How to Use", self._open_how_to_use_dialog),
         ]
+        self._menu_actions: dict[str, QAction] = {}
         for label, cb in menu_items:
             act = self._menu_popup.addAction(label)
             act.triggered.connect(cb)
+            self._menu_actions[label] = act
         self._menu_btn.setMenu(self._menu_popup)
         sb_layout.addWidget(self._menu_btn)
 
