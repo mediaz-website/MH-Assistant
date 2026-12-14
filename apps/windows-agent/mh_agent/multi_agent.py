@@ -7,6 +7,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from enum import Enum
+from pathlib import Path
 from typing import Any
 
 from mh_protocol import ActionResult, ActionStatus
@@ -283,16 +284,19 @@ class MainAgentCoordinator:
         subtasks: list[SubtaskSpec] = []
         prev_id: str | None = None
         folder_ctx = "Desktop"
+        created_files: list[tuple[str, str]] = []  # (subtask_id, path)
+        word_nums = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "ek": 1, "do": 2, "teen": 3, "char": 4, "paanch": 5}
+
         for idx, part in enumerate(parts, 1):
             low = part.lower()
             sid = f"sub-{idx}"
             if any(k in low for k in ("status", "cpu", "ram", "battery")):
                 subtasks.append(SubtaskSpec(subtask_id=sid, specialist="ComputerOperatorAgent", action="system_status", resource_keys=["sys"]))
-            elif any(k in low for k in ("list windows", "open windows", "windows")):
+            elif any(k in low for k in ("list windows", "open windows")):
                 subtasks.append(SubtaskSpec(subtask_id=sid, specialist="ComputerOperatorAgent", action="list_windows", resource_keys=["win"]))
             elif "folder" in low and any(k in low for k in ("create", "make", "banao")):
                 m = re.search(r"(?:folder\s+(?:named\s+)?|named\s+)([a-z0-9 _.-]+)$", part, flags=re.IGNORECASE)
-                fname = (m.group(1).strip() if m else f"MH_Folder_{idx}")
+                fname = m.group(1).strip() if m else f"MH_Folder_{idx}"
                 folder_ctx = f"Desktop/{fname}"
                 subtasks.append(
                     SubtaskSpec(
@@ -304,6 +308,52 @@ class MainAgentCoordinator:
                         resource_keys=[f"folder:{fname}"],
                     )
                 )
+            elif re.search(r"\b(\d+|one|two|three|four|five|ek|do|teen|char|paanch)\s+files?\b", low):
+                m_cnt = re.search(r"\b(\d+|one|two|three|four|five|ek|do|teen|char|paanch)\s+files?\b", low)
+                tok = m_cnt.group(1) if m_cnt else "1"
+                count = int(tok) if tok.isdigit() else word_nums.get(tok, 1)
+                count = max(1, min(count, 10))
+                folder_dep = [prev_id] if prev_id else []
+                for f_i in range(1, count + 1):
+                    fsid = f"{sid}-f{f_i}"
+                    fpath = f"{folder_ctx}/file_{f_i}.txt"
+                    subtasks.append(
+                        SubtaskSpec(
+                            subtask_id=fsid,
+                            specialist="FilesDocumentsAgent",
+                            action="file_write",
+                            params={"path": fpath, "content": f"Generated content for file {f_i} ({raw[:60]})"},
+                            dependencies=folder_dep,
+                            resource_keys=[f"file:{fpath}"],
+                        )
+                    )
+                    created_files.append((fsid, fpath))
+                sid = created_files[-1][0]
+            elif any(v in low for v in ("write", "content", "likho")) and created_files and not any(
+                ext in low for ext in ("docx", "word", "xlsx", "excel", "pptx", "powerpoint", "pdf")
+            ):
+                # Update write content steps so every created file receives relevant content
+                for fsid, fpath in created_files:
+                    for st in subtasks:
+                        if st.subtask_id == fsid:
+                            st.params["content"] = f"Relevant content for {Path(fpath).name}: {part[:120]}"
+                continue
+            elif any(v in low for v in ("read", "padho")) and "file" in low and created_files:
+                read_ids: list[str] = []
+                for r_i, (fsid, fpath) in enumerate(created_files, 1):
+                    rsid = f"{sid}-r{r_i}"
+                    subtasks.append(
+                        SubtaskSpec(
+                            subtask_id=rsid,
+                            specialist="QAAgent",
+                            action="file_read",
+                            params={"path": fpath},
+                            dependencies=[fsid],
+                            resource_keys=[f"read:{fpath}"],
+                        )
+                    )
+                    read_ids.append(rsid)
+                sid = read_ids[-1]
             elif any(ext in low for ext in ("docx", "word", "xlsx", "excel", "pptx", "powerpoint", "pdf")) and any(
                 v in low for v in ("create", "make", "banao", "generate", "write")
             ):
@@ -315,24 +365,27 @@ class MainAgentCoordinator:
                     skill, fname = "create_pptx", "MH_Deck.pptx"
                 elif "pdf" in low:
                     skill, fname = "create_pdf", "MH_Summary.pdf"
+                fpath = f"{folder_ctx}/{fname}"
                 subtasks.append(
                     SubtaskSpec(
                         subtask_id=sid,
                         specialist="OfficePdfAgent",
                         action="run_skill",
-                        params={"skill": skill, "path": f"{folder_ctx}/{fname}", "title": part[:60]},
+                        params={"skill": skill, "path": fpath, "title": part[:60]},
                         dependencies=[prev_id] if prev_id else [],
                         resource_keys=[f"file:{fname}"],
                     )
                 )
+                created_files.append((sid, fpath))
             elif "verify" in low or "check output" in low:
+                deps = [st.subtask_id for st in subtasks] if subtasks else ([prev_id] if prev_id else [])
                 subtasks.append(
                     SubtaskSpec(
                         subtask_id=sid,
                         specialist="QAAgent",
                         action="file_list",
                         params={"path": folder_ctx},
-                        dependencies=[prev_id] if prev_id else [],
+                        dependencies=deps,
                         resource_keys=[f"qa:{folder_ctx}"],
                     )
                 )
@@ -351,6 +404,8 @@ class MainAgentCoordinator:
                         resource_keys=[f"app:{app_name}"],
                     )
                 )
+            else:
+                continue
             prev_id = sid
         return subtasks
 
@@ -608,6 +663,49 @@ class MainAgentCoordinator:
                 shared_context[sub.subtask_id] = res.data
                 completed_ids.add(sub.subtask_id)
                 pending.pop(sub.subtask_id, None)
+
+        from .task_lifecycle import verify_task_completion
+
+        exp_folders: list[str] = []
+        exp_files: list[str] = []
+        router = getattr(self.local_engine, "router", None)
+        for st in subtasks:
+            raw_p = str((st.params or {}).get("path") or "").strip()
+            if not raw_p:
+                continue
+            resolved_p = str(router._resolve_user_path(raw_p)) if router is not None else raw_p
+            if st.action == "create_folder":
+                exp_folders.append(resolved_p)
+            elif st.action == "file_write" or (
+                st.action == "run_skill"
+                and str((st.params or {}).get("skill") or "") in {"create_docx", "create_xlsx", "create_pptx", "create_pdf"}
+            ):
+                exp_files.append(resolved_p)
+
+        ver = verify_task_completion(expected_folders=exp_folders, expected_files=exp_files)
+        if not ver["verified"]:
+            missing_note = f"Missing outputs: {', '.join([*ver['missing_folders'], *ver['missing_files']])}"
+            self._emit(
+                tid,
+                "partial",
+                "verify_deliverable",
+                100,
+                missing_note,
+                subagents=used_specialists or assigned_agents,
+                plan_steps=_snapshot_steps(),
+                completed_count=len(completed_ids),
+                total_count=len(subtasks),
+                error=missing_note,
+            )
+            return CoordinatorDeliverable(
+                task_id=tid,
+                status="partial",
+                summary=missing_note,
+                specialists_used=used_specialists,
+                handoffs=handoffs,
+                tokens_used=tokens_used,
+                verified=False,
+            )
 
         if self.memory_engine is not None and getattr(self.memory_engine, "enabled", False):
             self._emit(tid, "executing", "memory_save", 96, "Saving verified workflow...", subagents=used_specialists or assigned_agents)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 from typing import Any, Callable
 
 from PySide6.QtCore import Qt, QTimer, Signal
@@ -234,7 +235,10 @@ class _TaskTrackerCard(QFrame):
         self.task_id = task_id
         self._on_view = on_view
         self._on_correct = on_correct
-        self._expanded = True
+        self._expanded = False
+        self._started_at = time.time()
+        self._ended_at = 0.0
+        self._files_affected: list[str] = []
         self._base_status_text = "Waiting to start"
         self._is_animated = False
         self._anim_phase = 0
@@ -250,11 +254,12 @@ class _TaskTrackerCard(QFrame):
 
         top = QHBoxLayout()
         self.title_lbl = QLabel(task_name[:75])
-        self.title_lbl.setStyleSheet("color: #F8FAFC; font-size: 13px; font-weight: 700; border: none;")
+        self.title_lbl.setStyleSheet("color: #F8FAFC; font-size: 13px; font-weight: 800; border: none;")
         self.stage_lbl = QLabel("● Waiting to start")
         self.stage_lbl.setStyleSheet("background: rgba(148,163,184,0.16); color: #94A3B8; border-radius: 8px; padding: 2px 8px; font-size: 11px; font-weight: 700; border: none;")
-        self.toggle_btn = QPushButton("▾ Details")
-        self.toggle_btn.setStyleSheet("background: transparent; color: #94A3B8; font-size: 11px; border: none;")
+        self.toggle_btn = QPushButton("▸ Task Details")
+        self.toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.toggle_btn.setStyleSheet("background: rgba(56,189,248,0.10); color: #7DD3FC; font-size: 11px; font-weight: 700; border: 1px solid rgba(56,189,248,0.28); border-radius: 6px; padding: 2px 8px;")
         self.toggle_btn.clicked.connect(self._toggle)
         top.addWidget(self.title_lbl, 1)
         top.addWidget(self.stage_lbl)
@@ -286,17 +291,26 @@ class _TaskTrackerCard(QFrame):
         root.addWidget(self.meta_lbl)
 
         self.body_widget = QWidget()
+        self.body_widget.hide()
         bl = QVBoxLayout(self.body_widget)
-        bl.setContentsMargins(0, 2, 0, 2)
+        bl.setContentsMargins(0, 4, 0, 2)
         bl.setSpacing(4)
+        self.time_lbl = QLabel(f"Started: {time.strftime('%H:%M:%S')}")
+        self.time_lbl.setStyleSheet("color: #94A3B8; font-size: 10px; border: none;")
         self.steps_lbl = QLabel("Waiting for steps...")
         self.steps_lbl.setStyleSheet("color: #CBD5E1; font-size: 11px; font-family: Consolas, monospace; border: none;")
         self.steps_lbl.setWordWrap(True)
+        self.ver_lbl = QLabel("")
+        self.ver_lbl.setStyleSheet("color: #34D399; font-size: 11px; border: none;")
+        self.ver_lbl.setWordWrap(True)
+        self.ver_lbl.hide()
         self.err_lbl = QLabel("")
         self.err_lbl.setStyleSheet("color: #F87171; font-size: 11px; border: none;")
         self.err_lbl.setWordWrap(True)
         self.err_lbl.hide()
+        bl.addWidget(self.time_lbl)
         bl.addWidget(self.steps_lbl)
+        bl.addWidget(self.ver_lbl)
         bl.addWidget(self.err_lbl)
         root.addWidget(self.body_widget)
 
@@ -320,7 +334,36 @@ class _TaskTrackerCard(QFrame):
     def _toggle(self) -> None:
         self._expanded = not self._expanded
         self.body_widget.setVisible(self._expanded)
-        self.toggle_btn.setText("▾ Details" if self._expanded else "▸ Summary")
+        self.toggle_btn.setText("▾ Task Details" if self._expanded else "▸ Task Details")
+
+    def apply_detail_record(self, detail: dict[str, Any]) -> None:
+        st = str(detail.get("status") or "completed").lower()
+        subtasks = list(detail.get("subtasks") or detail.get("plan") or [])
+        agents = sorted({str(s.get("subagent") or s.get("specialist") or "") for s in subtasks if s.get("subagent") or s.get("specialist")})
+        ev = {
+            "task_id": detail.get("task_id"),
+            "status": st,
+            "subagents": agents,
+            "plan_steps": subtasks,
+            "completed_count": sum(1 for s in subtasks if str(s.get("status") or "").lower() in {"completed", "verified"}),
+            "total_count": len(subtasks),
+            "error": "; ".join(str(e) for e in (detail.get("errors") or []) if e),
+        }
+        self.update_from_event(ev)
+        files = [str(f) for f in (detail.get("files_affected") or []) if f]
+        ver = detail.get("verification") or {}
+        if files or ver:
+            self.ver_lbl.setText(
+                f"Outputs ({len(files)}): {', '.join(Path(f).name for f in files[:6])} | Verified: {ver.get('verified', st in {'completed', 'verified'})}"
+            )
+            self.ver_lbl.show()
+        if files:
+            self.attach_result({
+                "task_id": detail.get("task_id"),
+                "status": st,
+                "files_created": files,
+                "summary": detail.get("summary") or "",
+            })
 
     def update_from_event(self, ev: dict[str, Any]) -> None:
         st = str(ev.get("stage") or ev.get("status") or "running").strip().lower()
@@ -534,7 +577,7 @@ class ChatSectionWidget(QWidget):
 
         self.refresh_providers()
 
-        self._plan_toggle_btn = QPushButton("📋 Plan & Logs")
+        self._plan_toggle_btn = QPushButton("📋 Task Details")
         self._plan_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._plan_toggle_btn.setStyleSheet(
             "QPushButton { background: rgba(255,255,255,0.05); color: #CBD5E1; border: 1px solid rgba(255,255,255,0.12); border-radius: 7px; padding: 3px 9px; font-size: 10px; font-weight: 600; }"
@@ -645,10 +688,10 @@ class ChatSectionWidget(QWidget):
         self.input_box.returnPressed.connect(self._emit_send)
         comp_l.addWidget(self.input_box, 1)
 
-        self.mic_btn = QPushButton("🎙")
+        self.mic_btn = QPushButton("🎤")
         self.mic_btn.setFixedSize(36, 36)
         self.mic_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.mic_btn.setToolTip("Speak command")
+        self.mic_btn.setToolTip("Start / Stop Voice Input")
         self.mic_btn.setStyleSheet(
             "QPushButton { background: rgba(255,255,255,0.06); color: #E2E8F0; border: 1px solid rgba(255,255,255,0.14); border-radius: 18px; font-size: 15px; }"
             "QPushButton:hover { background: rgba(56,189,248,0.20); border-color: #38BDF8; }"
@@ -772,6 +815,23 @@ class ChatSectionWidget(QWidget):
             self._msg_layout.insertWidget(self._msg_layout.count() - 1, card)
             self.scroll_to_bottom()
         card.update_from_event(ev)
+
+    def load_task_detail_record(self, detail: dict[str, Any]) -> None:
+        tid = str(detail.get("task_id") or "")
+        if not tid:
+            return
+        card = self._trackers.get(tid)
+        if card is None:
+            card = _TaskTrackerCard(
+                task_id=tid,
+                task_name=str(detail.get("command") or tid),
+                on_view=lambda a, t: self.view_action_requested.emit(a, t),
+                on_correct=lambda t_id: self.correction_requested.emit(t_id),
+                parent=self._container,
+            )
+            self._trackers[tid] = card
+            self._msg_layout.insertWidget(self._msg_layout.count() - 1, card)
+        card.apply_detail_record(detail)
 
     def attach_task_result(self, task_id: str, artifact: dict[str, Any]) -> None:
         card = self._trackers.get(task_id)

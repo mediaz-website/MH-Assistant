@@ -83,6 +83,25 @@ class OperatorDatabase:
                     api_calls INTEGER NOT NULL,
                     notes TEXT DEFAULT ''
                 );
+
+                CREATE TABLE IF NOT EXISTS chat_task_details (
+                    task_id TEXT PRIMARY KEY,
+                    chat_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL DEFAULT 'default',
+                    command TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    plan_json TEXT NOT NULL DEFAULT '[]',
+                    subtasks_json TEXT NOT NULL DEFAULT '[]',
+                    events_json TEXT NOT NULL DEFAULT '[]',
+                    files_affected_json TEXT NOT NULL DEFAULT '[]',
+                    errors_json TEXT NOT NULL DEFAULT '[]',
+                    verification_json TEXT NOT NULL DEFAULT '{}',
+                    summary TEXT NOT NULL DEFAULT '',
+                    started_at REAL NOT NULL,
+                    ended_at REAL DEFAULT 0,
+                    updated_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_chat_tasks_chat_user ON chat_task_details(chat_id, user_id, started_at);
                 """
             )
 
@@ -275,6 +294,83 @@ class OperatorDatabase:
                     )
                     imported += 1
         return imported
+
+    def upsert_chat_task_detail(self, detail: dict[str, Any]) -> None:
+        now = time.time()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO chat_task_details (
+                    task_id, chat_id, user_id, command, status,
+                    plan_json, subtasks_json, events_json, files_affected_json,
+                    errors_json, verification_json, summary, started_at, ended_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(task_id) DO UPDATE SET
+                    status=excluded.status,
+                    plan_json=CASE WHEN excluded.plan_json != '[]' THEN excluded.plan_json ELSE chat_task_details.plan_json END,
+                    subtasks_json=CASE WHEN excluded.subtasks_json != '[]' THEN excluded.subtasks_json ELSE chat_task_details.subtasks_json END,
+                    events_json=CASE WHEN excluded.events_json != '[]' THEN excluded.events_json ELSE chat_task_details.events_json END,
+                    files_affected_json=CASE WHEN excluded.files_affected_json != '[]' THEN excluded.files_affected_json ELSE chat_task_details.files_affected_json END,
+                    errors_json=CASE WHEN excluded.errors_json != '[]' THEN excluded.errors_json ELSE chat_task_details.errors_json END,
+                    verification_json=CASE WHEN excluded.verification_json != '{}' THEN excluded.verification_json ELSE chat_task_details.verification_json END,
+                    summary=CASE WHEN excluded.summary != '' THEN excluded.summary ELSE chat_task_details.summary END,
+                    ended_at=CASE WHEN excluded.ended_at > 0 THEN excluded.ended_at ELSE chat_task_details.ended_at END,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    str(detail.get("task_id") or ""),
+                    str(detail.get("chat_id") or "default"),
+                    str(detail.get("user_id") or "default"),
+                    str(detail.get("command") or "")[:1000],
+                    str(detail.get("status") or "pending"),
+                    json.dumps(detail.get("plan") or [], ensure_ascii=False),
+                    json.dumps(detail.get("subtasks") or [], ensure_ascii=False),
+                    json.dumps(detail.get("events") or [], ensure_ascii=False),
+                    json.dumps(detail.get("files_affected") or [], ensure_ascii=False),
+                    json.dumps(detail.get("errors") or [], ensure_ascii=False),
+                    json.dumps(detail.get("verification") or {}, ensure_ascii=False),
+                    str(detail.get("summary") or "")[:2000],
+                    float(detail.get("started_at") or now),
+                    float(detail.get("ended_at") or 0.0),
+                    float(detail.get("updated_at") or now),
+                ),
+            )
+
+    def _row_to_chat_task_detail(self, r: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "task_id": r["task_id"],
+            "chat_id": r["chat_id"],
+            "user_id": r["user_id"],
+            "command": r["command"],
+            "status": r["status"],
+            "plan": json.loads(r["plan_json"] or "[]"),
+            "subtasks": json.loads(r["subtasks_json"] or "[]"),
+            "events": json.loads(r["events_json"] or "[]"),
+            "files_affected": json.loads(r["files_affected_json"] or "[]"),
+            "errors": json.loads(r["errors_json"] or "[]"),
+            "verification": json.loads(r["verification_json"] or "{}"),
+            "summary": r["summary"],
+            "started_at": r["started_at"],
+            "ended_at": r["ended_at"],
+            "updated_at": r["updated_at"],
+        }
+
+    def list_chat_task_details(self, chat_id: str, *, user_id: str = "default", limit: int = 50) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM chat_task_details WHERE chat_id=? AND user_id=? ORDER BY started_at ASC LIMIT ?",
+                (str(chat_id), str(user_id), int(limit)),
+            ).fetchall()
+        return [self._row_to_chat_task_detail(r) for r in rows]
+
+    def get_chat_task_detail(self, task_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM chat_task_details WHERE task_id=?",
+                (str(task_id),),
+            ).fetchone()
+        return self._row_to_chat_task_detail(row) if row else None
 
 
 _SHARED_DB: OperatorDatabase | None = None

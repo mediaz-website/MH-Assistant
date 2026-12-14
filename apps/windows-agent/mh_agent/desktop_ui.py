@@ -678,10 +678,11 @@ class MHDesktopWindow(QMainWindow):
         shell.setContentsMargins(0, 0, 0, 0)
         shell.setSpacing(0)
 
-        # ---------------- LEFT SIDEBAR (Figma: 220px) ----------------
+        # ---------------- LEFT SIDEBAR (ChatGPT-Style, Hidden by Default) ----------------
         sidebar = QFrame()
+        self.left_sidebar = sidebar
         sidebar.setObjectName("SidebarFrame")
-        sidebar.setFixedWidth(226)
+        sidebar.setFixedWidth(246)
         sb_layout = QVBoxLayout(sidebar)
         sb_layout.setContentsMargins(14, 16, 14, 16)
         sb_layout.setSpacing(10)
@@ -725,40 +726,54 @@ class MHDesktopWindow(QMainWindow):
         brand_row.addLayout(brand_col, 1)
         sb_layout.addLayout(brand_row)
 
-        sb_hdr = QLabel("COMMAND CENTER")
+        self._sb_new_chat_btn = QPushButton("＋  New Chat")
+        self._sb_new_chat_btn.setObjectName("PrimaryBtn")
+        self._sb_new_chat_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._sb_new_chat_btn.clicked.connect(lambda: (self._new_user_ai_chat(), self._switch_page(1)))
+        sb_layout.addWidget(self._sb_new_chat_btn)
+
+        sb_hdr = QLabel("RECENT CHATS")
         sb_hdr.setObjectName("SectionHeader")
-        sb_hdr.setContentsMargins(6, 10, 0, 2)
+        sb_hdr.setContentsMargins(6, 6, 0, 2)
         sb_layout.addWidget(sb_hdr)
+
+        self.recent_chats_list = QListWidget()
+        self.recent_chats_list.setStyleSheet(
+            "QListWidget { background: rgba(15,23,42,0.55); border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; color: #E2E8F0; font-size: 12px; padding: 4px; }"
+            "QListWidget::item { padding: 7px 8px; border-radius: 6px; }"
+            "QListWidget::item:selected { background: rgba(56,189,248,0.22); color: #FFFFFF; }"
+            "QListWidget::item:hover { background: rgba(255,255,255,0.06); }"
+        )
+        self.recent_chats_list.itemClicked.connect(self._on_recent_chat_clicked)
+        sb_layout.addWidget(self.recent_chats_list, 1)
 
         self._nav_buttons: list[QPushButton] = []
         self._secondary_nav_buttons: list[QPushButton] = []
-        nav_items = [
-            ("🏠  Home", 0, False),
-            ("🤖  AI Operator", 1, False),
-            ("🖥️  Remote & Files", 2, False),
-            ("🧩  Tools & Automation", 3, True),
-            ("🛡️  Activity & Security", 4, True),
-            ("⚙️  Settings", 5, True),
+
+        self._menu_btn = QPushButton("☰  Menu ▾")
+        self._menu_btn.setObjectName("SidebarNavBtn")
+        self._menu_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._menu_popup = QMenu(self)
+        self._menu_popup.setStyleSheet(
+            "QMenu { background: #0F172A; color: #F8FAFC; border: 1px solid rgba(56,189,248,0.35); border-radius: 8px; padding: 4px; }"
+            "QMenu::item { padding: 7px 14px; border-radius: 5px; }"
+            "QMenu::item:selected { background: rgba(56,189,248,0.22); }"
+        )
+        menu_items = [
+            ("🤖  AI Operator", lambda: self._switch_page(1)),
+            ("🏠  Home & Pairing", lambda: self._switch_page(0)),
+            ("🖥️  Remote & Files", lambda: self._switch_page(2)),
+            ("🧩  Tools & Automation", lambda: self._switch_page(3)),
+            ("🛡️  Activity & Security", lambda: self._switch_page(4)),
+            ("⚙️  Settings", lambda: self._switch_page(5)),
+            ("🧠  Memory & Learning", self._open_memory_dialog),
+            ("❓  How to Use", self._open_how_to_use_dialog),
         ]
-        for label, idx, is_secondary in nav_items:
-            btn = QPushButton(label)
-            btn.setObjectName("SidebarNavBtn")
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setProperty("active", idx == 0)
-            btn.clicked.connect(lambda _=False, i=idx: self._switch_page(i))
-            if is_secondary:
-                btn.hide()
-                self._secondary_nav_buttons.append(btn)
-            sb_layout.addWidget(btn)
-            self._nav_buttons.append(btn)
-
-        self._more_nav_btn = QPushButton("☰  More Menus ▾")
-        self._more_nav_btn.setObjectName("SidebarNavBtn")
-        self._more_nav_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._more_nav_btn.clicked.connect(self._toggle_secondary_nav)
-        sb_layout.addWidget(self._more_nav_btn)
-
-        sb_layout.addStretch(1)
+        for label, cb in menu_items:
+            act = self._menu_popup.addAction(label)
+            act.triggered.connect(cb)
+        self._menu_btn.setMenu(self._menu_popup)
+        sb_layout.addWidget(self._menu_btn)
 
         # Sidebar bottom Relay card
         sb_relay = QFrame()
@@ -796,6 +811,7 @@ class MHDesktopWindow(QMainWindow):
         sbu_l.addLayout(ucol, 1)
         sb_layout.addWidget(sb_user)
 
+        sidebar.hide()
         shell.addWidget(sidebar)
 
         # ---------------- RIGHT MAIN AREA (TopBar + Stacked Pages) ----------------
@@ -808,8 +824,26 @@ class MHDesktopWindow(QMainWindow):
         topbar.setObjectName("TopBarFrame")
         topbar.setFixedHeight(54)
         tb = QHBoxLayout(topbar)
-        tb.setContentsMargins(20, 8, 20, 8)
-        tb.setSpacing(10)
+        tb.setContentsMargins(16, 8, 16, 8)
+        tb.setSpacing(8)
+
+        self.toggle_sidebar_btn = QPushButton("☰ Chats & Menu")
+        self.toggle_sidebar_btn.setObjectName("SecondaryBtn")
+        self.toggle_sidebar_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.toggle_sidebar_btn.clicked.connect(self._toggle_left_sidebar)
+        tb.addWidget(self.toggle_sidebar_btn)
+
+        self.toggle_operator_btn = QPushButton("🤖 Operator")
+        self.toggle_operator_btn.setObjectName("SecondaryBtn")
+        self.toggle_operator_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.toggle_operator_btn.clicked.connect(self._toggle_operator_panel)
+        tb.addWidget(self.toggle_operator_btn)
+
+        self.new_chat_top_btn = QPushButton("＋ New Chat")
+        self.new_chat_top_btn.setObjectName("SecondaryBtn")
+        self.new_chat_top_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.new_chat_top_btn.clicked.connect(lambda: (self._new_user_ai_chat(), self._switch_page(1)))
+        tb.addWidget(self.new_chat_top_btn)
 
         self.top_relay_pill = QLabel("● Relay connecting...")
         self.top_relay_pill.setStyleSheet(
@@ -1130,37 +1164,22 @@ class MHDesktopWindow(QMainWindow):
         home_scroll.setWidget(home_page)
         self.nav_stack.addWidget(home_scroll)
 
-        # ---------------- PAGE 1: AI OPERATOR (MAIN CHAT + RIGHT SIDEBAR) ----------------
+        # ---------------- PAGE 1: AI OPERATOR (LEFT FLEXIBLE OPERATOR PANEL + FULL-WIDTH CHAT) ----------------
         ai_page = QWidget()
         ai_p_l = QHBoxLayout(ai_page)
-        ai_p_l.setContentsMargins(20, 16, 20, 16)
-        ai_p_l.setSpacing(14)
+        ai_p_l.setContentsMargins(14, 12, 14, 12)
+        ai_p_l.setSpacing(0)
 
-        # Main Section: Clean Chat Feed + Live Execution Cards
-        ai_card = MhCard()
-        ur = QVBoxLayout(ai_card)
-        ur.setContentsMargins(16, 14, 16, 14)
-        ur.setSpacing(8)
+        from PySide6.QtWidgets import QSplitter
 
-        self.user_ai_chat = ChatSectionWidget(self)
-        self.user_ai_input = self.user_ai_chat.input_box
-        self.user_voice_btn = self.user_ai_chat.mic_btn
-        self.user_ai_chat.send_requested.connect(lambda _txt: self._ask_user_ai(speak_reply=False))
-        self.user_ai_chat.mic_requested.connect(self._voice_user_ai)
-        self.user_ai_chat.speak_requested.connect(lambda txt: self._speak_text(txt))
-        self.user_ai_chat.regenerate_requested.connect(self._regenerate_last_user_ai)
-        self.user_ai_chat.cancel_requested.connect(self._cancel_active_ai_agent)
-        self.user_ai_chat.pause_requested.connect(self._pause_active_ai_agent)
-        self.user_ai_chat.resume_requested.connect(self._resume_active_ai_agent)
-        self.user_ai_chat.view_action_requested.connect(self._handle_view_action)
-        self.user_ai_chat.correction_requested.connect(self._handle_correction_dialog)
-        self.user_ai_chat.memory_manage_requested.connect(self._open_memory_dialog)
-        ur.addWidget(self.user_ai_chat, 1)
-        ai_p_l.addWidget(ai_card, 1)
+        self.ai_splitter = QSplitter(Qt.Orientation.Horizontal, ai_page)
+        self.ai_splitter.setChildrenCollapsible(True)
 
-        # Right Sidebar: Compact Robot, Voice, Model/Voice Selectors, Controls, Chats & Help
+        # Left AI Operator Panel (Hidden by Default, Resizable)
         ai_side = MhCard()
-        ai_side.setFixedWidth(262)
+        self.ai_operator_panel = ai_side
+        ai_side.setMinimumWidth(220)
+        ai_side.setMaximumWidth(380)
         sr = QVBoxLayout(ai_side)
         sr.setContentsMargins(14, 14, 14, 14)
         sr.setSpacing(8)
@@ -1211,11 +1230,38 @@ class MHDesktopWindow(QMainWindow):
         u_how_btn.clicked.connect(self._open_how_to_use_dialog)
         sr.addWidget(u_how_btn)
 
+        # Main Section: Clean ChatGPT-Style Full-Width Chat + Task Details Cards
+        ai_card = MhCard()
+        ur = QVBoxLayout(ai_card)
+        ur.setContentsMargins(16, 14, 16, 14)
+        ur.setSpacing(8)
+
+        self.user_ai_chat = ChatSectionWidget(self)
+        self.user_ai_input = self.user_ai_chat.input_box
+        self.user_voice_btn = self.user_ai_chat.mic_btn
+        self.user_ai_chat.send_requested.connect(lambda _txt: self._ask_user_ai(speak_reply=False))
+        self.user_ai_chat.mic_requested.connect(self._voice_user_ai)
+        self.user_ai_chat.speak_requested.connect(lambda txt: self._speak_text(txt))
+        self.user_ai_chat.regenerate_requested.connect(self._regenerate_last_user_ai)
+        self.user_ai_chat.cancel_requested.connect(self._cancel_active_ai_agent)
+        self.user_ai_chat.pause_requested.connect(self._pause_active_ai_agent)
+        self.user_ai_chat.resume_requested.connect(self._resume_active_ai_agent)
+        self.user_ai_chat.view_action_requested.connect(self._handle_view_action)
+        self.user_ai_chat.correction_requested.connect(self._handle_correction_dialog)
+        self.user_ai_chat.memory_manage_requested.connect(self._open_memory_dialog)
+        ur.addWidget(self.user_ai_chat, 1)
+
         self.user_ai_chat.move_controls_to_sidebar(sr)
         sr.addStretch(1)
-        ai_p_l.addWidget(ai_side)
 
-        self._load_user_chat_history()
+        self.ai_splitter.addWidget(ai_side)
+        self.ai_splitter.addWidget(ai_card)
+        self.ai_splitter.setSizes([260, 1000])
+        ai_side.hide()  # Hidden by default for uncluttered full-width chat
+        ai_p_l.addWidget(self.ai_splitter, 1)
+
+        self._new_user_ai_chat()
+        self._refresh_recent_chats_sidebar()
         self.nav_stack.addWidget(ai_page)
 
         # ---------------- PAGE 2: REMOTE & FILES ----------------
@@ -1471,6 +1517,7 @@ class MHDesktopWindow(QMainWindow):
 
         self._refresh_bt_devices()
         self._apply_role_ui()
+        self._switch_page(1)
         self.setCentralWidget(root)
 
     def _make_metric_tile(self, grid: QGridLayout, row: int, col: int, title: str) -> tuple[QLabel, QProgressBar]:
@@ -1494,6 +1541,48 @@ class MHDesktopWindow(QMainWindow):
         tl.addWidget(bar)
         grid.addWidget(tile, row, col)
         return lbl_v, bar
+
+    def _toggle_left_sidebar(self) -> None:
+        if hasattr(self, "left_sidebar"):
+            show_now = self.left_sidebar.isHidden()
+            self.left_sidebar.setVisible(show_now)
+            if show_now:
+                self._refresh_recent_chats_sidebar()
+
+    def _toggle_operator_panel(self) -> None:
+        if hasattr(self, "ai_operator_panel"):
+            self.ai_operator_panel.setVisible(self.ai_operator_panel.isHidden())
+
+    def _refresh_recent_chats_sidebar(self) -> None:
+        if not hasattr(self, "recent_chats_list"):
+            return
+        self.recent_chats_list.clear()
+        self._sidebar_sessions = self._load_chat_sessions()
+        for s in self._sidebar_sessions:
+            title = str(s.get("title") or "Chat")
+            self.recent_chats_list.addItem(title)
+
+    def _on_recent_chat_clicked(self, _item: Any) -> None:
+        idx = self.recent_chats_list.currentRow()
+        sessions = getattr(self, "_sidebar_sessions", [])
+        if 0 <= idx < len(sessions):
+            self._open_chat_session(sessions[idx])
+            self._switch_page(1)
+
+    def _open_chat_session(self, sel: dict[str, Any]) -> None:
+        self._current_chat_id = str(sel.get("id") or f"chat-{int(time.time())}")
+        self._user_chat_history = list(sel.get("messages") or [])
+        self.user_ai_chat.clear()
+        for m in self._user_chat_history:
+            self.user_ai_chat.add_message(m["role"], m["text"])
+        try:
+            from .persistence import get_operator_db
+
+            for det in get_operator_db().list_chat_task_details(self._current_chat_id):
+                self.user_ai_chat.load_task_detail_record(det)
+        except Exception:
+            pass
+        self._save_user_chat_history()
 
     def _toggle_secondary_nav(self) -> None:
         visible = any(b.isVisible() for b in getattr(self, "_secondary_nav_buttons", []))
@@ -2076,10 +2165,11 @@ class MHDesktopWindow(QMainWindow):
 
     def _new_user_ai_chat(self) -> None:
         self._save_current_to_sessions()
-        self._current_chat_id = f"chat-{int(time.time())}"
+        self._current_chat_id = f"chat-{int(time.time() * 1000)}"
         self._user_chat_history.clear()
         self._save_user_chat_history()
         self.user_ai_chat.clear()
+        self._refresh_recent_chats_sidebar()
 
     def _append_user_chat_msg(self, role: str, text: str) -> None:
         self.user_ai_chat.add_message(role, text)
@@ -2121,13 +2211,7 @@ class MHDesktopWindow(QMainWindow):
         def _open_sel() -> None:
             r = lst.currentRow()
             if 0 <= r < len(sessions):
-                sel = sessions[r]
-                self._current_chat_id = str(sel.get("id") or f"chat-{int(time.time())}")
-                self._user_chat_history = list(sel.get("messages") or [])
-                self.user_ai_chat.clear()
-                for m in self._user_chat_history:
-                    self.user_ai_chat.add_message(m["role"], m["text"])
-                self._save_user_chat_history()
+                self._open_chat_session(sessions[r])
                 dlg.accept()
 
         def _del_sel() -> None:
@@ -2678,6 +2762,10 @@ class MHDesktopWindow(QMainWindow):
                     if not hasattr(self, "_correction_engine") or self._correction_engine is None:
                         self._correction_engine = CorrectionEngine(active_svc.router, memory_engine=mem_eng)
 
+                    chat_id_snap = str(getattr(self, "_current_chat_id", "default") or "default")
+                    op_db = get_operator_db()
+                    task_started_at = time.time()
+
                     def _on_live_event(ev: dict[str, Any]) -> None:
                         eid = str(ev.get("event_id") or "")
                         if eid and eid in seen_evt_ids:
@@ -2685,6 +2773,24 @@ class MHDesktopWindow(QMainWindow):
                         if eid:
                             seen_evt_ids.add(eid)
                         self_w.progress_ev.emit(ev)
+                        try:
+                            tid_ev = str(ev.get("task_id") or "")
+                            if tid_ev:
+                                st_ev = str(ev.get("status") or ev.get("stage") or "running").lower()
+                                op_db.upsert_chat_task_detail({
+                                    "task_id": tid_ev,
+                                    "chat_id": chat_id_snap,
+                                    "user_id": os.environ.get("USERNAME", "default"),
+                                    "command": q,
+                                    "status": st_ev,
+                                    "subtasks": list(ev.get("plan_steps") or []),
+                                    "errors": [str(ev.get("error"))] if ev.get("error") else [],
+                                    "summary": str(ev.get("message") or ""),
+                                    "started_at": task_started_at,
+                                    "ended_at": time.time() if st_ev in {"verified", "completed", "complete", "failed", "partial", "cancelled"} else 0.0,
+                                })
+                        except Exception:
+                            pass
 
                     task_mgr.subscribe(_on_live_event)
                     try:
@@ -2727,6 +2833,22 @@ class MHDesktopWindow(QMainWindow):
                                 verification_results={"verified": deliv.verified, "specialists_used": deliv.specialists_used},
                             )
                             self._register_task_artifact(art)
+                            try:
+                                op_db.upsert_chat_task_detail({
+                                    "task_id": deliv.task_id,
+                                    "chat_id": chat_id_snap,
+                                    "user_id": os.environ.get("USERNAME", "default"),
+                                    "command": q,
+                                    "status": art.status,
+                                    "subtasks": [{"subtask_id": s.subtask_id, "subagent": s.specialist, "action": s.action, "status": "completed" if s.subtask_id in art.completed_steps else "failed"} for s in decomposed],
+                                    "files_affected": created,
+                                    "verification": art.verification_results,
+                                    "summary": art.summary,
+                                    "started_at": task_started_at,
+                                    "ended_at": time.time(),
+                                })
+                            except Exception:
+                                pass
                             last_artifact = art.to_dict()
                             self._last_task_artifact = art
                             if deliv.verified:
