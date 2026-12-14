@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from typing import Any, Callable
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QApplication,
@@ -235,6 +235,11 @@ class _TaskTrackerCard(QFrame):
         self._on_view = on_view
         self._on_correct = on_correct
         self._expanded = True
+        self._base_status_text = "Waiting to start"
+        self._is_animated = False
+        self._anim_phase = 0
+        self._anim_timer = QTimer(self)
+        self._anim_timer.timeout.connect(self._tick_anim)
         self.setMaximumWidth(640)
         self.setStyleSheet(
             "QFrame { background: rgba(15, 23, 42, 0.92); border: 1px solid rgba(56,189,248,0.35); border-radius: 12px; }"
@@ -246,8 +251,8 @@ class _TaskTrackerCard(QFrame):
         top = QHBoxLayout()
         self.title_lbl = QLabel(task_name[:75])
         self.title_lbl.setStyleSheet("color: #F8FAFC; font-size: 13px; font-weight: 700; border: none;")
-        self.stage_lbl = QLabel("● Task Received")
-        self.stage_lbl.setStyleSheet("background: rgba(56,189,248,0.16); color: #38BDF8; border-radius: 8px; padding: 2px 8px; font-size: 11px; font-weight: 700; border: none;")
+        self.stage_lbl = QLabel("● Waiting to start")
+        self.stage_lbl.setStyleSheet("background: rgba(148,163,184,0.16); color: #94A3B8; border-radius: 8px; padding: 2px 8px; font-size: 11px; font-weight: 700; border: none;")
         self.toggle_btn = QPushButton("▾ Details")
         self.toggle_btn.setStyleSheet("background: transparent; color: #94A3B8; font-size: 11px; border: none;")
         self.toggle_btn.clicked.connect(self._toggle)
@@ -299,6 +304,19 @@ class _TaskTrackerCard(QFrame):
         self.actions_row.setSpacing(6)
         root.addLayout(self.actions_row)
 
+    def _tick_anim(self) -> None:
+        if not self._is_animated:
+            self._anim_timer.stop()
+            return
+        self._anim_phase = (self._anim_phase + 1) % 4
+        dots = "." * self._anim_phase
+        pulse = "◉" if self._anim_phase % 2 == 0 else "◎"
+        self.stage_lbl.setText(f"{pulse} {self._base_status_text}{dots}")
+
+    def stop_animation(self) -> None:
+        self._is_animated = False
+        self._anim_timer.stop()
+
     def _toggle(self) -> None:
         self._expanded = not self._expanded
         self.body_widget.setVisible(self._expanded)
@@ -306,52 +324,117 @@ class _TaskTrackerCard(QFrame):
 
     def update_from_event(self, ev: dict[str, Any]) -> None:
         st = str(ev.get("stage") or ev.get("status") or "running").strip().lower()
-        stage_names = {
-            "pending": "Task Received",
-            "planning": "Planning & Agents Assigned",
-            "executing": "Executing",
-            "running": "Executing",
-            "debugging": "Recovery / Retry",
-            "verifying": "Verification",
-            "verified": "Verified",
-            "completed": "Completed",
-            "complete": "Completed",
-            "failed": "Failed",
-            "error": "Failed",
-            "cancelled": "Cancelled",
-            "waiting_for_user": "Waiting for User",
-        }
-        label = stage_names.get(st, st.title())
-        bg = "rgba(16,185,129,0.16)" if st in {"verified", "completed", "complete"} else ("rgba(239,68,68,0.16)" if st in {"failed", "error", "cancelled"} else "rgba(56,189,248,0.16)")
-        color = "#34D399" if st in {"verified", "completed", "complete"} else ("#F87171" if st in {"failed", "error", "cancelled"} else "#38BDF8")
-        self.stage_lbl.setStyleSheet(f"background: {bg}; color: {color}; border-radius: 8px; padding: 2px 8px; font-size: 11px; font-weight: 700; border: none;")
-        self.stage_lbl.setText(f"● {label}")
-
         subs = ev.get("subagents") or []
+        plan_steps = ev.get("plan_steps") or []
+        active_agent = next(
+            (str(s.get("subagent") or "") for s in plan_steps if str(s.get("status") or "").lower() == "running"),
+            str(subs[-1]) if subs else "",
+        )
+        active_action = next(
+            (str(s.get("action") or "") for s in plan_steps if str(s.get("status") or "").lower() == "running"),
+            str(ev.get("current_action") or ""),
+        )
+
+        if st in {"not_started", "pending"}:
+            self._base_status_text = "Waiting to start"
+            self._is_animated = False
+            bg, color = "rgba(148,163,184,0.16)", "#94A3B8"
+            prefix = "○"
+        elif st in {"starting", "planning"}:
+            self._base_status_text = "Starting task"
+            self._is_animated = True
+            bg, color = "rgba(56,189,248,0.16)", "#38BDF8"
+            prefix = "◉"
+        elif st in {"executing", "running", "verifying"}:
+            self._base_status_text = (
+                f"{active_agent} is running {active_action}".strip()
+                if active_agent and active_action
+                else "Working"
+            )
+            self._is_animated = True
+            bg, color = "rgba(56,189,248,0.16)", "#38BDF8"
+            prefix = "◉"
+        elif st in {"debugging", "retrying"}:
+            self._base_status_text = "Retrying"
+            self._is_animated = True
+            bg, color = "rgba(245,158,11,0.16)", "#FBBF24"
+            prefix = "◉"
+        elif st in {"paused", "waiting_handoff", "waiting_for_user"}:
+            self._base_status_text = "Paused"
+            self._is_animated = False
+            bg, color = "rgba(245,158,11,0.16)", "#FBBF24"
+            prefix = "⏸"
+        elif st == "partial":
+            self._base_status_text = "Partial ⚠"
+            self._is_animated = False
+            bg, color = "rgba(245,158,11,0.18)", "#FBBF24"
+            prefix = "⚠"
+        elif st in {"verified", "completed", "complete"}:
+            self._base_status_text = "Completed ✓"
+            self._is_animated = False
+            bg, color = "rgba(16,185,129,0.16)", "#34D399"
+            prefix = "✓"
+        elif st in {"failed", "error", "cancelled"}:
+            self._base_status_text = "Cancelled" if st == "cancelled" else "Failed ✕"
+            self._is_animated = False
+            bg, color = "rgba(239,68,68,0.16)", "#F87171"
+            prefix = "✕"
+        else:
+            self._base_status_text = st.title()
+            self._is_animated = False
+            bg, color = "rgba(56,189,248,0.16)", "#38BDF8"
+            prefix = "●"
+
+        self.stage_lbl.setStyleSheet(f"background: {bg}; color: {color}; border-radius: 8px; padding: 2px 8px; font-size: 11px; font-weight: 700; border: none;")
+        if self._is_animated:
+            self.stage_lbl.setText(f"{prefix} {self._base_status_text}...")
+            if not self._anim_timer.isActive():
+                self._anim_timer.start(350)
+        else:
+            self._anim_timer.stop()
+            self.stage_lbl.setText(f"{prefix} {self._base_status_text}")
+
         subs_txt = ", ".join(str(s) for s in subs) if subs else "MainAgent"
         done_c = int(ev.get("completed_count") or 0)
-        tot_c = int(ev.get("total_count") or len(ev.get("plan_steps") or []))
+        tot_c = int(ev.get("total_count") or len(plan_steps))
         if st in {"verified", "completed", "complete"} and tot_c > 0 and done_c == 0:
             done_c = tot_c
-        pct = int(ev.get("progress") or (100 if st in {"verified", "completed", "complete"} else 20))
+        pct = int(ev.get("progress") or (100 if st in {"verified", "completed", "complete"} else 15))
         self.progress_bar.setValue(max(5, min(100, pct)))
-        bar_col = "#EF4444" if st in {"failed", "error", "cancelled"} else ("#10B981" if st in {"verified", "completed", "complete"} else "#38BDF8")
+        bar_col = (
+            "#EF4444"
+            if st in {"failed", "error", "cancelled"}
+            else ("#F59E0B" if st in {"partial", "paused", "debugging", "retrying"} else ("#10B981" if st in {"verified", "completed", "complete"} else "#38BDF8"))
+        )
         self.progress_bar.setStyleSheet(f"QProgressBar {{ background:#0B101B; border-radius:3px; border:none; }} QProgressBar::chunk {{ background:{bar_col}; border-radius:3px; }}")
         self.progress_lbl.setText(f"Progress  {done_c} / {tot_c} steps")
         msg = str(ev.get("detail") or ev.get("message") or "")
         self.meta_lbl.setText(f"Agents: {subs_txt}  •  Subtasks: {done_c}/{tot_c}" + (f"  •  {msg}" if msg else ""))
 
-        plan_steps = ev.get("plan_steps") or []
         if plan_steps:
-            lines = [
-                f"{idx}. {s.get('action', '')} ({s.get('subagent', 'Agent')})  [{s.get('status', 'pending')}]"
-                for idx, s in enumerate(plan_steps, 1)
-            ]
+            grouped: dict[str, list[dict[str, Any]]] = {}
+            for s in plan_steps:
+                ag = str(s.get("subagent") or "Agent")
+                grouped.setdefault(ag, []).append(s)
+            lines: list[str] = []
+            for ag, items in grouped.items():
+                lines.append(ag)
+                for s in items:
+                    sst = str(s.get("status") or "pending").lower()
+                    badge = (
+                        "Completed ✓"
+                        if sst in {"completed", "verified"}
+                        else ("Running..." if sst == "running" else ("Failed ✕" if sst == "failed" else "Pending"))
+                    )
+                    act_txt = str(s.get("action") or "")
+                    res_txt = str(s.get("result") or s.get("rationale") or "")
+                    suffix = f" ({res_txt[:50]})" if res_txt else ""
+                    lines.append(f"  - {act_txt}{suffix} — {badge}")
             self.steps_lbl.setText("\n".join(lines))
 
         err = str(ev.get("error") or "").strip()
         if err:
-            self.err_lbl.setText(f"Error / Recovery: {err}")
+            self.err_lbl.setText(f"Error / Retry: {err}")
             self.err_lbl.show()
 
     def attach_result(self, artifact: dict[str, Any]) -> None:

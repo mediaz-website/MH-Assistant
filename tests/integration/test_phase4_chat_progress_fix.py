@@ -226,3 +226,199 @@ async def test_siya_tracker_rendering_and_desktop_sidebar_screenshot(
     app.processEvents()
     del win
     gc.collect()
+
+
+@pytest.mark.anyio
+async def test_animated_tracker_grouped_agents_siya_3files_and_auth_endpoints(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    import json as _json
+    from fastapi.testclient import TestClient
+    from PySide6.QtWidgets import QApplication, QPushButton
+    from mh_agent.ai_agent import AutonomousAIAgent
+    from mh_agent.ai_planner import CloudLLMPlannerProvider
+    from mh_protocol import ExecutionPlan, PlannedStep
+    from mh_agent.desktop_ui import MHDesktopWindow
+    from mh_agent.live_host import build_live_host_app
+    from mh_agent.pairing import InMemorySecretBackend
+    from mh_agent.task_lifecycle import verify_task_completion
+
+    app = QApplication.instance() or QApplication([])
+    live_app, _pairing, svc, qr_json = build_live_host_app(
+        host_id="host-tracker-test",
+        port=8765,
+        secret_backend=InMemorySecretBackend(),
+    )
+    svc.router.config.approved_directories.append(str(tmp_path))
+    audit = svc.audit
+    pairing_code = _json.loads(qr_json)["pairing_code"]
+    client = TestClient(live_app)
+
+    win = MHDesktopWindow(start_bridge_on_init=False)
+    tm = TaskManager()
+    seen: list[dict] = []
+
+    def _on_ev(ev: dict) -> None:
+        seen.append(ev)
+        win.user_ai_chat.update_agent_activity(
+            str(ev.get("stage") or ev.get("status") or "executing"),
+            str(ev.get("detail") or ev.get("message") or ""),
+            plan_steps=ev.get("plan_steps"),
+            subagents=ev.get("subagents"),
+        )
+        win.user_ai_chat.upsert_task_tracker(ev, task_name=str(ev.get("command") or "SIYA Task"))
+
+    tm.subscribe(_on_ev)
+    try:
+        # 1. Animated status transitions + grouped agent activity
+        tid = "siya-anim-1"
+        tm.emit_event(task_id=tid, status="pending", current_action="queued", message="Queued")
+        card = win.user_ai_chat._trackers[tid]
+        assert "Waiting to start" in card.stage_lbl.text()
+        assert not card._anim_timer.isActive()
+
+        tm.emit_event(task_id=tid, status="starting", current_action="init", message="Starting")
+        assert "Starting task" in card.stage_lbl.text()
+        assert card._anim_timer.isActive()
+
+        tm.emit_event(
+            task_id=tid,
+            status="executing",
+            current_action="file_write",
+            subagents=["FilesDocumentsAgent", "ComputerOperatorAgent"],
+            plan_steps=[
+                {"subagent": "FilesDocumentsAgent", "action": "Creating project folder", "status": "completed", "result": "Folder ready"},
+                {"subagent": "FilesDocumentsAgent", "action": "Creating Project.txt", "status": "running"},
+                {"subagent": "ComputerOperatorAgent", "action": "Opening project folder", "status": "pending"},
+            ],
+            completed_count=1,
+            total_count=3,
+        )
+        assert "FilesDocumentsAgent is running" in card.stage_lbl.text()
+        assert card._anim_timer.isActive()
+        steps_txt = card.steps_lbl.text()
+        assert "FilesDocumentsAgent" in steps_txt
+        assert "ComputerOperatorAgent" in steps_txt
+        assert "Completed ✓" in steps_txt
+        assert "Running..." in steps_txt
+        assert "Pending" in steps_txt
+
+        tm.emit_event(task_id=tid, status="retrying", current_action="file_write", error="Retry #1")
+        assert "Retrying" in card.stage_lbl.text()
+        assert card._anim_timer.isActive()
+
+        # 2. Real SIYA AutonomousAIAgent creating folder + 3 files
+        folder = tmp_path / "Phase3Project"
+        f1 = folder / "Plan.txt"
+        f2 = folder / "Notes.txt"
+        f3 = folder / "Summary.txt"
+
+        class _LocalTestProvider(CloudLLMPlannerProvider):
+            async def generate_plan(
+                self,
+                goal: str,
+                safe_context: str = "",
+                language_mode: str = "Auto",
+                conversation_id: str | None = None,
+            ) -> ExecutionPlan:
+                return ExecutionPlan(
+                    plan_id="plan-3files",
+                    goal=goal,
+                    reply_lang="en-IN",
+                    spoken_reply="Created Phase3Project with 3 verified files.",
+                    steps=[
+                        PlannedStep(step_id="s1", action="create_folder", params={"path": str(folder)}, rationale="Create Phase3Project folder"),
+                        PlannedStep(step_id="s2", action="file_write", params={"path": str(f1), "content": "Plan v1"}, rationale="Create Plan.txt"),
+                        PlannedStep(step_id="s3", action="file_write", params={"path": str(f2), "content": "Notes v1"}, rationale="Create Notes.txt"),
+                        PlannedStep(step_id="s4", action="file_write", params={"path": str(f3), "content": "Summary v1"}, rationale="Create Summary.txt"),
+                    ],
+                )
+
+        agent = AutonomousAIAgent(svc.router, audit, provider=_LocalTestProvider(), task_manager=tm)
+
+        async def _approve_all(step) -> bool:
+            return True
+
+        res = await agent.run(
+            "Create Phase3Project with Plan.txt, Notes.txt, and Summary.txt",
+            approval_callback=_approve_all,
+        )
+        assert res.status == "complete"
+
+        ver = verify_task_completion(
+            expected_folders=[str(folder)],
+            expected_files=[str(f1), str(f2), str(f3)],
+            expected_contents={str(f1): "Plan v1", str(f2): "Notes v1", str(f3): "Summary v1"},
+        )
+        assert ver["verified"] is True
+        assert ver["status"] == "verified"
+
+        siya_tid = next(e["task_id"] for e in reversed(seen) if str(e.get("task_id") or "").startswith("siya-"))
+        art = StructuredTaskResult(
+            task_id=siya_tid,
+            command="Create Phase3Project with 3 files",
+            status="verified",
+            summary=res.spoken_reply,
+            files_created=[str(f1), str(f2), str(f3)],
+            verification_results=ver,
+        )
+        live_app.state.correction_engine.register_task(art)
+        win.user_ai_chat.attach_task_result(siya_tid, art.to_dict())
+
+        siya_card = win.user_ai_chat._trackers[siya_tid]
+        assert not siya_card._anim_timer.isActive()
+        assert "Completed" in siya_card.stage_lbl.text()
+
+        # Verify 3 View File buttons + Open Folder + Correct / Modify
+        btn_texts = [
+            siya_card.actions_row.itemAt(i).widget().text()
+            for i in range(siya_card.actions_row.count())
+            if isinstance(siya_card.actions_row.itemAt(i).widget(), QPushButton)
+        ]
+        assert sum(1 for t in btn_texts if t.startswith("View File")) == 3
+        assert any(t.startswith("Open Folder") for t in btn_texts)
+        assert any("Correct / Modify" in t for t in btn_texts)
+
+        # 3. Authenticated endpoints /api/task/view & /api/task/correct
+        assert client.post("/api/task/view", json={"action_type": "view_file", "target": str(f1), "dry_run": True}).status_code == 401
+        auth_headers = {"x-device-id": "desktop-local", "x-device-token": f"paired-{pairing_code}"}
+        r_view = client.post(
+            "/api/task/view",
+            json={"action_type": "view_file", "target": str(f1), "dry_run": True},
+            headers=auth_headers,
+        )
+        assert r_view.status_code == 200 and r_view.json()["opened"] is True
+
+        r_corr = client.post(
+            "/api/task/correct",
+            json={"task_id": siya_tid, "correction_request": "Rename Plan.txt to MasterPlan.txt", "new_name": "MasterPlan.txt"},
+            headers=auth_headers,
+        )
+        assert r_corr.status_code == 200
+        assert (folder / "MasterPlan.txt").exists()
+        assert (folder / ".mh_backups").exists()
+
+        # 4. Partial completion gate when a requested file is missing
+        ver_partial = verify_task_completion(
+            expected_folders=[str(folder)],
+            expected_files=[str(folder / "MasterPlan.txt"), str(f2), str(folder / "Missing.txt")],
+        )
+        assert ver_partial["verified"] is False
+        assert ver_partial["status"] == "partial"
+        assert str(folder / "Missing.txt") in ver_partial["missing_files"]
+
+        win.show()
+        app.processEvents()
+        shot_path = Path(r"C:\Users\hp\.gemini\antigravity\brain\26321ea9-6ce0-464c-b102-3b01c71f9efb\scratch\phase4_tracker_actions_evidence.png")
+        shot_path.parent.mkdir(parents=True, exist_ok=True)
+        win.grab().save(str(shot_path))
+        assert shot_path.exists() and shot_path.stat().st_size > 5000
+    finally:
+        tm.unsubscribe(_on_ev)
+        win.shutdown()
+        win.hide()
+        win.deleteLater()
+        app.processEvents()
+        del win
+        gc.collect()

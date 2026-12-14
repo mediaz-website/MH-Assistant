@@ -2375,8 +2375,51 @@ class MHDesktopWindow(QMainWindow):
             ag.resume()
         self.user_ai_chat.update_agent_activity("executing", "Resuming task from checkpoint...")
 
+    def _local_auth_headers(self) -> dict[str, str]:
+        pairing = getattr(self._bridge_thread, "pairing", None) if self._bridge_thread else None
+        code = pairing._active_code.pairing_code if (pairing and getattr(pairing, "_active_code", None)) else ""
+        return {
+            "x-device-id": "desktop-local",
+            "x-device-token": f"paired-{code}" if code else "",
+        }
+
+    def _register_task_artifact(self, art: Any) -> None:
+        if not hasattr(self, "_correction_engine") or self._correction_engine is None:
+            svc = self._bridge_thread.service if self._bridge_thread else getattr(self, "_fallback_agent_service", None)
+            if svc is not None:
+                from .task_lifecycle import CorrectionEngine
+
+                self._correction_engine = CorrectionEngine(svc.router)
+        if getattr(self, "_correction_engine", None) is not None:
+            self._correction_engine.register_task(art)
+        bridge_app = getattr(self._bridge_thread, "app", None) if self._bridge_thread else None
+        if bridge_app is not None and hasattr(bridge_app.state, "correction_engine"):
+            bridge_app.state.correction_engine.register_task(art)
+
     def _handle_view_action(self, action_type: str, target: str) -> None:
         from .task_lifecycle import ViewActionHandler
+
+        bridge_app = getattr(self._bridge_thread, "app", None) if self._bridge_thread else None
+        if self._bridge_thread is not None and self._bridge_thread.isRunning() and bridge_app is not None:
+            port = getattr(self._bridge_thread, "port", 8765)
+            headers = self._local_auth_headers()
+            if headers.get("x-device-token"):
+                try:
+                    import httpx
+
+                    resp = httpx.post(
+                        f"http://127.0.0.1:{port}/api/task/view",
+                        json={"action_type": action_type, "target": target, "dry_run": False},
+                        headers=headers,
+                        timeout=8.0,
+                    )
+                    if resp.status_code >= 400:
+                        detail = resp.json().get("detail", resp.text) if resp.headers.get("content-type", "").startswith("application/json") else resp.text
+                        raise RuntimeError(detail)
+                    return
+                except Exception as exc:  # noqa: BLE001
+                    self._append_user_chat_msg("ai", f"Could not open output: {exc}")
+                    return
 
         svc = self._bridge_thread.service if self._bridge_thread else getattr(self, "_fallback_agent_service", None)
         if svc is None:
@@ -2390,7 +2433,10 @@ class MHDesktopWindow(QMainWindow):
         from PySide6.QtWidgets import QInputDialog
 
         eng = getattr(self, "_correction_engine", None)
-        if eng is None or task_id not in eng.records:
+        bridge_app = getattr(self._bridge_thread, "app", None) if self._bridge_thread else None
+        bridge_eng = getattr(bridge_app.state, "correction_engine", None) if bridge_app is not None else None
+        has_record = (eng is not None and task_id in eng.records) or (bridge_eng is not None and task_id in bridge_eng.records)
+        if not has_record:
             self._append_user_chat_msg("ai", "Original task context not found for correction.")
             return
         text, ok = QInputDialog.getText(
@@ -2401,13 +2447,47 @@ class MHDesktopWindow(QMainWindow):
         if not ok or not text.strip():
             return
         req = text.strip()
+        new_name = req if "." in req and " " not in req else ""
+        new_content = "" if new_name else req
+
+        if self._bridge_thread is not None and self._bridge_thread.isRunning() and bridge_app is not None:
+            port = getattr(self._bridge_thread, "port", 8765)
+            headers = self._local_auth_headers()
+            if headers.get("x-device-token"):
+                try:
+                    import httpx
+
+                    resp = httpx.post(
+                        f"http://127.0.0.1:{port}/api/task/correct",
+                        json={
+                            "task_id": task_id,
+                            "correction_request": req,
+                            "new_name": new_name,
+                            "new_content": new_content,
+                        },
+                        headers=headers,
+                        timeout=12.0,
+                    )
+                    if resp.status_code >= 400:
+                        detail = resp.json().get("detail", resp.text) if resp.headers.get("content-type", "").startswith("application/json") else resp.text
+                        raise RuntimeError(detail)
+                    art = resp.json().get("result_artifact") or {}
+                    self.user_ai_chat.attach_task_result(task_id, art)
+                    self._append_user_chat_msg("ai", str(art.get("summary") or "Updated."))
+                    return
+                except Exception as exc:  # noqa: BLE001
+                    self._append_user_chat_msg("ai", f"Correction failed: {exc}")
+                    return
+
+        if eng is None or task_id not in eng.records:
+            self._append_user_chat_msg("ai", "Original task context not found for correction.")
+            return
         try:
-            new_name = req if "." in req and " " not in req else ""
             updated = eng.apply_correction(
                 task_id,
                 correction_request=req,
                 new_name=new_name,
-                new_content="" if new_name else req,
+                new_content=new_content,
             )
             art = updated.to_dict()
             self.user_ai_chat.attach_task_result(task_id, art)
@@ -2544,7 +2624,7 @@ class MHDesktopWindow(QMainWindow):
                                 files_created=created,
                                 verification_results={"verified": deliv.verified, "specialists_used": deliv.specialists_used},
                             )
-                            self._correction_engine.register_task(art)
+                            self._register_task_artifact(art)
                             last_artifact = art.to_dict()
                             self._last_task_artifact = art
                             if deliv.verified:
@@ -2585,7 +2665,7 @@ class MHDesktopWindow(QMainWindow):
                                     files_created=created,
                                     verification_results={"verified": True},
                                 )
-                                self._correction_engine.register_task(art)
+                                self._register_task_artifact(art)
                                 last_artifact = art.to_dict()
                                 self._last_task_artifact = art
                                 task_mgr.emit_event(task_id=ctx.task_id, status="verified", current_action="complete", progress=100, message=art.summary, subagents=["LocalActionEngine"])
@@ -2639,17 +2719,64 @@ class MHDesktopWindow(QMainWindow):
                             for r in res.results
                             if isinstance(r.data, dict) and r.data.get("path")
                         ]
+                        from .task_lifecycle import verify_task_completion
+
+                        exp_folders: list[str] = []
+                        exp_files: list[str] = []
+                        exp_contents: dict[str, str] = {}
+                        if getattr(res, "plan", None) is not None:
+                            for st in res.plan.steps:
+                                p_val = str((st.params or {}).get("path") or "").strip()
+                                if not p_val:
+                                    continue
+                                resolved_p = str(active_svc.router._resolve_user_path(p_val))
+                                if st.action in {"create_folder", "mkdir"}:
+                                    exp_folders.append(resolved_p)
+                                elif st.action in {"file_write", "create_file"}:
+                                    exp_files.append(resolved_p)
+                                    c_val = str((st.params or {}).get("content") or "")
+                                    if c_val:
+                                        exp_contents[resolved_p] = c_val
+                                elif st.action == "run_skill" and str((st.params or {}).get("skill_name") or "") in {"create_docx", "create_xlsx", "create_pptx", "create_pdf"}:
+                                    exp_files.append(resolved_p)
+                        ver = verify_task_completion(
+                            expected_folders=exp_folders,
+                            expected_files=exp_files or created_files,
+                            expected_contents=exp_contents,
+                        )
+                        verified_files = [f for f in (ver.get("verified_files") or created_files) if Path(f).exists()]
+                        final_status = "verified" if (res.status == "complete" and ver["verified"]) else (ver["status"] if (exp_folders or exp_files) and not ver["verified"] else res.status)
+                        warnings_list: list[str] = []
+                        if not ver["verified"]:
+                            if ver["missing_folders"]:
+                                warnings_list.append(f"Missing folders: {', '.join(ver['missing_folders'])}")
+                            if ver["missing_files"]:
+                                warnings_list.append(f"Missing files: {', '.join(ver['missing_files'])}")
+                            if ver["content_mismatches"]:
+                                warnings_list.append(f"Content mismatch: {', '.join(ver['content_mismatches'])}")
+                            task_mgr.emit_event(
+                                task_id=str(siya_tid),
+                                status=final_status,
+                                current_action="verify",
+                                progress=100,
+                                message="; ".join(warnings_list),
+                                error="; ".join(warnings_list),
+                                subagents=res.subagents_used,
+                            )
                         art = StructuredTaskResult(
                             task_id=str(siya_tid),
                             command=q,
-                            status="verified" if res.status == "complete" else res.status,
+                            status=final_status,
                             summary=res.spoken_reply or "Done.",
-                            files_created=created_files,
-                            verification_results={"verified": res.quality_verified, "specialists_used": res.subagents_used},
+                            files_created=verified_files,
+                            warnings=warnings_list,
+                            verification_results={"verified": res.quality_verified and ver["verified"], "specialists_used": res.subagents_used, **ver},
                         )
-                        self._correction_engine.register_task(art)
+                        self._register_task_artifact(art)
                         last_artifact = art.to_dict()
                         self._last_task_artifact = art
+                        if warnings_list:
+                            return f"{res.spoken_reply or 'Partial completion.'}\nVerification warnings: {'; '.join(warnings_list)}"
                         return res.spoken_reply or "Done."
                     finally:
                         task_mgr.unsubscribe(_on_live_event)
@@ -3440,6 +3567,10 @@ class MHDesktopWindow(QMainWindow):
 
     def shutdown(self) -> None:
         """Cleanly stop background timers, bridge thread, tray icon, and local IPC server."""
+        if hasattr(self, "user_ai_chat") and hasattr(self.user_ai_chat, "_trackers"):
+            for card in list(self.user_ai_chat._trackers.values()):
+                if hasattr(card, "stop_animation"):
+                    card.stop_animation()
         for timer in self.findChildren(QTimer):
             timer.stop()
         if hasattr(self, "_activation_server"):

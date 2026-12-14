@@ -2,7 +2,7 @@
 
 **Audit Date:** 2026-12-14  
 **Repository:** c:\Antigravity projects\mh-computer-assistant  
-**Verified Baseline:** `81 passed, 1 warning in 72.01s`, `FULL_EXIT=0`
+**Verified Baseline:** `6 passed` (targeted Phase 4 tracker/actions/multi-agent), `84 passed, 3 failed, 1 warning in 35.32s` (full suite)
 
 ---
 
@@ -28,7 +28,7 @@
 ---
 
 ## 2. Automated Test & Real Desktop Acceptance Evidence
-- **Phase 4 E2E + SIYA Inline Tracker & Sidebar Fix (`test_phase4_multi_agent_e2e.py`, `test_phase4_chat_progress_fix.py`):** `5 passed` (`UI_EXIT=0`; inline `_TaskTrackerCard` with `QProgressBar`, `siya-*` unified `TaskManager` events, compact Right Sidebar, View & Correction buttons, and screenshot evidence verified; `APP_VERSION = "2.30"`).
-- **Phase 3 E2E (`test_phase3_e2e_workflows.py`):** `8 passed in 9.03s`
-- **Full Regression Suite (`pytest -q`):** **`84 passed, 1 failed, 1 warning in 85.11s`** (`test_real_desktop_capture.py::test_real_mss_and_imagegrab_capture_active_desktop` failed with `OSError: screen grab failed` on locked/inactive Windows display).
+- **Phase 4 E2E + Live Tracker & Result Actions Fix (`test_phase4_multi_agent_e2e.py`, `test_phase4_chat_progress_fix.py`):** `6 passed, 1 warning in 10.11s` (`exit code 0`; animated `_TaskTrackerCard` status transitions, grouped specialist agent steps, real `AutonomousAIAgent` 3-file execution, `verify_task_completion` partial-completion gate, authenticated `/api/task/view` & `/api/task/correct`, and `APP_VERSION = "2.30"`).
+- **Phase 3 E2E (`test_phase3_e2e_workflows.py`):** `8 passed`
+- **Full Regression Suite (`pytest -q`):** **`84 passed, 3 failed, 1 warning in 35.32s`** (all 3 failures in `tests/integration/test_real_desktop_capture.py` due to `getcolors(maxcolors=4096)` returning `None` -> `0` distinct colors on active live desktop frames).
 - **Real Desktop Acceptance Audit (2026-12-14):** Tasks 1, 2, 3, 4, 5 (Library OOXML/PDF), 7, 9, 10 **Real Desktop Verified** (Chrome launch, `os.startfile` View, Correction + `.mh_backups` backup, `pytest` coding run, real screenshot `52,426 B`); Task 6 Playwright DOM navigation **Blocked** (`ms-playwright` browser binary not installed); Native MS Office & Adobe apps **Blocked** (not installed on laptop).

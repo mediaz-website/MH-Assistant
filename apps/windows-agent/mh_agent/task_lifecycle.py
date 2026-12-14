@@ -229,3 +229,56 @@ class CorrectionEngine:
             }
         )
         return rec
+
+
+def verify_task_completion(
+    expected_folders: list[str] | None = None,
+    expected_files: list[str] | None = None,
+    expected_contents: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Verify all expected folders, files, and optional content substrings actually exist on disk."""
+    missing_folders: list[str] = []
+    missing_files: list[str] = []
+    content_mismatches: list[str] = []
+    verified_files: list[str] = []
+
+    for folder in expected_folders or []:
+        p = Path(folder)
+        if not p.exists() or not p.is_dir():
+            missing_folders.append(str(p))
+
+    for fpath in expected_files or []:
+        p = Path(fpath)
+        if not p.exists() or not p.is_file():
+            missing_files.append(str(p))
+        else:
+            verified_files.append(str(p))
+
+    for fpath, expected_sub in (expected_contents or {}).items():
+        p = Path(fpath)
+        if not p.exists() or not p.is_file():
+            if str(p) not in missing_files:
+                missing_files.append(str(p))
+            continue
+        try:
+            text = p.read_text(encoding="utf-8", errors="replace")
+            if expected_sub and expected_sub not in text:
+                content_mismatches.append(str(p))
+        except OSError:
+            content_mismatches.append(str(p))
+
+    has_missing = bool(missing_folders or missing_files or content_mismatches)
+    if not has_missing:
+        status = "verified"
+    elif verified_files or (expected_folders and len(missing_folders) < len(expected_folders)):
+        status = "partial"
+    else:
+        status = "failed"
+    return {
+        "verified": not has_missing,
+        "status": status,
+        "missing_folders": missing_folders,
+        "missing_files": missing_files,
+        "content_mismatches": content_mismatches,
+        "verified_files": verified_files,
+    }
