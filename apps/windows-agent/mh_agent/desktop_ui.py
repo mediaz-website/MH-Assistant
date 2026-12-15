@@ -3037,6 +3037,8 @@ class MHDesktopWindow(QMainWindow):
                                 warnings_list.append(f"Missing files: {', '.join(ver['missing_files'])}")
                             if ver["content_mismatches"]:
                                 warnings_list.append(f"Content mismatch: {', '.join(ver['content_mismatches'])}")
+                            if ver.get("unexpected_items"):
+                                warnings_list.append(f"Unexpected items: {', '.join(ver['unexpected_items'])}")
                             done_cnt = sum(1 for s in (res.plan_steps or []) if str(s.get("status") or "").lower() in {"completed", "verified"})
                             task_mgr.emit_event(
                                 task_id=str(siya_tid),

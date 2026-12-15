@@ -845,7 +845,15 @@ class MainAgentCoordinator:
             path_resolver=(router._resolve_user_path if router is not None else None),
         )
         if not ver["verified"]:
-            missing_note = f"Missing outputs: {', '.join([*ver['missing_folders'], *ver['missing_files']])}"
+            parts_note: list[str] = []
+            missing_list = [*ver["missing_folders"], *ver["missing_files"]]
+            if missing_list:
+                parts_note.append(f"Missing outputs: {', '.join(missing_list)}")
+            if ver.get("content_mismatches"):
+                parts_note.append(f"Content mismatch: {', '.join(ver['content_mismatches'])}")
+            if ver.get("unexpected_items"):
+                parts_note.append(f"Unexpected items: {', '.join(ver['unexpected_items'])}")
+            missing_note = "; ".join(parts_note) or "Verification failed."
             self._emit(
                 tid,
                 "partial",

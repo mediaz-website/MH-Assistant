@@ -217,3 +217,84 @@ async def test_verify_rejects_wrong_parent_even_when_subtasks_succeed(tmp_path: 
     assert deliv.status in {"partial", "failed"}
     assert "Documents" in deliv.summary
 
+
+@pytest.mark.anyio
+async def test_quoted_folder_words_do_not_create_extra_nested_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_home = tmp_path / "home"
+    (fake_home / "Desktop").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    router, _audit = _make_router(fake_home / "Desktop")
+    coord = MainAgentCoordinator(LocalActionEngine(router), task_manager=TaskManager())
+
+    goal = (
+        "Mere Desktop par MH_Nested_Test folder banao. "
+        "Iske andar Documents naam ka subfolder banao. "
+        'Documents ke andar Test.txt file create karo aur ismein exactly "Nested folder verification successful" likho. '
+        "File ko read karke exact content verify karo. "
+        "Final mein folder structure aur file ka actual path verify karke View File aur Open Folder actions do."
+    )
+    subtasks = coord.decompose_goal(goal)
+    folder_paths = [s.params["path"] for s in subtasks if s.action == "create_folder"]
+    assert folder_paths == ["Desktop/MH_Nested_Test", "Desktop/MH_Nested_Test/Documents"]
+
+    deliv = await coord.execute_objective(goal, subtasks=subtasks)
+    assert deliv.status == "completed"
+    assert deliv.verified is True
+
+    docs_dir = fake_home / "Desktop" / "MH_Nested_Test" / "Documents"
+    assert not (docs_dir / "Nested").exists()
+    assert sorted(p.name for p in docs_dir.iterdir()) == ["Test.txt"]
+    assert (docs_dir / "Test.txt").read_text(encoding="utf-8") == "Nested folder verification successful"
+
+
+@pytest.mark.anyio
+async def test_quoted_arbitrary_folder_words_remain_content_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_home = tmp_path / "home"
+    (fake_home / "Desktop").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    router, _audit = _make_router(fake_home / "Desktop")
+    coord = MainAgentCoordinator(LocalActionEngine(router), task_manager=TaskManager())
+
+    goal = (
+        "Mere Desktop par Clean_Project folder banao. "
+        'Iske andar Notes.txt file create karo aur usmein "Alpha folder and Beta subfolder created" likho.'
+    )
+    subtasks = coord.decompose_goal(goal)
+    assert [s.params["path"] for s in subtasks if s.action == "create_folder"] == ["Desktop/Clean_Project"]
+    deliv = await coord.execute_objective(goal, subtasks=subtasks)
+    assert deliv.verified is True
+    proj = fake_home / "Desktop" / "Clean_Project"
+    assert not (proj / "Alpha").exists()
+    assert not (proj / "Beta").exists()
+    assert (proj / "Notes.txt").read_text(encoding="utf-8") == "Alpha folder and Beta subfolder created"
+
+
+@pytest.mark.anyio
+async def test_strict_no_extras_rejects_unrequested_folder_even_if_6_of_6_succeed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_home = tmp_path / "home"
+    (fake_home / "Desktop").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    router, _audit = _make_router(fake_home / "Desktop")
+    coord = MainAgentCoordinator(LocalActionEngine(router), task_manager=TaskManager())
+
+    goal = (
+        "Mere Desktop par Strict_Test folder banao. "
+        "Iske andar Documents naam ka subfolder banao. "
+        'Documents ke andar Test.txt file create karo aur usmein "Exact only" likho. '
+        "No extra folders or files."
+    )
+    subtasks = [
+        SubtaskSpec(subtask_id="sub-1", specialist="FilesDocumentsAgent", action="create_folder", params={"path": "Desktop/Strict_Test"}),
+        SubtaskSpec(subtask_id="sub-2", specialist="FilesDocumentsAgent", action="create_folder", params={"path": "Desktop/Strict_Test/Documents"}, dependencies=["sub-1"]),
+        SubtaskSpec(subtask_id="sub-3", specialist="FilesDocumentsAgent", action="create_folder", params={"path": "Desktop/Strict_Test/Documents/Nested"}, dependencies=["sub-2"]),
+        SubtaskSpec(subtask_id="sub-write-1", specialist="FilesDocumentsAgent", action="file_write", params={"path": "Desktop/Strict_Test/Documents/Test.txt", "content": "Exact only"}, dependencies=["sub-2"]),
+    ]
+    deliv = await coord.execute_objective(goal, subtasks=subtasks)
+    assert deliv.verified is False
+    assert deliv.status == "partial"
+    assert "Nested" in deliv.summary
+
+
