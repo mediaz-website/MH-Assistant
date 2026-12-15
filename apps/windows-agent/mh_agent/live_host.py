@@ -1659,6 +1659,138 @@ def build_live_host_app(
         peer = rmgr.grant_access(target_id, str(payload.get("device_name") or target_id), perm)
         return {"ok": True, "device_id": peer.device_id, "permission": peer.permission.value}
 
+    @app.get("/api/capabilities")
+    async def list_capabilities(
+        x_device_id: str | None = Header(default=None),
+        x_device_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if not verify_or_enroll(x_device_id or "", x_device_token or ""):
+            raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
+        return main_coordinator.capability_registry.discover()
+
+    @app.get("/api/models/usage")
+    async def list_model_usage(
+        limit: int = 50,
+        x_device_id: str | None = Header(default=None),
+        x_device_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if not verify_or_enroll(x_device_id or "", x_device_token or ""):
+            raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
+        from .persistence import get_operator_db
+        return {"usage": get_operator_db().list_model_usage(limit=limit)}
+
+    @app.get("/api/kb/list")
+    async def kb_list(
+        x_device_id: str | None = Header(default=None),
+        x_device_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if not verify_or_enroll(x_device_id or "", x_device_token or ""):
+            raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
+        return {"knowledge_bases": main_coordinator.knowledge_base.list_kbs()}
+
+    @app.post("/api/kb/create")
+    async def kb_create(
+        payload: dict[str, Any],
+        x_device_id: str | None = Header(default=None),
+        x_device_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if not verify_or_enroll(x_device_id or "", x_device_token or ""):
+            raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
+        name = str(payload.get("name") or "").strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="Missing KB name.")
+        return main_coordinator.knowledge_base.create_kb(
+            name=name,
+            category=str(payload.get("category") or "custom"),
+            description=str(payload.get("description") or ""),
+        )
+
+    @app.post("/api/kb/toggle")
+    async def kb_toggle(
+        payload: dict[str, Any],
+        x_device_id: str | None = Header(default=None),
+        x_device_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if not verify_or_enroll(x_device_id or "", x_device_token or ""):
+            raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
+        kb_id = str(payload.get("kb_id") or "").strip()
+        enabled = bool(payload.get("enabled", True))
+        main_coordinator.knowledge_base.set_kb_enabled(kb_id, enabled)
+        return {"ok": True, "kb_id": kb_id, "enabled": enabled}
+
+    @app.get("/api/kb/documents")
+    async def kb_documents(
+        kb_id: str | None = None,
+        x_device_id: str | None = Header(default=None),
+        x_device_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if not verify_or_enroll(x_device_id or "", x_device_token or ""):
+            raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
+        return {"documents": main_coordinator.knowledge_base.list_documents(kb_id=kb_id)}
+
+    @app.post("/api/kb/ingest-file")
+    async def kb_ingest_file(
+        payload: dict[str, Any],
+        x_device_id: str | None = Header(default=None),
+        x_device_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if not verify_or_enroll(x_device_id or "", x_device_token or ""):
+            raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
+        kb_id = str(payload.get("kb_id") or "kb-personal")
+        fpath = str(payload.get("path") or "").strip()
+        if not fpath:
+            raise HTTPException(status_code=400, detail="Missing path.")
+        try:
+            return main_coordinator.knowledge_base.ingest_file(
+                kb_id,
+                fpath,
+                tags=list(payload.get("tags") or []),
+                title=payload.get("title"),
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/kb/ingest-url")
+    async def kb_ingest_url(
+        payload: dict[str, Any],
+        x_device_id: str | None = Header(default=None),
+        x_device_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if not verify_or_enroll(x_device_id or "", x_device_token or ""):
+            raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
+        kb_id = str(payload.get("kb_id") or "kb-personal")
+        url = str(payload.get("url") or "").strip()
+        if not url:
+            raise HTTPException(status_code=400, detail="Missing url.")
+        try:
+            return main_coordinator.knowledge_base.ingest_url(kb_id, url, title=payload.get("title"))
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/kb/search")
+    async def kb_search(
+        q: str,
+        kb_id: str | None = None,
+        top_k: int = 5,
+        x_device_id: str | None = Header(default=None),
+        x_device_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if not verify_or_enroll(x_device_id or "", x_device_token or ""):
+            raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
+        hits = main_coordinator.knowledge_base.search(q, kb_ids=[kb_id] if kb_id else None, top_k=top_k)
+        return {"query": q, "hits": hits}
+
+    @app.delete("/api/kb/document/{doc_id}")
+    async def kb_delete_doc(
+        doc_id: str,
+        x_device_id: str | None = Header(default=None),
+        x_device_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if not verify_or_enroll(x_device_id or "", x_device_token or ""):
+            raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
+        main_coordinator.knowledge_base.delete_document(doc_id)
+        return {"ok": True, "deleted": doc_id}
+
     @app.get("/api/memory/inspect")
     async def memory_inspect(
         category: str | None = None,

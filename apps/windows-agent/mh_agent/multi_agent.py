@@ -211,7 +211,18 @@ class MainAgentCoordinator:
         self.task_manager = task_manager
         self.memory_engine = memory_engine
         from .recovery_engine import RecoveryAndVerificationEngine
+        from .capability_registry import CapabilityRegistry
+        from .knowledge_base import PersonalKnowledgeBase
+        from .model_router import MultiModelRouter
+        from .research_engine import AutonomousResearchEngine
         self.recovery_engine = RecoveryAndVerificationEngine()
+        self.capability_registry = CapabilityRegistry()
+        self.knowledge_base = PersonalKnowledgeBase()
+        self.model_router = MultiModelRouter()
+        self.research_engine = AutonomousResearchEngine(
+            kb=self.knowledge_base,
+            capability_registry=self.capability_registry,
+        )
         self._cancel_ids: set[str] = set()
         self.workers: dict[str, SpecialistWorker] = {
             name: SpecialistWorker(prof, local_engine)
@@ -790,6 +801,20 @@ class MainAgentCoordinator:
         tid = task_id or f"coord-{uuid.uuid4().hex[:10]}"
         self._emit(tid, "pending", "receive_task", 5, f"Task received: {brief.goal}")
         if not subtasks:
+            # Unknown-task research: check Personal Knowledge Base & public docs before asking user
+            dossier = self.research_engine.investigate(brief.goal, allow_web=False)
+            if dossier.known_facts or dossier.researched_facts:
+                facts_txt = "\n".join(
+                    dossier.known_facts[:3] + [f"{r['source']}: {r['summary']}" for r in dossier.researched_facts[:2]]
+                )
+                self._emit(tid, "completed", "research_knowledge", 100, facts_txt)
+                return CoordinatorDeliverable(
+                    task_id=tid,
+                    status="completed",
+                    summary=facts_txt,
+                    specialists_used=["ResearchAgent", "KnowledgeManagementAgent"],
+                    verified=True,
+                )
             self._emit(tid, "waiting_for_user", "clarify", 15, "Clarification needed.")
             return CoordinatorDeliverable(
                 task_id=tid,

@@ -511,3 +511,19 @@ def register_phase3_skills(skills_registry: Any, operator: ComputerOperator) -> 
     skills_registry.register("inspect_pdf", _skill_inspect_pdf)
     skills_registry.register("read_pdf", _skill_inspect_pdf)
     skills_registry.register("run_project_tests", _skill_run_project_tests)
+
+
+def observe_after_action(action: str, *, target: str = "") -> dict[str, Any]:
+    """Observe active foreground UI/window state after a GUI or application action."""
+    obs: dict[str, Any] = {"action": action, "target": target, "observed": False, "active_window": "", "elements_count": 0}
+    try:
+        from .ui_automation import inspect_foreground_ui
+
+        ui = inspect_foreground_ui(max_elements=25)
+        if isinstance(ui, dict):
+            obs["active_window"] = str(ui.get("window_title") or ui.get("title") or "")
+            obs["elements_count"] = len(ui.get("elements") or [])
+            obs["observed"] = bool(obs["active_window"] or obs["elements_count"] > 0)
+    except Exception:
+        pass
+    return obs

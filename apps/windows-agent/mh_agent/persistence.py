@@ -116,7 +116,81 @@ class OperatorDatabase:
                     created_at REAL NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_recovery_task ON recovery_history(task_id, created_at);
+
+                CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    applied_at REAL NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS knowledge_bases (
+                    kb_id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT 'general',
+                    description TEXT NOT NULL DEFAULT '',
+                    user_id TEXT NOT NULL DEFAULT 'default',
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    created_at REAL NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS knowledge_documents (
+                    doc_id TEXT PRIMARY KEY,
+                    kb_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    source_type TEXT NOT NULL,
+                    source_ref TEXT NOT NULL,
+                    mime_type TEXT NOT NULL DEFAULT '',
+                    size_bytes INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'indexed',
+                    tags_json TEXT NOT NULL DEFAULT '[]',
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_kb_docs_kb ON knowledge_documents(kb_id, updated_at);
+
+                CREATE TABLE IF NOT EXISTS knowledge_chunks (
+                    chunk_id TEXT PRIMARY KEY,
+                    doc_id TEXT NOT NULL,
+                    kb_id TEXT NOT NULL,
+                    chunk_index INTEGER NOT NULL,
+                    content TEXT NOT NULL,
+                    source_ref TEXT NOT NULL,
+                    created_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_kb_chunks_kb ON knowledge_chunks(kb_id, doc_id);
+
+                CREATE TABLE IF NOT EXISTS model_usage_logs (
+                    id TEXT PRIMARY KEY,
+                    task_id TEXT NOT NULL,
+                    provider TEXT NOT NULL,
+                    model_id TEXT NOT NULL,
+                    tier TEXT NOT NULL,
+                    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                    completion_tokens INTEGER NOT NULL DEFAULT 0,
+                    total_tokens INTEGER NOT NULL DEFAULT 0,
+                    estimated_cost_usd REAL NOT NULL DEFAULT 0.0,
+                    success INTEGER NOT NULL DEFAULT 1,
+                    latency_ms REAL NOT NULL DEFAULT 0.0,
+                    created_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_model_usage_task ON model_usage_logs(task_id, created_at);
+
+                CREATE TABLE IF NOT EXISTS approvals_history (
+                    approval_id TEXT PRIMARY KEY,
+                    task_id TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    risk_level TEXT NOT NULL,
+                    decision TEXT NOT NULL,
+                    decided_by TEXT NOT NULL DEFAULT 'user',
+                    created_at REAL NOT NULL
+                );
                 """
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, name, applied_at) VALUES (1, 'ultimate_agentic_v1', ?)",
+                (time.time(),),
             )
 
     def upsert_task(self, task: dict[str, Any]) -> None:
@@ -442,6 +516,212 @@ class OperatorDatabase:
             d["recovered"] = bool(d.get("recovered"))
             out.append(d)
         return out
+
+    # ---------------- Knowledge Base & Model Usage Persistence ----------------
+    def create_kb(
+        self,
+        *,
+        kb_id: str,
+        name: str,
+        category: str = "general",
+        description: str = "",
+        user_id: str = "default",
+        enabled: bool = True,
+    ) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO knowledge_bases (kb_id, name, category, description, user_id, enabled, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (kb_id, name, category, description, user_id, 1 if enabled else 0, time.time()),
+            )
+
+    def list_kbs(self, *, user_id: str = "default") -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM knowledge_bases WHERE user_id=? ORDER BY created_at ASC",
+                (user_id,),
+            ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["enabled"] = bool(d.get("enabled"))
+            out.append(d)
+        return out
+
+    def toggle_kb(self, kb_id: str, enabled: bool) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("UPDATE knowledge_bases SET enabled=? WHERE kb_id=?", (1 if enabled else 0, kb_id))
+
+    def upsert_kb_document(
+        self,
+        *,
+        doc_id: str,
+        kb_id: str,
+        title: str,
+        source_type: str,
+        source_ref: str,
+        mime_type: str = "",
+        size_bytes: int = 0,
+        status: str = "indexed",
+        tags: list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> None:
+        now = time.time()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO knowledge_documents
+                    (doc_id, kb_id, title, source_type, source_ref, mime_type, size_bytes, status, tags_json, metadata_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(doc_id) DO UPDATE SET
+                    title=excluded.title, status=excluded.status, tags_json=excluded.tags_json,
+                    metadata_json=excluded.metadata_json, updated_at=excluded.updated_at
+                """,
+                (
+                    doc_id, kb_id, title, source_type, source_ref, mime_type, int(size_bytes),
+                    status, json.dumps(tags or []), json.dumps(metadata or {}, default=str), now, now,
+                ),
+            )
+
+    def list_kb_documents(self, kb_id: str | None = None) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            if kb_id:
+                rows = conn.execute(
+                    "SELECT * FROM knowledge_documents WHERE kb_id=? ORDER BY updated_at DESC",
+                    (kb_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM knowledge_documents ORDER BY updated_at DESC").fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["tags"] = json.loads(d.pop("tags_json", "[]") or "[]")
+            d["metadata"] = json.loads(d.pop("metadata_json", "{}") or "{}")
+            out.append(d)
+        return out
+
+    def delete_kb_document(self, doc_id: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM knowledge_chunks WHERE doc_id=?", (doc_id,))
+            conn.execute("DELETE FROM knowledge_documents WHERE doc_id=?", (doc_id,))
+
+    def replace_kb_chunks(self, doc_id: str, kb_id: str, chunks: list[dict[str, Any]]) -> None:
+        now = time.time()
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM knowledge_chunks WHERE doc_id=?", (doc_id,))
+            for idx, ch in enumerate(chunks):
+                conn.execute(
+                    """
+                    INSERT INTO knowledge_chunks (chunk_id, doc_id, kb_id, chunk_index, content, source_ref, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(ch.get("chunk_id") or f"{doc_id}-c{idx}"),
+                        doc_id,
+                        kb_id,
+                        idx,
+                        str(ch.get("content") or ""),
+                        str(ch.get("source_ref") or ""),
+                        now,
+                    ),
+                )
+
+    def fetch_kb_chunks(self, kb_ids: list[str] | None = None) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            if kb_ids:
+                placeholders = ",".join("?" for _ in kb_ids)
+                rows = conn.execute(
+                    f"""
+                    SELECT c.*, d.title, b.name AS kb_name
+                    FROM knowledge_chunks c
+                    JOIN knowledge_documents d ON c.doc_id = d.doc_id
+                    JOIN knowledge_bases b ON c.kb_id = b.kb_id
+                    WHERE b.enabled=1 AND c.kb_id IN ({placeholders})
+                    """,
+                    tuple(kb_ids),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT c.*, d.title, b.name AS kb_name
+                    FROM knowledge_chunks c
+                    JOIN knowledge_documents d ON c.doc_id = d.doc_id
+                    JOIN knowledge_bases b ON c.kb_id = b.kb_id
+                    WHERE b.enabled=1
+                    """
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def record_model_usage(
+        self,
+        *,
+        task_id: str,
+        provider: str,
+        model_id: str,
+        tier: str,
+        prompt_tokens: int,
+        completion_tokens: int,
+        total_tokens: int,
+        estimated_cost_usd: float,
+        success: bool,
+        latency_ms: float = 0.0,
+        **_: Any,
+    ) -> None:
+        import uuid as _uuid
+
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO model_usage_logs
+                    (id, task_id, provider, model_id, tier, prompt_tokens, completion_tokens, total_tokens, estimated_cost_usd, success, latency_ms, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    f"mu-{_uuid.uuid4().hex[:10]}",
+                    str(task_id),
+                    str(provider),
+                    str(model_id),
+                    str(tier),
+                    int(prompt_tokens),
+                    int(completion_tokens),
+                    int(total_tokens),
+                    float(estimated_cost_usd),
+                    1 if success else 0,
+                    float(latency_ms),
+                    time.time(),
+                ),
+            )
+
+    def list_model_usage(self, limit: int = 50) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM model_usage_logs ORDER BY created_at DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def record_approval_decision(
+        self,
+        *,
+        approval_id: str,
+        task_id: str,
+        action: str,
+        reason: str,
+        risk_level: str,
+        decision: str,
+        decided_by: str = "user",
+    ) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO approvals_history
+                    (approval_id, task_id, action, reason, risk_level, decision, decided_by, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (approval_id, task_id, action, reason, risk_level, decision, decided_by, time.time()),
+            )
 
 
 _SHARED_DB: OperatorDatabase | None = None

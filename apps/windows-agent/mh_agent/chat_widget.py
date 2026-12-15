@@ -948,3 +948,84 @@ class ChatSectionWidget(QWidget):
             self._plan_logs_box,
         ):
             target_layout.addWidget(w)
+
+    def attach_approval_card(
+        self,
+        *,
+        approval_id: str,
+        action_name: str,
+        reason: str,
+        changes: str,
+        risk: str,
+        on_decision: Any = None,
+    ) -> QFrame:
+        """Render an inline in-chat approval card with Approve / Deny buttons."""
+        card = QFrame(self._container)
+        card.setStyleSheet(
+            "QFrame { background:#18141E; border:1px solid #F59E0B; border-radius:10px; padding:10px; }"
+        )
+        lay = QVBoxLayout(card)
+        lay.setSpacing(6)
+        title = QLabel(f"Approval Required: {action_name}  [{risk}]", card)
+        title.setStyleSheet("color:#FCD34D; font-weight:700; font-size:13px;")
+        body = QLabel(f"Reason: {reason}\nChanges: {changes}", card)
+        body.setWordWrap(True)
+        body.setStyleSheet("color:#E5E7EB; font-size:12px;")
+        lay.addWidget(title)
+        lay.addWidget(body)
+        btn_row = QHBoxLayout()
+        btn_app = QPushButton("Approve", card)
+        btn_den = QPushButton("Deny", card)
+        btn_app.setStyleSheet("background:#10B981; color:#0B0F17; font-weight:700; padding:6px 12px; border-radius:6px;")
+        btn_den.setStyleSheet("background:#EF4444; color:#FFF; font-weight:700; padding:6px 12px; border-radius:6px;")
+        status_lbl = QLabel("", card)
+        status_lbl.setStyleSheet("color:#9CA3AF; font-size:11px;")
+
+        def _decide(ok: bool) -> None:
+            btn_app.setEnabled(False)
+            btn_den.setEnabled(False)
+            status_lbl.setText("Approved ✓" if ok else "Denied ✕")
+            if callable(on_decision):
+                on_decision(approval_id, ok)
+
+        btn_app.clicked.connect(lambda: _decide(True))
+        btn_den.clicked.connect(lambda: _decide(False))
+        btn_row.addWidget(btn_app)
+        btn_row.addWidget(btn_den)
+        btn_row.addWidget(status_lbl)
+        btn_row.addStretch()
+        lay.addLayout(btn_row)
+        self._msg_layout.insertWidget(self._msg_layout.count() - 1, card)
+        self.scroll_to_bottom()
+        return card
+
+    def attach_manual_intervention(
+        self,
+        *,
+        title: str,
+        problem: str,
+        steps: list[str],
+        on_continue: Any = None,
+    ) -> QFrame:
+        """Render an inline manual-intervention card with step-by-step instructions and Continue/Retry."""
+        card = QFrame(self._container)
+        card.setStyleSheet(
+            "QFrame { background:#1A1416; border:1px solid #F97316; border-radius:10px; padding:10px; }"
+        )
+        lay = QVBoxLayout(card)
+        lay.setSpacing(6)
+        hdr = QLabel(f"Manual Action Needed: {title}", card)
+        hdr.setStyleSheet("color:#FDBA74; font-weight:700; font-size:13px;")
+        steps_txt = "\n".join(f"{i}. {s}" for i, s in enumerate(steps, 1))
+        body = QLabel(f"{problem}\n\n{steps_txt}", card)
+        body.setWordWrap(True)
+        body.setStyleSheet("color:#E5E7EB; font-size:12px;")
+        btn = QPushButton("Continue / Retry", card)
+        btn.setStyleSheet("background:#2563EB; color:#FFF; font-weight:700; padding:6px 14px; border-radius:6px;")
+        btn.clicked.connect(lambda: (btn.setEnabled(False), callable(on_continue) and on_continue()))
+        lay.addWidget(hdr)
+        lay.addWidget(body)
+        lay.addWidget(btn)
+        self._msg_layout.insertWidget(self._msg_layout.count() - 1, card)
+        self.scroll_to_bottom()
+        return card

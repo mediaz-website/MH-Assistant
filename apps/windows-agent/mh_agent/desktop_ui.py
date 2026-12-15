@@ -767,6 +767,7 @@ class MHDesktopWindow(QMainWindow):
             ("🧩  Tools & Automation", lambda: self._switch_page(3)),
             ("🛡️  Activity & Security", lambda: self._switch_page(4)),
             ("⚙️  Settings", lambda: self._switch_page(5)),
+            ("📚  Learning & Knowledge", lambda: self._switch_page(6)),
             ("🧠  Memory & Learning", self._open_memory_dialog),
             ("❓  How to Use", self._open_how_to_use_dialog),
         ]
@@ -1524,12 +1525,108 @@ class MHDesktopWindow(QMainWindow):
         pl_l.addStretch(1)
         stp_l.addWidget(plan_card, 1)
         self.nav_stack.addWidget(set_page)
+        self.nav_stack.addWidget(self._build_knowledge_page())
 
         self._refresh_bt_devices()
         self._apply_role_ui()
         self._switch_page(1)
         self.setCentralWidget(root)
         self._enable_universal_text_copy()
+
+    def _build_knowledge_page(self) -> QWidget:
+        from .knowledge_base import PersonalKnowledgeBase
+
+        kb = PersonalKnowledgeBase()
+        self._kb_engine = kb
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(16, 16, 16, 16)
+        lay.setSpacing(10)
+
+        hdr = QLabel("Personal Knowledge Base & Learning Center", page)
+        hdr.setStyleSheet("font-size:18px; font-weight:700; color:#F8FAFC;")
+        lay.addWidget(hdr)
+
+        top_row = QHBoxLayout()
+        kb_combo = QComboBox(page)
+        for item in kb.list_kbs():
+            kb_combo.addItem(f"{item['name']} ({item['kb_id']})", item["kb_id"])
+        self.kb_combo = kb_combo
+        top_row.addWidget(kb_combo, 2)
+
+        upload_btn = QPushButton("Upload File (PDF/DOCX/XLSX/TXT/IMG/ZIP)", page)
+        upload_btn.setObjectName("PrimaryBtn")
+        top_row.addWidget(upload_btn)
+
+        url_in = QLineEdit(page)
+        url_in.setPlaceholderText("Paste public https:// URL to index...")
+        top_row.addWidget(url_in, 2)
+        url_btn = QPushButton("Index URL", page)
+        top_row.addWidget(url_btn)
+        lay.addLayout(top_row)
+
+        search_row = QHBoxLayout()
+        q_in = QLineEdit(page)
+        q_in.setPlaceholderText("Search your knowledge base...")
+        search_row.addWidget(q_in, 3)
+        q_btn = QPushButton("Search Knowledge", page)
+        search_row.addWidget(q_btn)
+        lay.addLayout(search_row)
+
+        kb_out = QTextEdit(page)
+        kb_out.setReadOnly(True)
+        self.kb_results_box = kb_out
+        lay.addWidget(kb_out, 1)
+
+        def _refresh_docs() -> None:
+            cur_kb = str(kb_combo.currentData() or "")
+            docs = kb.list_documents(cur_kb or None)
+            lines = [f"Indexed Documents ({len(docs)}):"]
+            for d in docs[:30]:
+                lines.append(f"- [{d['status']}] {d['title']} ({d['source_type']}) -> {d['source_ref']}")
+            kb_out.setPlainText("\n".join(lines))
+
+        def _on_upload() -> None:
+            path, _ = QFileDialog.getOpenFileName(
+                page,
+                "Select Knowledge File",
+                "",
+                "Documents (*.pdf *.docx *.xlsx *.csv *.txt *.md *.pptx *.png *.jpg *.zip);;All Files (*)",
+            )
+            if not path:
+                return
+            try:
+                res = kb.ingest_file(str(kb_combo.currentData() or "kb-personal"), path)
+                kb_out.setPlainText(f"Indexed: {res['title']} ({res['chunks']} chunks)")
+            except Exception as exc:  # noqa: BLE001
+                kb_out.setPlainText(f"Upload error: {exc}")
+
+        def _on_url() -> None:
+            u = url_in.text().strip()
+            if not u:
+                return
+            try:
+                res = kb.ingest_url(str(kb_combo.currentData() or "kb-personal"), u)
+                url_in.clear()
+                kb_out.setPlainText(f"Indexed URL: {res['title']} ({res['chunks']} chunks)")
+            except Exception as exc:  # noqa: BLE001
+                kb_out.setPlainText(f"URL error: {exc}")
+
+        def _on_search() -> None:
+            hits = kb.search(q_in.text().strip(), kb_ids=[str(kb_combo.currentData() or "kb-personal")])
+            if not hits:
+                kb_out.setPlainText("No matching knowledge passages found.")
+                return
+            kb_out.setPlainText(
+                "\n\n".join(f"[{h['kb_name']} / {h['title']}] (score={h['score']})\n{h['snippet']}\nSource: {h['source_ref']}" for h in hits)
+            )
+
+        upload_btn.clicked.connect(_on_upload)
+        url_btn.clicked.connect(_on_url)
+        q_btn.clicked.connect(_on_search)
+        kb_combo.currentIndexChanged.connect(lambda _: _refresh_docs())
+        _refresh_docs()
+        return page
 
     def _make_metric_tile(self, grid: QGridLayout, row: int, col: int, title: str) -> tuple[QLabel, QProgressBar]:
         tile = QFrame()
@@ -3896,10 +3993,11 @@ class MHDesktopWindow(QMainWindow):
     def closeEvent(self, event) -> None:  # type: ignore[override]
         event.ignore()
         self.hide()
-        self.tray.showMessage(
-            "MH Assistant",
-            "Running in background tray. Double-click tray icon to reopen.",
-        )
+        if hasattr(self, "tray") and self.tray is not None:
+            self.tray.showMessage(
+                "MH Assistant",
+                "Running in background tray. Double-click tray icon to reopen.",
+            )
 
 
 def _show_desktop_splash(win: MHDesktopWindow) -> None:
