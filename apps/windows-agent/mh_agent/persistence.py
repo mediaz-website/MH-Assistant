@@ -102,6 +102,20 @@ class OperatorDatabase:
                     updated_at REAL NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_chat_tasks_chat_user ON chat_task_details(chat_id, user_id, started_at);
+
+                CREATE TABLE IF NOT EXISTS recovery_history (
+                    id TEXT PRIMARY KEY,
+                    task_id TEXT NOT NULL,
+                    subtask_id TEXT NOT NULL,
+                    error_category TEXT NOT NULL,
+                    root_cause TEXT NOT NULL,
+                    strategy TEXT NOT NULL,
+                    recovered INTEGER NOT NULL DEFAULT 0,
+                    attempt INTEGER NOT NULL DEFAULT 1,
+                    detail_json TEXT NOT NULL DEFAULT '{}',
+                    created_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_recovery_task ON recovery_history(task_id, created_at);
                 """
             )
 
@@ -371,6 +385,63 @@ class OperatorDatabase:
                 (str(task_id),),
             ).fetchone()
         return self._row_to_chat_task_detail(row) if row else None
+
+    def record_recovery_event(
+        self,
+        *,
+        event_id: str,
+        task_id: str,
+        subtask_id: str,
+        error_category: str,
+        root_cause: str,
+        strategy: str,
+        recovered: bool,
+        attempt: int = 1,
+        detail: dict[str, Any] | None = None,
+    ) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO recovery_history
+                    (id, task_id, subtask_id, error_category, root_cause, strategy, recovered, attempt, detail_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(event_id),
+                    str(task_id),
+                    str(subtask_id),
+                    str(error_category),
+                    str(root_cause)[:500],
+                    str(strategy),
+                    1 if recovered else 0,
+                    int(attempt),
+                    json.dumps(detail or {}, default=str),
+                    time.time(),
+                ),
+            )
+
+    def list_recovery_history(self, task_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            if task_id:
+                rows = conn.execute(
+                    "SELECT * FROM recovery_history WHERE task_id=? ORDER BY created_at DESC LIMIT ?",
+                    (str(task_id), int(limit)),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM recovery_history ORDER BY created_at DESC LIMIT ?",
+                    (int(limit),),
+                ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["detail"] = json.loads(d.pop("detail_json", "{}") or "{}")
+            except Exception:
+                d["detail"] = {}
+            d["recovered"] = bool(d.get("recovered"))
+            out.append(d)
+        return out
 
 
 _SHARED_DB: OperatorDatabase | None = None

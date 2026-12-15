@@ -182,3 +182,118 @@ class RecoveryAndVerificationEngine:
 
         assert last_res is not None and last_rep is not None
         return last_res, last_rep
+
+    def diagnose_and_plan_recovery(
+        self,
+        *,
+        subtask_action: str,
+        params: dict[str, Any] | None,
+        error_text: str,
+        attempt: int = 1,
+        is_qa_verify: bool = False,
+    ) -> dict[str, Any]:
+        """Classify a runtime failure, identify root cause, and pick a changed strategy (or safe_stop)."""
+        cat = classify_error(error_text)
+        low = (error_text or "").lower()
+        next_action = self._suggest_next_action(cat)
+
+        if attempt > self.max_attempts:
+            return {
+                "category": cat,
+                "reversible": False,
+                "strategy": "safe_stop",
+                "root_cause": f"Retry limit ({self.max_attempts}) reached: {error_text[:200]}",
+                "next_required_action": next_action,
+            }
+
+        if cat == ErrorCategory.PERMISSION:
+            return {
+                "category": cat,
+                "reversible": False,
+                "strategy": "safe_stop",
+                "root_cause": f"Permission/approval boundary blocked execution: {error_text[:200]}",
+                "next_required_action": next_action,
+            }
+
+        if is_qa_verify or cat == ErrorCategory.WRONG_OUTPUT:
+            return {
+                "category": ErrorCategory.WRONG_OUTPUT if is_qa_verify else cat,
+                "reversible": True,
+                "strategy": "regenerate_upstream_deliverable",
+                "root_cause": f"Output verification failed: {error_text[:200]}",
+                "next_required_action": "Regenerate deliverable with RecoveryAgent and re-verify.",
+            }
+
+        if cat == ErrorCategory.DEPENDENCY and any(
+            k in low for k in ("no such file", "parent", "directory", "cannot find the path")
+        ) and subtask_action in {"file_write", "run_skill"}:
+            return {
+                "category": cat,
+                "reversible": True,
+                "strategy": "ensure_parent_dir_and_retry",
+                "root_cause": f"Missing parent directory for {subtask_action}: {error_text[:200]}",
+                "next_required_action": "Create missing parent folder and retry output generation.",
+            }
+
+        if cat in {ErrorCategory.DEPENDENCY, ErrorCategory.COMMAND}:
+            return {
+                "category": cat,
+                "reversible": False,
+                "strategy": "safe_stop",
+                "root_cause": f"Non-reversible {cat.value} error: {error_text[:200]}",
+                "next_required_action": next_action,
+            }
+
+        return {
+            "category": cat,
+            "reversible": True,
+            "strategy": "backoff_retry",
+            "root_cause": f"Transient {cat.value} failure: {error_text[:200]}",
+            "next_required_action": next_action,
+        }
+
+    def persist_recovery_event(
+        self,
+        db: Any,
+        *,
+        task_id: str,
+        subtask_id: str,
+        category: ErrorCategory | str,
+        root_cause: str,
+        strategy: str,
+        recovered: bool,
+        attempt: int = 1,
+        detail: dict[str, Any] | None = None,
+    ) -> str:
+        """Persist recovery attempt to OperatorDatabase and in-memory failure_logs."""
+        ev_id = f"rec-{uuid.uuid4().hex[:10]}"
+        cat_val = category.value if isinstance(category, ErrorCategory) else str(category)
+        self.failure_logs.append(
+            {
+                "id": ev_id,
+                "task_id": task_id,
+                "subtask_id": subtask_id,
+                "attempt": attempt,
+                "category": cat_val,
+                "root_cause": root_cause[:200],
+                "strategy": strategy,
+                "recovered": recovered,
+                "ts": time.time(),
+            }
+        )
+        if db is not None and hasattr(db, "record_recovery_event"):
+            try:
+                db.record_recovery_event(
+                    event_id=ev_id,
+                    task_id=task_id,
+                    subtask_id=subtask_id,
+                    error_category=cat_val,
+                    root_cause=root_cause,
+                    strategy=strategy,
+                    recovered=recovered,
+                    attempt=attempt,
+                    detail=detail,
+                )
+            except Exception:
+                pass
+        return ev_id

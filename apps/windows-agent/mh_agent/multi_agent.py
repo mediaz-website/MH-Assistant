@@ -210,6 +210,8 @@ class MainAgentCoordinator:
         self.confidence_threshold = confidence_threshold
         self.task_manager = task_manager
         self.memory_engine = memory_engine
+        from .recovery_engine import RecoveryAndVerificationEngine
+        self.recovery_engine = RecoveryAndVerificationEngine()
         self._cancel_ids: set[str] = set()
         self.workers: dict[str, SpecialistWorker] = {
             name: SpecialistWorker(prof, local_engine)
@@ -907,9 +909,24 @@ class MainAgentCoordinator:
                 total_count=len(subtasks),
             )
 
-            results = await asyncio.gather(
-                *(self._dispatch_one(s, shared_context) for s in batch)
+            raw_results = await asyncio.gather(
+                *(self._dispatch_one(s, shared_context) for s in batch),
+                return_exceptions=True,
             )
+            results: list[HandoffResult] = []
+            for s, r in zip(batch, raw_results, strict=True):
+                if isinstance(r, BaseException):
+                    results.append(
+                        HandoffResult(
+                            subtask_id=s.subtask_id,
+                            specialist=self.resolve_specialist(s.specialist),
+                            status="failed",
+                            confidence=0.0,
+                            error=f"RuntimeException ({type(r).__name__}): {r}",
+                        )
+                    )
+                else:
+                    results.append(r)
             subtask_by_id = {s.subtask_id: s for s in subtasks}
             audit = getattr(getattr(self.local_engine, "router", None), "audit", None)
             for sub, res in zip(batch, results, strict=True):
@@ -932,9 +949,35 @@ class MainAgentCoordinator:
                     and sub.action == "run_skill"
                     and str((sub.params or {}).get("skill") or "") in {"verify_office_pdf", "verify_cross_format"}
                 )
-                if res.status == "failed" and "outside" not in res.error.lower():
-                    first_err = res.error
-                    if is_qa_verify:
+                if res.status == "failed":
+                    first_err = res.error or "Subtask failed"
+                    rec_plan = self.recovery_engine.diagnose_and_plan_recovery(
+                        subtask_action=sub.action,
+                        params=sub.params,
+                        error_text=first_err,
+                        attempt=1,
+                        is_qa_verify=is_qa_verify,
+                    )
+                    strategy = str(rec_plan.get("strategy") or "safe_stop")
+                    try:
+                        from .persistence import get_operator_db
+                        _rec_db = get_operator_db()
+                    except Exception:
+                        _rec_db = None
+
+                    async def _safe_retry(target_sub: SubtaskSpec) -> HandoffResult:
+                        try:
+                            return await self._dispatch_one(target_sub, shared_context)
+                        except BaseException as exc:  # noqa: BLE001
+                            return HandoffResult(
+                                subtask_id=target_sub.subtask_id,
+                                specialist=self.resolve_specialist(target_sub.specialist),
+                                status="failed",
+                                confidence=0.0,
+                                error=f"RuntimeException ({type(exc).__name__}): {exc}",
+                            )
+
+                    if strategy == "regenerate_upstream_deliverable" and is_qa_verify:
                         gen_deps = [
                             subtask_by_id[d]
                             for d in sub.dependencies
@@ -946,7 +989,7 @@ class MainAgentCoordinator:
                                 "debugging",
                                 f"recover:{sub.subtask_id}",
                                 pct,
-                                f"RecoveryAgent regenerating defective output for '{sub.subtask_id}' (attempt 1)...",
+                                f"RecoveryAgent regenerating defective output for '{sub.subtask_id}' (strategy={strategy})...",
                                 subagents=sorted({*assigned_agents, "RecoveryAgent"}),
                                 plan_steps=_snapshot_steps(),
                                 completed_count=len(completed_ids),
@@ -954,32 +997,72 @@ class MainAgentCoordinator:
                                 error=first_err,
                             )
                             for gsub in gen_deps:
-                                gres = await self._dispatch_one(gsub, shared_context)
+                                gres = await _safe_retry(gsub)
                                 handoffs.append(gres)
                                 if "RecoveryAgent" not in used_specialists:
                                     used_specialists.append("RecoveryAgent")
-                            res = await self._dispatch_one(sub, shared_context)
-                        else:
-                            # No upstream generation dep to repair; do not blindly repeat identical read-only QA
-                            pass
-                    else:
+                            res = await _safe_retry(sub)
+                    elif strategy == "ensure_parent_dir_and_retry":
+                        raw_target = str((sub.params or {}).get("path") or "").strip()
+                        if raw_target:
+                            from pathlib import Path as _P
+                            parent_p = str(_P(raw_target).parent)
+                            self._emit(
+                                tid,
+                                "debugging",
+                                f"recover:{sub.subtask_id}",
+                                pct,
+                                f"RecoveryAgent creating missing parent '{parent_p}' before retry...",
+                                subagents=sorted({*assigned_agents, "RecoveryAgent"}),
+                                plan_steps=_snapshot_steps(),
+                                completed_count=len(completed_ids),
+                                total_count=len(subtasks),
+                                error=first_err,
+                            )
+                            await self.local_engine.execute_action(
+                                "create_folder",
+                                {"path": parent_p},
+                                source="RecoveryAgent",
+                                confirmed=True,
+                            )
+                            if "RecoveryAgent" not in used_specialists:
+                                used_specialists.append("RecoveryAgent")
+                            res = await _safe_retry(sub)
+                    elif strategy == "backoff_retry":
                         self._emit(
                             tid,
                             "debugging",
                             f"retry:{sub.action}",
                             pct,
-                            f"Retrying failed step '{sub.subtask_id}'...",
+                            f"Retrying '{sub.subtask_id}' after {rec_plan['category'].value} error...",
                             subagents=assigned_agents,
                             plan_steps=_snapshot_steps(),
                             completed_count=len(completed_ids),
                             total_count=len(subtasks),
-                            error=res.error,
+                            error=first_err,
                         )
-                        res = await self._dispatch_one(sub, shared_context)
-                    if res.status == "completed" and self.memory_engine is not None and getattr(self.memory_engine, "enabled", False):
+                        await asyncio.sleep(0.02)
+                        res = await _safe_retry(sub)
+                    else:
+                        # Non-reversible error (PERMISSION / DEPENDENCY / COMMAND) -> Safe Stop, never blindly repeat
+                        res.error = f"{first_err} | Safe stop: {rec_plan.get('next_required_action', '')}".strip(" |")
+
+                    recovered_ok = res.status == "completed"
+                    self.recovery_engine.persist_recovery_event(
+                        _rec_db,
+                        task_id=tid,
+                        subtask_id=sub.subtask_id,
+                        category=rec_plan["category"],
+                        root_cause=str(rec_plan.get("root_cause") or first_err),
+                        strategy=strategy,
+                        recovered=recovered_ok,
+                        attempt=1,
+                        detail={"next_required_action": rec_plan.get("next_required_action", "")},
+                    )
+                    if recovered_ok and self.memory_engine is not None and getattr(self.memory_engine, "enabled", False):
                         self.memory_engine.record_error_fix(
                             first_err,
-                            f"Recovered via regeneration/retry on {res.specialist}:{sub.action}",
+                            f"Recovered via {strategy} on {res.specialist}:{sub.action}",
                             specialist=res.specialist,
                             verified=True,
                         )
