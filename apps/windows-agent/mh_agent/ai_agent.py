@@ -385,6 +385,8 @@ class AutonomousAIAgent:
                 "file_list", "file_read", "search_files", "web_fetch",
                 "create_folder", "file_write", "browser_open",
             }
+            has_discovery = any(s.action in {"search_files", "file_list"} for s in plan.steps)
+            has_file_dep = any(s.action in {"file_read", "file_write", "file_rename", "file_move", "file_delete"} for s in plan.steps)
             write_targets = [
                 str(s.params.get("path") or s.params.get("src") or "").strip().lower()
                 for s in plan.steps
@@ -394,8 +396,36 @@ class AutonomousAIAgent:
             can_parallel = (
                 len(plan.steps) > 1
                 and not has_write_conflict
+                and not (has_discovery and has_file_dep)
                 and all(s.action in parallel_safe for s in plan.steps)
             )
+
+            def _resolve_step_paths_from_observations(step: PlannedStep) -> None:
+                if step.action not in {"file_read", "file_list"}:
+                    return
+                raw_p = str(step.params.get("path") or "").strip()
+                if not raw_p:
+                    return
+                from pathlib import Path
+                raw_name = Path(raw_p).name.lower()
+                discovered: list[str] = []
+                for obs in reversed(observations):
+                    d = obs.get("data")
+                    if not isinstance(d, dict):
+                        continue
+                    for m in (d.get("matches") or []):
+                        if isinstance(m, str) and m.strip():
+                            discovered.append(m.strip())
+                    if obs.get("action") == "file_list" and isinstance(d.get("path"), str):
+                        for item in (d.get("items") or []):
+                            if isinstance(item, dict) and item.get("name"):
+                                discovered.append(str(Path(d["path"]) / str(item["name"])))
+                exact = next((p for p in discovered if Path(p).name.lower() == raw_name), None)
+                if exact and exact != raw_p:
+                    step.params = {**step.params, "path": exact}
+
+            for s in plan.steps:
+                _resolve_step_paths_from_observations(s)
 
             if can_parallel:
                 _log(f"Dispatching {len(plan.steps)} parallel sub-agents.")
@@ -412,24 +442,50 @@ class AutonomousAIAgent:
                         return await self.router.execute(req)
 
                 step_results = list(await asyncio.gather(*[_run_sub(s) for s in plan.steps]))
+                for r in step_results:
+                    for ps in plan_steps_log:
+                        if ps["action"] == r.action and ps["status"] == "pending":
+                            ps["status"] = r.status.value
+                            break
             else:
-                step_results = await self.executor.execute_plan(plan, approval_callback=approval_callback)
+                async def _on_step_done(step: PlannedStep, r: ActionResult) -> None:
+                    for ps in plan_steps_log:
+                        if ps["id"] == step.step_id and ps["action"] == r.action and ps["status"] == "pending":
+                            ps["status"] = r.status.value
+                            break
+                    observations.append(
+                        {
+                            "action": r.action,
+                            "subagent": classify_subagent(r.action, goal),
+                            "status": r.status.value,
+                            "data": r.data,
+                            "error": r.error,
+                        }
+                    )
+                    # Resolve any subsequent steps in the same plan using newly discovered files
+                    for next_s in plan.steps:
+                        if next_s.step_id != step.step_id:
+                            _resolve_step_paths_from_observations(next_s)
+                    await _emit("executing", f"Step {iteration}: {step.action} -> {r.status.value}", progress=min(88, 30 + iteration * 15))
+
+                step_results = await self.executor.execute_plan(
+                    plan,
+                    approval_callback=approval_callback,
+                    on_step_update=_on_step_done,
+                )
 
             all_results.extend(step_results)
             for r in step_results:
-                for ps in reversed(plan_steps_log):
-                    if ps["action"] == r.action and ps["status"] == "pending":
-                        ps["status"] = r.status.value
-                        break
-                observations.append(
-                    {
-                        "action": r.action,
-                        "subagent": classify_subagent(r.action, goal),
-                        "status": r.status.value,
-                        "data": r.data,
-                        "error": r.error,
-                    }
-                )
+                if can_parallel:
+                    observations.append(
+                        {
+                            "action": r.action,
+                            "subagent": classify_subagent(r.action, goal),
+                            "status": r.status.value,
+                            "data": r.data,
+                            "error": r.error,
+                        }
+                    )
                 _log(f"SubAgent {classify_subagent(r.action, goal)} -> {r.action}: {r.status.value}" + (f" ({r.error})" if r.error else ""))
 
             self.memory.save_checkpoint(task_id, goal, iteration, observations)
@@ -455,13 +511,29 @@ class AutonomousAIAgent:
                     quality_verified=False,
                 )
 
-            if any(r.status in {ActionStatus.WAITING_APPROVAL, ActionStatus.DENIED} for r in step_results):
+            if any(r.status == ActionStatus.WAITING_APPROVAL for r in step_results):
                 await _emit("waiting_approval", "Waiting for owner approval...")
                 self.memory.record_task(goal, "waiting_approval", "Owner approval requested.", [r.action for r in all_results])
                 return AgentRunResult(
                     spoken_reply="Is risky action ke liye aapki approval chahiye — screen par Approve ya Cancel karein.",
                     reply_lang="en-IN",
                     status="waiting_approval",
+                    results=all_results,
+                    iterations=iteration,
+                    plan_steps=plan_steps_log,
+                    subagents_used=subagents_used,
+                    logs=tech_logs,
+                    quality_verified=False,
+                )
+
+            if any(r.status == ActionStatus.DENIED for r in step_results) and not any(r.status == ActionStatus.COMPLETED for r in step_results):
+                denied_err = next((r.error for r in step_results if r.status == ActionStatus.DENIED and r.error), "Action denied by access policy or outside approved directories.")
+                await _emit("failed", denied_err, error=denied_err)
+                self.memory.record_task(goal, "failed", denied_err, [r.action for r in all_results])
+                return AgentRunResult(
+                    spoken_reply=f"Action blocked/denied: {denied_err}",
+                    reply_lang=last_lang,
+                    status="failed",
                     results=all_results,
                     iterations=iteration,
                     plan_steps=plan_steps_log,

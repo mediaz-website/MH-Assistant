@@ -798,16 +798,20 @@ class MainAgentCoordinator:
         exp_files: list[str] = []
         router = getattr(self.local_engine, "router", None)
         for st in subtasks:
+            is_folder = st.action == "create_folder"
+            is_file = st.action == "file_write" or (
+                st.action == "run_skill"
+                and str((st.params or {}).get("skill") or "") in {"create_docx", "create_xlsx", "create_pptx", "create_pdf"}
+            )
+            if not (is_folder or is_file):
+                continue
             raw_p = str((st.params or {}).get("path") or "").strip()
             if not raw_p:
                 continue
             resolved_p = str(router._resolve_user_path(raw_p)) if router is not None else raw_p
-            if st.action == "create_folder":
+            if is_folder:
                 exp_folders.append(resolved_p)
-            elif st.action == "file_write" or (
-                st.action == "run_skill"
-                and str((st.params or {}).get("skill") or "") in {"create_docx", "create_xlsx", "create_pptx", "create_pdf"}
-            ):
+            else:
                 exp_files.append(resolved_p)
 
         ver = verify_task_completion(expected_folders=exp_folders, expected_files=exp_files)
@@ -867,18 +871,83 @@ class MainAgentCoordinator:
             verified=True,
         )
 
+    @staticmethod
+    def _resolve_handoff_params(
+        subtask: SubtaskSpec, shared_context: dict[str, Any] | None
+    ) -> SubtaskSpec:
+        """Resolve {{subtask_id.key}} refs and search_files matches from prior specialist handoffs."""
+        if not shared_context:
+            return subtask
+        import re
+        from pathlib import Path
+
+        params = dict(subtask.params or {})
+        for k, v in list(params.items()):
+            if isinstance(v, str) and "{{" in v:
+                def _sub(m: re.Match[str]) -> str:
+                    ref = m.group(1).strip()
+                    parts = ref.split(".", 1)
+                    if len(parts) == 2 and isinstance(shared_context.get(parts[0]), dict):
+                        val = shared_context[parts[0]].get(parts[1])
+                        if isinstance(val, list) and val:
+                            return str(val[0])
+                        if val is not None:
+                            return str(val)
+                    return m.group(0)
+
+                params[k] = re.sub(r"\{\{([^}]+)\}\}", _sub, v)
+
+        if subtask.action in {"file_read", "file_list"}:
+            raw_p = str(params.get("path") or "").strip()
+            target_name = Path(raw_p).name.lower() if raw_p else ""
+            discovered_paths: list[str] = []
+            for dep_id in subtask.dependencies:
+                dep_data = shared_context.get(dep_id)
+                if isinstance(dep_data, dict):
+                    for m in (dep_data.get("matches") or []):
+                        if isinstance(m, str) and m.strip():
+                            discovered_paths.append(m.strip())
+                    if isinstance(dep_data.get("path"), str) and subtask.action == "file_list":
+                        discovered_paths.append(dep_data["path"])
+            if not discovered_paths:
+                for ctx_val in shared_context.values():
+                    if isinstance(ctx_val, dict):
+                        for m in (ctx_val.get("matches") or []):
+                            if isinstance(m, str) and m.strip():
+                                discovered_paths.append(m.strip())
+            if discovered_paths:
+                exact = next((p for p in discovered_paths if Path(p).name.lower() == target_name), None)
+                if exact:
+                    params["path"] = exact
+                elif not raw_p:
+                    params["path"] = discovered_paths[0]
+
+        if params == subtask.params:
+            return subtask
+        return SubtaskSpec(
+            subtask_id=subtask.subtask_id,
+            specialist=subtask.specialist,
+            action=subtask.action,
+            params=params,
+            dependencies=list(subtask.dependencies),
+            resource_keys=list(subtask.resource_keys),
+            success_criteria=subtask.success_criteria,
+            estimated_tokens=subtask.estimated_tokens,
+        )
+
     async def _dispatch_one(self, subtask: SubtaskSpec, shared_context: dict[str, Any] | None = None) -> HandoffResult:
-        resolved = self.resolve_specialist(subtask.specialist)
+        resolved_subtask = self._resolve_handoff_params(subtask, shared_context)
+        resolved = self.resolve_specialist(resolved_subtask.specialist)
         worker = self.workers.get(resolved)
         if worker is None:
             return HandoffResult(
-                subtask_id=subtask.subtask_id,
-                specialist=subtask.specialist,
+                subtask_id=resolved_subtask.subtask_id,
+                specialist=resolved_subtask.specialist,
                 status="failed",
                 confidence=0.0,
-                error=f"Unknown specialist '{subtask.specialist}'.",
+                error=f"Unknown specialist '{resolved_subtask.specialist}'.",
             )
         hints: list[str] = []
         if self.memory_engine is not None and getattr(self.memory_engine, "enabled", False):
-            hints = self.memory_engine.get_context_for_specialist(subtask.action, resolved)
-        return await worker.execute(subtask, memory_hints=hints)
+            hints = self.memory_engine.get_context_for_specialist(resolved_subtask.action, resolved)
+        return await worker.execute(resolved_subtask, memory_hints=hints)

@@ -1219,7 +1219,7 @@ class MHDesktopWindow(QMainWindow):
         self.user_mute_btn.clicked.connect(self._toggle_user_mute)
         self.user_stop_btn = QPushButton("⏹ Stop")
         self.user_stop_btn.setObjectName("DangerBtn")
-        self.user_stop_btn.clicked.connect(self._stop_speaking)
+        self.user_stop_btn.clicked.connect(self._stop_all_ai_activity)
         v_row.addWidget(self.user_mute_btn)
         v_row.addWidget(self.user_stop_btn)
         sr.addLayout(v_row)
@@ -2463,10 +2463,34 @@ class MHDesktopWindow(QMainWindow):
         self._listen_worker.heard.connect(_on_heard)
         self._listen_worker.start()
 
+    def _stop_all_ai_activity(self) -> None:
+        """Stop voice/TTS, listening, and cancel any running AI task or coordinator."""
+        self._stop_speaking()
+        wt = getattr(self, "_ai_wait_timer", None)
+        if wt is not None and wt.isActive():
+            wt.stop()
+        lw = getattr(self, "_listen_worker", None)
+        if lw is not None and lw.isRunning():
+            try:
+                lw.requestInterruption()
+                lw.quit()
+            except Exception:
+                pass
+        if hasattr(self, "user_voice_btn"):
+            self.user_voice_btn.setEnabled(True)
+            self.user_voice_btn.setText("🎙 Mic")
+        self._cancel_active_ai_agent()
+        if hasattr(self, "user_ai_chat"):
+            self.user_ai_chat._clear_processing()
+
     def _cancel_active_ai_agent(self) -> None:
         ag = getattr(self, "_active_desktop_agent", None)
         if ag is not None:
             ag.cancel()
+        coord = getattr(self, "_main_coordinator", None)
+        coord_tid = getattr(self, "_active_coord_task_id", "")
+        if coord is not None and coord_tid:
+            coord.cancel(coord_tid)
         self.user_ai_chat.update_agent_activity("cancelled", "Task cancelled by user")
 
     def _pause_active_ai_agent(self) -> None:
@@ -2719,6 +2743,7 @@ class MHDesktopWindow(QMainWindow):
 
         wait_timer = QTimer(self)
         wait_timer.setSingleShot(True)
+        self._ai_wait_timer = wait_timer
 
         def _on_slow() -> None:
             self.user_ai_chat.show_processing("Working on your PC, please wait...")
@@ -2834,11 +2859,17 @@ class MHDesktopWindow(QMainWindow):
 
                         decomposed = self._main_coordinator.decompose_goal(q)
                         if len(decomposed) > 1:
-                            deliv = await self._main_coordinator.execute_objective(
-                                q,
-                                context={"pc_context": pc_ctx},
-                                subtasks=decomposed,
-                            )
+                            coord_tid = f"coord-{int(time.time() * 1000)}"
+                            self._active_coord_task_id = coord_tid
+                            try:
+                                deliv = await self._main_coordinator.execute_objective(
+                                    q,
+                                    task_id=coord_tid,
+                                    context={"pc_context": pc_ctx},
+                                    subtasks=decomposed,
+                                )
+                            finally:
+                                self._active_coord_task_id = ""
                             created = list(
                                 dict.fromkeys(
                                     str(h.data["path"])
@@ -2965,7 +2996,9 @@ class MHDesktopWindow(QMainWindow):
                         created_files = [
                             str(r.data["path"])
                             for r in res.results
-                            if isinstance(r.data, dict) and r.data.get("path")
+                            if r.action in {"file_write", "create_file", "run_skill"}
+                            and isinstance(r.data, dict)
+                            and r.data.get("path")
                         ]
                         from .task_lifecycle import verify_task_completion
 
@@ -2993,7 +3026,7 @@ class MHDesktopWindow(QMainWindow):
                             expected_contents=exp_contents,
                         )
                         verified_files = [f for f in (ver.get("verified_files") or created_files) if Path(f).exists()]
-                        final_status = "verified" if (res.status == "complete" and ver["verified"]) else (ver["status"] if (exp_folders or exp_files) and not ver["verified"] else res.status)
+                        final_status = "verified" if (res.status == "complete" and ver["verified"]) else (ver["status"] if (exp_folders or exp_files or created_files) and not ver["verified"] else res.status)
                         warnings_list: list[str] = []
                         if not ver["verified"]:
                             if ver["missing_folders"]:
@@ -3002,6 +3035,7 @@ class MHDesktopWindow(QMainWindow):
                                 warnings_list.append(f"Missing files: {', '.join(ver['missing_files'])}")
                             if ver["content_mismatches"]:
                                 warnings_list.append(f"Content mismatch: {', '.join(ver['content_mismatches'])}")
+                            done_cnt = sum(1 for s in (res.plan_steps or []) if str(s.get("status") or "").lower() in {"completed", "verified"})
                             task_mgr.emit_event(
                                 task_id=str(siya_tid),
                                 status=final_status,
@@ -3010,6 +3044,9 @@ class MHDesktopWindow(QMainWindow):
                                 message="; ".join(warnings_list),
                                 error="; ".join(warnings_list),
                                 subagents=res.subagents_used,
+                                plan_steps=list(res.plan_steps or []),
+                                completed_count=done_cnt,
+                                total_count=len(res.plan_steps or []),
                             )
                         art = StructuredTaskResult(
                             task_id=str(siya_tid),

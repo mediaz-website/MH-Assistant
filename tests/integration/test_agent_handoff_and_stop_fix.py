@@ -1,0 +1,152 @@
+from __future__ import annotations
+
+import asyncio
+import os
+from pathlib import Path
+
+import pytest
+
+from mh_agent.ai_agent import AutonomousAIAgent
+from mh_agent.audit_log import AuditLogger
+from mh_agent.command_router import CommandRouter
+from mh_agent.config import AgentConfig
+from mh_agent.hybrid_engine import LocalActionEngine
+from mh_agent.multi_agent import MainAgentCoordinator, SubtaskSpec
+from mh_agent.task_manager import TaskManager
+from mh_protocol import AccessMode, ExecutionPlan, PlannedStep
+
+
+def _make_router(tmp_path: Path, extra_dirs: list[Path] | None = None) -> tuple[CommandRouter, AuditLogger]:
+    dirs = [str(tmp_path), *(str(d) for d in (extra_dirs or []))]
+    cfg = AgentConfig(approved_directories=dirs)
+    audit = AuditLogger(tmp_path / "audit.log")
+    router = CommandRouter(cfg, audit)
+    router.access_mode = AccessMode.FULL_OWNER
+    return router, audit
+
+
+@pytest.mark.anyio
+async def test_coordinator_handoff_resolves_search_files_path_for_coding_agent(tmp_path: Path) -> None:
+    sub = tmp_path / "src_module" / "nested"
+    sub.mkdir(parents=True)
+    target = sub / "path_handling.py"
+    target.write_text("DEF_MARKER = 'ok'\n", encoding="utf-8")
+
+    router, audit = _make_router(tmp_path)
+    tm = TaskManager()
+    coord = MainAgentCoordinator(LocalActionEngine(router), task_manager=tm)
+
+    subtasks = [
+        SubtaskSpec(
+            subtask_id="sub-search",
+            specialist="FilesDocumentsAgent",
+            action="search_files",
+            params={"query": "path_handling.py"},
+        ),
+        SubtaskSpec(
+            subtask_id="sub-read",
+            specialist="CodingAgent",
+            action="file_read",
+            params={"path": "path_handling.py"},
+            dependencies=["sub-search"],
+        ),
+    ]
+    deliv = await coord.execute_objective("Find and read path_handling.py", subtasks=subtasks)
+    assert deliv.status == "completed"
+    read_handoff = next(h for h in deliv.handoffs if h.subtask_id == "sub-read")
+    assert read_handoff.status == "completed"
+    assert Path(read_handoff.data["path"]).resolve() == target.resolve()
+    assert "DEF_MARKER" in read_handoff.data["content"]
+
+
+@pytest.mark.anyio
+async def test_siya_sequential_search_then_read_handoff_and_nonzero_counts(tmp_path: Path) -> None:
+    sub = tmp_path / "deep"
+    sub.mkdir(parents=True)
+    target = sub / "approval_handling.py"
+    target.write_text("APPROVAL_OK = True\n", encoding="utf-8")
+
+    router, audit = _make_router(tmp_path)
+    tm = TaskManager()
+    events: list[dict] = []
+    tm.subscribe(events.append)
+
+    class _FakeProvider:
+        async def generate_plan(self, goal: str, safe_context: str, **_kw):
+            return ExecutionPlan(
+                plan_id="plan-handoff-1",
+                goal=goal,
+                spoken_reply="Reading file.",
+                reply_lang="en-IN",
+                steps=[
+                    PlannedStep(step_id="1", action="search_files", params={"query": "approval_handling.py"}, rationale="find"),
+                    PlannedStep(step_id="2", action="file_read", params={"path": "approval_handling.py"}, rationale="read"),
+                ],
+            )
+
+        async def summarize_tool_results(self, goal, results, fallback, **_kw):
+            return fallback
+
+    agent = AutonomousAIAgent(router, audit, provider=_FakeProvider(), task_manager=tm)
+    res = await agent.run("Search and read approval_handling.py")
+    assert res.status == "complete"
+    assert any(r.action == "file_read" and "APPROVAL_OK" in str(r.data.get("content", "")) for r in res.results)
+    final_ev = events[-1]
+    assert final_ev["total_count"] == 2
+    assert final_ev["completed_count"] == 2
+
+
+@pytest.mark.anyio
+async def test_siya_denied_outside_approved_dirs_does_not_claim_waiting_approval(tmp_path: Path) -> None:
+    router, audit = _make_router(tmp_path)
+    tm = TaskManager()
+
+    class _DeniedProvider:
+        async def generate_plan(self, goal: str, safe_context: str, **_kw):
+            return ExecutionPlan(
+                plan_id="plan-denied-1",
+                goal=goal,
+                spoken_reply="Trying.",
+                reply_lang="en-IN",
+                steps=[
+                    PlannedStep(step_id="1", action="file_read", params={"path": "C:\\Windows\\System32\\drivers\\etc\\hosts"}, rationale="read"),
+                ],
+            )
+
+        async def summarize_tool_results(self, goal, results, fallback, **_kw):
+            return fallback
+
+    agent = AutonomousAIAgent(router, audit, provider=_DeniedProvider(), task_manager=tm)
+    res = await agent.run("Read system hosts file")
+    assert res.status == "failed"
+    assert "denied" in res.spoken_reply.lower() or "outside approved" in res.spoken_reply.lower()
+
+
+def test_robot_stop_button_cancels_active_agent_and_coordinator(monkeypatch: pytest.MonkeyPatch) -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from mh_agent.desktop_ui import MHDesktopWindow
+
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(MHDesktopWindow, "start_bridge", lambda self: None)
+    win = MHDesktopWindow()
+
+    cancelled = {"agent": False, "coord_tid": ""}
+
+    class _DummyAgent:
+        def cancel(self) -> None:
+            cancelled["agent"] = True
+
+    class _DummyCoord:
+        def cancel(self, tid: str) -> None:
+            cancelled["coord_tid"] = tid
+
+    win._active_desktop_agent = _DummyAgent()
+    win._main_coordinator = _DummyCoord()
+    win._active_coord_task_id = "coord-test-99"
+    win.user_stop_btn.click()
+    app.processEvents()
+
+    assert cancelled["agent"] is True
+    assert cancelled["coord_tid"] == "coord-test-99"
+    win.close()

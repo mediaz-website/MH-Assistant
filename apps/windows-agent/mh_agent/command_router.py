@@ -105,7 +105,13 @@ class CommandRouter:
                 cleaned = str(folder / cleaned[len(alias) + 1:])
                 break
         if not os.path.isabs(cleaned):
-            cleaned = str(Path.home() / "Desktop" / cleaned)
+            desktop_cand = Path.home() / "Desktop" / cleaned
+            if not desktop_cand.exists():
+                for root_str in self.config.approved_directories:
+                    root_cand = Path(root_str).expanduser().resolve() / cleaned
+                    if root_cand.exists():
+                        return self._is_approved_path(str(root_cand))
+            cleaned = str(desktop_cand)
         return self._is_approved_path(cleaned)
 
     def _is_approved_path(self, raw_path: str) -> Path:
