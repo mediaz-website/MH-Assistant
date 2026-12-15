@@ -356,3 +356,47 @@ async def test_tree_style_multiformat_test_3_prompt_decomposes_and_verifies(
     assert (root / "Reports" / "Sales_Report.pdf").is_file()
 
 
+@pytest.mark.anyio
+async def test_build_default_hybrid_engine_preserves_docx_and_pdf_tables(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import docx as _docx
+    import pypdf
+    from mh_agent.hybrid_engine import build_default_hybrid_engine
+
+    desk = tmp_path / "home" / "Desktop"
+    desk.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: desk.parent))
+
+    cfg = AgentConfig(approved_directories=[str(desk)])
+    audit = AuditLogger(tmp_path / "audit.log")
+    router = CommandRouter(cfg, audit)
+    router.access_mode = AccessMode.FULL_OWNER
+    hybrid = build_default_hybrid_engine(router, audit, task_manager=TaskManager())
+    coord = MainAgentCoordinator(hybrid.local_engine, task_manager=hybrid.task_manager)
+
+    goal = (
+        "Desktop par `MH_Runtime_Hybrid` folder banao.\n"
+        "- `Data/`\n- `Documents/`\n- `Reports/`\n"
+        "`Data/Sales_Data.xlsx`, `Documents/Sales_Report.docx`, `Reports/Sales_Report.pdf` banao.\n"
+        "| Customer | Service | Quantity | Rate |\n|---|---|---:|---:|\n"
+        "| Rahul | Video Editing | 2 | 500 |\n"
+        "| Priya | Photography | 3 | 750 |\n"
+        "| Amit | Reel Production | 1 | 1200 |\n"
+        "| Neha | Product Shoot | 4 | 300 |\n"
+        "| Karan | Brand Video | 2 | 900 |\n"
+        "Verify all 3 files."
+    )
+    subs = coord.decompose_goal(goal)
+    deliv = await coord.execute_objective(goal, subtasks=subs)
+    assert deliv.verified is True, deliv.summary
+
+    d = _docx.Document(str(desk / "MH_Runtime_Hybrid" / "Documents" / "Sales_Report.docx"))
+    assert len(d.tables) == 1
+    assert len(d.tables[0].rows) == 6
+    pdf_txt = "\n".join(pg.extract_text() or "" for pg in pypdf.PdfReader(str(desk / "MH_Runtime_Hybrid" / "Reports" / "Sales_Report.pdf")).pages)
+    for name in ("Rahul", "Priya", "Amit", "Neha", "Karan", "7,450"):
+        assert name in pdf_txt
+
+
+

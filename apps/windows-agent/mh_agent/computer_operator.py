@@ -436,23 +436,64 @@ def register_phase3_skills(skills_registry: Any, operator: ComputerOperator) -> 
 
     async def _skill_create_docx(params: dict[str, Any], _eng: Any) -> ActionResult:
         p = operator.router._resolve_user_path(str(params["path"]))
-        out = create_docx(p, title=str(params.get("title") or p.stem), paragraphs=list(params.get("paragraphs") or []), heading_bold=bool(params.get("heading_bold", True)))
-        return ActionResult(request_id=f"p3-{uuid.uuid4().hex[:8]}", action="run_skill", status=ActionStatus.COMPLETED, data=out)
+        out = create_docx(
+            p,
+            title=str(params.get("title") or p.stem),
+            paragraphs=list(params.get("paragraphs") or []),
+            heading_bold=bool(params.get("heading_bold", True)),
+            table_rows=params.get("table_rows"),
+            require_table=bool(params.get("require_table", False)),
+        )
+        ok = bool(out.get("verified", True))
+        return ActionResult(
+            request_id=f"p3-{uuid.uuid4().hex[:8]}",
+            action="run_skill",
+            status=ActionStatus.COMPLETED if ok else ActionStatus.FAILED,
+            data=out,
+            error="" if ok else str(out.get("error") or "DOCX verification failed"),
+        )
 
     async def _skill_create_xlsx(params: dict[str, Any], _eng: Any) -> ActionResult:
         p = operator.router._resolve_user_path(str(params["path"]))
         out = create_xlsx(p, sheet_name=str(params.get("sheet_name") or "Sheet1"), rows=params.get("rows"))
-        return ActionResult(request_id=f"p3-{uuid.uuid4().hex[:8]}", action="run_skill", status=ActionStatus.COMPLETED, data=out)
+        ok = bool(out.get("verified", True))
+        return ActionResult(
+            request_id=f"p3-{uuid.uuid4().hex[:8]}",
+            action="run_skill",
+            status=ActionStatus.COMPLETED if ok else ActionStatus.FAILED,
+            data=out,
+            error="" if ok else str(out.get("error") or "XLSX verification failed"),
+        )
 
     async def _skill_create_pptx(params: dict[str, Any], _eng: Any) -> ActionResult:
         p = operator.router._resolve_user_path(str(params["path"]))
         out = create_pptx(p, slides=params.get("slides"))
-        return ActionResult(request_id=f"p3-{uuid.uuid4().hex[:8]}", action="run_skill", status=ActionStatus.COMPLETED, data=out)
+        ok = bool(out.get("verified", True))
+        return ActionResult(
+            request_id=f"p3-{uuid.uuid4().hex[:8]}",
+            action="run_skill",
+            status=ActionStatus.COMPLETED if ok else ActionStatus.FAILED,
+            data=out,
+            error="" if ok else str(out.get("error") or "PPTX verification failed"),
+        )
 
     async def _skill_create_pdf(params: dict[str, Any], _eng: Any) -> ActionResult:
         p = operator.router._resolve_user_path(str(params["path"]))
-        out = create_pdf_from_text(p, title=str(params.get("title") or p.stem), lines=list(params.get("lines") or []))
-        return ActionResult(request_id=f"p3-{uuid.uuid4().hex[:8]}", action="run_skill", status=ActionStatus.COMPLETED, data=out)
+        out = create_pdf_from_text(
+            p,
+            title=str(params.get("title") or p.stem),
+            lines=list(params.get("lines") or []),
+            table_rows=params.get("table_rows"),
+            require_table=bool(params.get("require_table", False)),
+        )
+        ok = bool(out.get("verified", True))
+        return ActionResult(
+            request_id=f"p3-{uuid.uuid4().hex[:8]}",
+            action="run_skill",
+            status=ActionStatus.COMPLETED if ok else ActionStatus.FAILED,
+            data=out,
+            error="" if ok else str(out.get("error") or "PDF verification failed"),
+        )
 
     async def _skill_inspect_pdf(params: dict[str, Any], _eng: Any) -> ActionResult:
         p = operator.router._resolve_user_path(str(params["path"]))
