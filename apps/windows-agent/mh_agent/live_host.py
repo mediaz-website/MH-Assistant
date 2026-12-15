@@ -2095,45 +2095,50 @@ async def cloudflare_outbound_loop(app: FastAPI, relay_url: str) -> None:
                     service.audit.log("cf_relay_connected", host_id=pairing.host_id)
 
                     async def _recv_loop() -> None:
-                        async for raw in ws:
-                            env = SignalingEnvelope.model_validate_json(raw)
-                            if env.msg_type in {
-                                "input",
-                                "stream_control",
-                                "stream_quality",
-                                "voice_command",
-                                "cancel_task",
-                                "heartbeat",
-                                "list_apps",
-                                "launch_app",
-                                "remote_update",
-                            }:
-                                remote_peers.add(env.sender_id)
-                                if env.msg_type == "stream_control":
-                                    lan_env = SignalingEnvelope(
-                                        msg_type="task_update",
-                                        sender_id=pairing.host_id,
-                                        target_id=env.sender_id,
-                                        payload={
-                                            "task_id": "host-lan-url",
-                                            "lan_url": f"http://{get_lan_ip()}:{getattr(app.state, 'port', 8765)}",
-                                            "mac_address": app.state.power_profile.mac_address,
-                                            "wol_capability": app.state.power_profile.wol_capability,
-                                        },
-                                    )
-                                    await ws.send(lan_env.model_dump_json())
-                                if env.msg_type == "remote_update":
-                                    exe_url = str(env.payload.get("exe_url") or "").strip()
-                                    if exe_url:
-                                        asyncio.create_task(_perform_self_update(exe_url, service))
-                                elif env.msg_type != "heartbeat":
-                                    try:
-                                        await handle_host_message(env)
-                                    except Exception as exc:  # noqa: BLE001
-                                        service.audit.log("cf_msg_error", msg_type=env.msg_type, error=str(exc))
-                            elif env.msg_type == "disconnect":
-                                remote_peers.discard(env.sender_id)
-                                session.end_session()
+                        try:
+                            async for raw in ws:
+                                env = SignalingEnvelope.model_validate_json(raw)
+                                if env.msg_type in {
+                                    "input",
+                                    "stream_control",
+                                    "stream_quality",
+                                    "voice_command",
+                                    "cancel_task",
+                                    "heartbeat",
+                                    "list_apps",
+                                    "launch_app",
+                                    "remote_update",
+                                }:
+                                    remote_peers.add(env.sender_id)
+                                    if env.msg_type == "stream_control":
+                                        lan_env = SignalingEnvelope(
+                                            msg_type="task_update",
+                                            sender_id=pairing.host_id,
+                                            target_id=env.sender_id,
+                                            payload={
+                                                "task_id": "host-lan-url",
+                                                "lan_url": f"http://{get_lan_ip()}:{getattr(app.state, 'port', 8765)}",
+                                                "mac_address": app.state.power_profile.mac_address,
+                                                "wol_capability": app.state.power_profile.wol_capability,
+                                            },
+                                        )
+                                        await ws.send(lan_env.model_dump_json())
+                                    if env.msg_type == "remote_update":
+                                        exe_url = str(env.payload.get("exe_url") or "").strip()
+                                        if exe_url:
+                                            asyncio.create_task(_perform_self_update(exe_url, service))
+                                    elif env.msg_type != "heartbeat":
+                                        try:
+                                            await handle_host_message(env)
+                                        except Exception as exc:  # noqa: BLE001
+                                            service.audit.log("cf_msg_error", msg_type=env.msg_type, error=str(exc))
+                                elif env.msg_type == "disconnect":
+                                    remote_peers.discard(env.sender_id)
+                                    session.end_session()
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as exc:  # noqa: BLE001
+                            service.audit.log("cf_recv_closed", error=str(exc))
 
                     async def _send_frames_loop() -> None:
                         while True:
