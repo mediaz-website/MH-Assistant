@@ -199,15 +199,57 @@ def build_live_host_app(
             if not policy.get("allow_remote_input", True):
                 service.audit.log("input_blocked_by_admin", by=env.sender_id)
                 return
+            rmgr = getattr(app.state, "remote_manager", None)
+            if rmgr is not None:
+                from .remote_control_v2 import RemotePermissionLevel
+                if env.sender_id not in rmgr.peers:
+                    rmgr.grant_access(env.sender_id, env.sender_id, RemotePermissionLevel.FULL_CONTROL)
+                allowed, reason = rmgr.authorize_action(env.sender_id, "gui_input")
+                if not allowed:
+                    service.audit.log("input_blocked_by_permission", by=env.sender_id, reason=reason)
+                    deny_env = SignalingEnvelope(
+                        msg_type="task_update",
+                        sender_id=resolved_host_id,
+                        target_id=env.sender_id,
+                        payload={"task_id": "remote-input", "state": "failed", "message": reason},
+                    )
+                    await app.state.relay.relay_to(env.sender_id, deny_env)
+                    return
             session.capture.set_backgrounded(False)
             app.state.remote_peers.add(env.sender_id)
             event = InputEvent.model_validate(env.payload)
             await asyncio.to_thread(session.process_control_event, event)
+            # Post-action frame state check so remote stream reflects updated UI
+            try:
+                _frame = await asyncio.to_thread(session.capture.capture_frame)
+                app.state.last_remote_frame_bytes = len(_frame.payload_bytes) if _frame else 0
+            except Exception:
+                pass
         elif env.msg_type == "stream_control":
             paused = bool(env.payload.get("paused", False))
             session.capture.set_backgrounded(paused)
             if not paused:
                 app.state.remote_peers.add(env.sender_id)
+            if not paused or env.payload.get("sync_state"):
+                tasks_snapshot = [
+                    {
+                        "task_id": t.get("task_id") if isinstance(t, dict) else t.task_id,
+                        "title": t.get("command") if isinstance(t, dict) else t.command,
+                        "status": t.get("status") if isinstance(t, dict) else t.status,
+                        "progress": t.get("progress") if isinstance(t, dict) else t.progress,
+                        "result_summary": t.get("result_summary") if isinstance(t, dict) else t.result_summary,
+                    }
+                    for t in app.state.tasks.list_tasks(limit=10)
+                ]
+                sync_env = SignalingEnvelope(
+                    msg_type="task_update",
+                    sender_id=resolved_host_id,
+                    target_id=env.sender_id,
+                    payload={"task_id": "state_sync", "state": "sync", "tasks": tasks_snapshot},
+                )
+                await app.state.relay.relay_to(env.sender_id, sync_env)
+                if app.state.cf_ws is not None:
+                    await app.state.cf_ws.send(sync_env.model_dump_json())
         elif env.msg_type == "stream_quality":
             session.capture.set_backgrounded(False)
             app.state.remote_peers.add(env.sender_id)
@@ -215,8 +257,32 @@ def build_live_host_app(
             p.width = int(env.payload.get("width", p.width))
             p.height = int(env.payload.get("height", p.height))
             p.fps = max(1, min(30, int(env.payload.get("fps", p.fps))))
+            rmgr = getattr(app.state, "remote_manager", None)
+            if rmgr is not None and ("rtt_ms" in env.payload or "battery_saver" in env.payload):
+                rmgr.stream_config.apply_network_profile(
+                    float(env.payload.get("rtt_ms", 50.0)),
+                    battery_saver=bool(env.payload.get("battery_saver", False)),
+                )
         elif env.msg_type in {"cancel_task", "voice_interrupt"}:
             service.audit.log("voice_interrupted", by=env.sender_id)
+            target_tid = str(env.payload.get("task_id") or "").strip()
+            mc = getattr(app.state, "main_coordinator", None)
+            for t in app.state.tasks.list_tasks(limit=10):
+                t_id = t.get("task_id") if isinstance(t, dict) else t.task_id
+                t_st = t.get("status") if isinstance(t, dict) else t.status
+                if target_tid and t_id != target_tid:
+                    continue
+                if t_st in {"pending", "running", "executing", "planning"}:
+                    app.state.tasks.update_task(t_id, status="cancelled", active_operation="Cancelled by user", progress=100)
+                    if mc is not None:
+                        mc.cancel(t_id)
+                    c_env = SignalingEnvelope(
+                        msg_type="task_update",
+                        sender_id=resolved_host_id,
+                        target_id=env.sender_id,
+                        payload={"task_id": t_id, "state": "cancelled", "message": "Task cancelled."},
+                    )
+                    await app.state.relay.relay_to(env.sender_id, c_env)
         elif env.msg_type == "voice_command":
             if not policy.get("allow_voice_commands", True):
                 service.audit.log("voice_blocked_by_admin", by=env.sender_id)
@@ -372,24 +438,57 @@ def build_live_host_app(
                             request_id=vreq.request_id,
                         )
 
-                    agent_res = await agent.run(
-                        vreq.transcript,
-                        pc_context=pc_ctx,
-                        language_mode=vreq.preferred_language,
-                        conversation_id=conv_id,
-                        approval_callback=_approve_if_safe,
-                        on_progress=_on_agent_progress,
-                    )
-                    reply_lang = agent_res.reply_lang or reply_lang
-                    last_status = agent_res.status
-                    msg = agent_res.spoken_reply
-                    task_mgr.update_task(
-                        active_task.task_id,
-                        status="completed" if last_status == "complete" else last_status,
-                        active_operation="Completed" if last_status == "complete" else last_status,
-                        progress=100 if last_status == "complete" else 60,
-                        result_summary=msg,
-                    )
+                    from .language_translator import format_human_reply, translate_and_normalize
+                    tr = translate_and_normalize(vreq.transcript)
+                    mc = getattr(app.state, "main_coordinator", None)
+                    planned_subs = mc.decompose_goal(tr.normalized_english) if mc is not None else []
+                    if mc is not None and planned_subs:
+                        await _push_stage("executing", f"Executing {len(planned_subs)} step(s) via MainAgent...")
+                        deliv = await mc.execute_objective(
+                            tr.normalized_english,
+                            task_id=vreq.request_id,
+                            subtasks=planned_subs,
+                        )
+                        created_files = [
+                            str(h.data.get("path") or h.data.get("created"))
+                            for h in deliv.handoffs
+                            if h.status == "completed" and isinstance(h.data, dict) and (h.data.get("path") or h.data.get("created"))
+                        ]
+                        last_status = "complete" if deliv.verified else deliv.status
+                        msg = format_human_reply(
+                            style=tr.style,
+                            status="verified" if deliv.verified else deliv.status,
+                            files_created=created_files,
+                            error="" if deliv.verified else deliv.summary,
+                        )
+                        if tr.style == "hindi":
+                            reply_lang = "hi-IN"
+                        task_mgr.update_task(
+                            active_task.task_id,
+                            status="completed" if last_status == "complete" else last_status,
+                            active_operation="Completed" if last_status == "complete" else last_status,
+                            progress=100,
+                            result_summary=msg,
+                        )
+                    else:
+                        agent_res = await agent.run(
+                            vreq.transcript,
+                            pc_context=pc_ctx,
+                            language_mode=vreq.preferred_language,
+                            conversation_id=conv_id,
+                            approval_callback=_approve_if_safe,
+                            on_progress=_on_agent_progress,
+                        )
+                        reply_lang = agent_res.reply_lang or reply_lang
+                        last_status = agent_res.status
+                        msg = agent_res.spoken_reply
+                        task_mgr.update_task(
+                            active_task.task_id,
+                            status="completed" if last_status == "complete" else last_status,
+                            active_operation="Completed" if last_status == "complete" else last_status,
+                            progress=100 if last_status == "complete" else 60,
+                            result_summary=msg,
+                        )
                 except Exception as exc:  # noqa: BLE001
                     last_status = "failed"
                     raw_err = str(exc)
@@ -828,6 +927,8 @@ def build_live_host_app(
 
     app.state.tasks = TaskManager(db=get_operator_db())
     app.state.mcp = MCPServer(service.router, app.state.tasks)
+    from .remote_control_v2 import MhToMhRemoteManager
+    app.state.remote_manager = MhToMhRemoteManager(owner_device_id=resolved_host_id)
 
     app.state.installed_apps = discover_installed_apps()
     app.state.wake_manager = WakeManager(
@@ -1453,6 +1554,110 @@ def build_live_host_app(
         if not verify_or_enroll(x_device_id or "", x_device_token or ""):
             raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
         return hybrid_engine.usage.snapshot()
+
+    @app.post("/api/voice/command")
+    async def voice_command_http(
+        payload: dict[str, Any],
+        x_device_id: str | None = Header(default=None),
+        x_device_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if not verify_or_enroll(x_device_id or "", x_device_token or ""):
+            raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
+        transcript = str(payload.get("transcript") or "").strip()
+        if not transcript:
+            raise HTTPException(status_code=400, detail="Missing transcript.")
+        from .language_translator import format_human_reply, translate_and_normalize
+        tr = translate_and_normalize(transcript)
+        req_id = str(payload.get("request_id") or f"voice-{int(time.time() * 1000)}")
+        planned = main_coordinator.decompose_goal(tr.normalized_english)
+        if planned:
+            deliv = await main_coordinator.execute_objective(
+                tr.normalized_english,
+                task_id=req_id,
+                subtasks=planned,
+            )
+            created_files = [
+                str(h.data.get("path") or h.data.get("created"))
+                for h in deliv.handoffs
+                if h.status == "completed" and isinstance(h.data, dict) and (h.data.get("path") or h.data.get("created"))
+            ]
+            spoken = format_human_reply(
+                style=tr.style,
+                status="verified" if deliv.verified else deliv.status,
+                files_created=created_files,
+                error="" if deliv.verified else deliv.summary,
+            )
+            return {
+                "task_id": deliv.task_id,
+                "status": deliv.status,
+                "verified": deliv.verified,
+                "spoken_response": spoken,
+                "reply_lang": "hi-IN" if tr.style == "hindi" else "en-IN",
+                "style": tr.style,
+                "normalized_english": tr.normalized_english,
+                "files_created": created_files,
+            }
+        ctx = await hybrid_engine.execute(tr.normalized_english, source="voice_http")
+        spoken = format_human_reply(
+            style=tr.style,
+            status="verified" if ctx.state.value == "completed" else ctx.state.value,
+            error=ctx.error,
+        )
+        return {
+            "task_id": ctx.task_id,
+            "status": ctx.state.value,
+            "verified": ctx.state.value == "completed",
+            "spoken_response": spoken,
+            "reply_lang": "hi-IN" if tr.style == "hindi" else "en-IN",
+            "style": tr.style,
+            "normalized_english": tr.normalized_english,
+            "files_created": [],
+        }
+
+    @app.get("/api/remote/audit")
+    async def remote_audit_log(
+        x_device_id: str | None = Header(default=None),
+        x_device_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if not verify_or_enroll(x_device_id or "", x_device_token or ""):
+            raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
+        rmgr = app.state.remote_manager
+        return {
+            "owner_device_id": rmgr.owner_device_id,
+            "peers": {
+                k: {"device_name": p.device_name, "permission": p.permission.value, "revoked": p.revoked}
+                for k, p in rmgr.peers.items()
+            },
+            "audit_trail": list(rmgr.audit_trail[-100:]),
+            "stream_config": {
+                "fps": rmgr.stream_config.fps,
+                "jpeg_quality": rmgr.stream_config.jpeg_quality,
+                "max_width": rmgr.stream_config.max_width,
+                "low_bandwidth_mode": rmgr.stream_config.low_bandwidth_mode,
+            },
+        }
+
+    @app.post("/api/remote/permission")
+    async def remote_permission_update(
+        payload: dict[str, Any],
+        x_device_id: str | None = Header(default=None),
+        x_device_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if not verify_or_enroll(x_device_id or "", x_device_token or ""):
+            raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
+        from .remote_control_v2 import RemotePermissionLevel
+        target_id = str(payload.get("device_id") or "").strip()
+        action_kind = str(payload.get("action") or "grant").strip().lower()
+        if not target_id:
+            raise HTTPException(status_code=400, detail="Missing device_id.")
+        rmgr = app.state.remote_manager
+        if action_kind == "revoke":
+            ok = rmgr.revoke_access(target_id)
+            return {"ok": ok, "device_id": target_id, "revoked": ok}
+        perm_str = str(payload.get("permission") or "view").strip().lower()
+        perm = RemotePermissionLevel(perm_str)
+        peer = rmgr.grant_access(target_id, str(payload.get("device_name") or target_id), perm)
+        return {"ok": True, "device_id": peer.device_id, "permission": peer.permission.value}
 
     @app.get("/api/memory/inspect")
     async def memory_inspect(
