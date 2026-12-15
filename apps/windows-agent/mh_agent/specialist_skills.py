@@ -266,6 +266,7 @@ def run_specialist_skill(skill: str, params: dict[str, Any]) -> dict[str, Any]:
             out,
             title=str(params.get("title") or out.stem),
             lines=list(params.get("lines") or []),
+            table_rows=params.get("table_rows"),
         )
     if name == "verify_office_pdf":
         from .office_pdf import verify_office_pdf
@@ -276,6 +277,21 @@ def run_specialist_skill(skill: str, params: dict[str, Any]) -> dict[str, Any]:
             expected_sheet=params.get("expected_sheet"),
             expected_min_rows=int(params.get("expected_min_rows") or 0),
             require_formulas=bool(params.get("require_formulas", False)),
+            expected_terms=params.get("expected_terms"),
+            expected_table_rows=int(params.get("expected_table_rows") or 0),
+            expected_customers=params.get("expected_customers"),
+            expected_metrics=params.get("expected_metrics"),
+        )
+    if name == "verify_cross_format":
+        from .office_pdf import verify_cross_format_report
+
+        d_path = Path(str(params.get("resolved_docx_path") or params.get("docx_path") or ""))
+        p_path = Path(str(params.get("resolved_pdf_path") or params.get("pdf_path") or ""))
+        return verify_cross_format_report(
+            d_path,
+            p_path,
+            expected_customers=params.get("expected_customers"),
+            expected_metrics=params.get("expected_metrics"),
             expected_terms=params.get("expected_terms"),
         )
     return {"verified": False, "error": f"Unknown specialist skill: {skill}"}

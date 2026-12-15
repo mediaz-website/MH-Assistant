@@ -529,6 +529,10 @@ class CommandRouter:
         skill_params = dict(params.get("params") or params)
         if skill_params.get("path") and not skill_params.get("resolved_path"):
             skill_params["resolved_path"] = str(self._resolve_user_path(str(skill_params["path"])))
+        if skill_params.get("docx_path") and not skill_params.get("resolved_docx_path"):
+            skill_params["resolved_docx_path"] = str(self._resolve_user_path(str(skill_params["docx_path"])))
+        if skill_params.get("pdf_path") and not skill_params.get("resolved_pdf_path"):
+            skill_params["resolved_pdf_path"] = str(self._resolve_user_path(str(skill_params["pdf_path"])))
         res = run_specialist_skill(skill, skill_params)
         if not res.get("verified"):
             raise RuntimeError(str(res.get("error") or f"Skill '{skill}' verification failed"))

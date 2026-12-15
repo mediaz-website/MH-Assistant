@@ -8,7 +8,7 @@ from mh_agent.command_router import CommandRouter
 from mh_agent.config import AgentConfig
 from mh_agent.hybrid_engine import LocalActionEngine
 from mh_agent.multi_agent import MainAgentCoordinator
-from mh_agent.office_pdf import verify_office_pdf
+from mh_agent.office_pdf import create_docx, create_pdf_from_text, verify_cross_format_report, verify_office_pdf
 from mh_agent.task_manager import TaskManager
 from mh_protocol import AccessMode, ActionRequest, ActionStatus
 
@@ -80,6 +80,7 @@ async def test_multiformat_coord_1797318326333_end_to_end(tmp_path: Path, monkey
     qa_subs = [s for s in subtasks if s.action == "run_skill" and s.params.get("skill") == "verify_office_pdf"]
     assert len(qa_subs) == 3
     assert all(s.specialist == "QAAgent" for s in qa_subs)
+    assert any(s.action == "run_skill" and s.params.get("skill") == "verify_cross_format" for s in subtasks)
 
     deliv = await coord.execute_objective(goal, subtasks=subtasks)
     assert deliv.verified is True, deliv.summary
@@ -94,12 +95,35 @@ async def test_multiformat_coord_1797318326333_end_to_end(tmp_path: Path, monkey
     assert qa_x["verified"] is True
     assert qa_x["calculated_summary"] == {"total": 7450.0, "average": 1490.0, "max": 2250.0, "min": 1000.0}
 
-    qa_d = verify_office_pdf(docx_path, expected_terms=["Mediazz Hub"])
-    assert qa_d["verified"] is True
+    customers = ["Rahul", "Priya", "Amit", "Neha", "Karan"]
+    metrics = {"Total Sales": "7,450", "Average Sales": "1,490", "Highest Sale": "2,250", "Lowest Sale": "1,000"}
+    qa_d = verify_office_pdf(
+        docx_path,
+        expected_table_rows=5,
+        expected_customers=customers,
+        expected_metrics=metrics,
+        expected_terms=["Mediazz Hub", "Business Analysis", "Conclusion"],
+    )
+    assert qa_d["verified"] is True, qa_d.get("error")
     assert qa_d["table_count"] >= 1
+    assert qa_d["data_rows"] == 5
 
-    qa_p = verify_office_pdf(pdf_path, expected_terms=["Mediazz Hub", "Rahul"])
-    assert qa_p["verified"] is True
+    qa_p = verify_office_pdf(
+        pdf_path,
+        expected_customers=customers,
+        expected_metrics=metrics,
+        expected_terms=["Mediazz Hub", "Business Analysis", "Conclusion"],
+    )
+    assert qa_p["verified"] is True, qa_p.get("error")
+
+    cross = verify_cross_format_report(
+        docx_path,
+        pdf_path,
+        expected_customers=customers,
+        expected_metrics=metrics,
+        expected_terms=["Mediazz Hub", "Business Analysis", "Conclusion"],
+    )
+    assert cross["verified"] is True, cross.get("error")
 
 
 @pytest.mark.anyio
@@ -130,3 +154,40 @@ def test_decompose_never_invents_mh_folder_1(tmp_path: Path, monkeypatch: pytest
     coord = _make_coord(desk, tmp_path, monkeypatch)
     # Folder creation intent with no identifiable folder name must return [] (clarify), never MH_Folder_1
     assert coord.decompose_goal("Ek folder banao aur usme Report.txt create karo") == []
+
+
+def test_qa_rejects_docx_zero_tables_missing_metrics_and_cross_format_mismatch(tmp_path: Path) -> None:
+    customers = ["Rahul", "Priya", "Amit", "Neha", "Karan"]
+    metrics = {"Total Sales": "7,450", "Average Sales": "1,490", "Highest Sale": "2,250", "Lowest Sale": "1,000"}
+
+    # 1. DOCX with zero tables must fail even if title is present
+    bad_docx = tmp_path / "zero_tables.docx"
+    create_docx(bad_docx, title="Mediazz Hub — Sales Performance Report", paragraphs=["Average Sales", "Business Analysis", "Conclusion"])
+    res_d = verify_office_pdf(bad_docx, expected_table_rows=5, expected_customers=customers, expected_metrics=metrics)
+    assert res_d["verified"] is False
+    assert "table" in (res_d.get("error") or "").lower()
+
+    # 2. PDF with table but missing metric values must fail
+    bad_pdf = tmp_path / "missing_metrics.pdf"
+    create_pdf_from_text(
+        bad_pdf,
+        title="Mediazz Hub — Sales Performance Report",
+        lines=["Average Sales", "Highest Sale", "Lowest Sale", "Business Analysis", "Conclusion"],
+        table_rows=[["Customer", "Amount"], ["Rahul", "1000"], ["Priya", "2250"], ["Amit", "1200"], ["Neha", "1200"], ["Karan", "1800"]],
+    )
+    res_p = verify_office_pdf(bad_pdf, expected_customers=customers, expected_metrics=metrics)
+    assert res_p["verified"] is False
+    assert "7,450" in (res_p.get("error") or "") or "1,490" in (res_p.get("error") or "")
+
+    # 3. Cross-format mismatch (good PDF vs bad DOCX) must fail
+    good_pdf = tmp_path / "good.pdf"
+    create_pdf_from_text(
+        good_pdf,
+        title="Mediazz Hub — Sales Performance Report",
+        lines=["Total Sales: ₹7,450", "Average Sales: ₹1,490", "Highest Sale: ₹2,250", "Lowest Sale: ₹1,000", "Business Analysis", "Conclusion"],
+        table_rows=[["Customer", "Amount"], ["Rahul", "1000"], ["Priya", "2250"], ["Amit", "1200"], ["Neha", "1200"], ["Karan", "1800"]],
+    )
+    cross_bad = verify_cross_format_report(bad_docx, good_pdf, expected_customers=customers, expected_metrics=metrics)
+    assert cross_bad["verified"] is False
+    assert cross_bad["docx_verified"] is False
+    assert cross_bad["pdf_verified"] is True

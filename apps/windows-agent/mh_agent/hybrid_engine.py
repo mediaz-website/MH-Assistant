@@ -187,6 +187,7 @@ class SkillRegistry:
                 "create_pptx",
                 "create_pdf",
                 "verify_office_pdf",
+                "verify_cross_format",
                 "image_resize_and_organize",
                 "spreadsheet_cleanup_report",
                 "creative_project_workflow",

@@ -6,8 +6,147 @@ import html
 import re
 import xml.etree.ElementTree as ET
 import zipfile
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+
+@dataclass
+class StructuredReportData:
+    """Single validated source of truth for XLSX, DOCX, PDF generation and cross-format QA."""
+
+    title: str
+    headers: list[str]
+    records: list[list[Any]]  # [Customer, Product, Quantity, Rate, Amount]
+    total_sales: float
+    average_sales: float
+    highest_sale: float
+    lowest_sale: float
+    business_analysis: str
+    conclusion: str
+
+    @classmethod
+    def from_table_rows(
+        cls,
+        *,
+        title: str,
+        md_table_rows: list[list[str]],
+        business_analysis: str = "",
+        conclusion: str = "",
+    ) -> "StructuredReportData":
+        if len(md_table_rows) < 2:
+            raise ValueError("StructuredReportData requires a header row and at least one customer record.")
+        hdr = list(md_table_rows[0])
+        if "Amount" not in hdr and len(hdr) == 4:
+            hdr.append("Amount")
+        parsed_records: list[list[Any]] = []
+        amounts: list[float] = []
+        for row in md_table_rows[1:]:
+            cells: list[Any] = []
+            for c_val in row:
+                s = str(c_val).strip()
+                if re.fullmatch(r"-?\d+", s):
+                    cells.append(int(s))
+                elif re.fullmatch(r"-?\d+\.\d+", s):
+                    cells.append(float(s))
+                else:
+                    cells.append(s)
+            if len(cells) >= 4 and isinstance(cells[2], (int, float)) and isinstance(cells[3], (int, float)):
+                amt = float(cells[2]) * float(cells[3])
+                if len(cells) < len(hdr):
+                    cells.append(int(amt) if amt.is_integer() else round(amt, 2))
+                amounts.append(amt)
+            elif len(cells) >= 5 and isinstance(cells[4], (int, float)):
+                amounts.append(float(cells[4]))
+            parsed_records.append(cells)
+
+        if not amounts:
+            raise ValueError("StructuredReportData could not compute numeric Amounts from records.")
+        total = sum(amounts)
+        avg = total / len(amounts)
+        high = max(amounts)
+        low = min(amounts)
+        return cls(
+            title=title or "Sales Performance Report",
+            headers=hdr,
+            records=parsed_records,
+            total_sales=total,
+            average_sales=avg,
+            highest_sale=high,
+            lowest_sale=low,
+            business_analysis=business_analysis
+            or f"Business Analysis: Across {len(parsed_records)} customer orders, total revenue reached Rs. {total:,.0f} with an average order value of Rs. {avg:,.0f}.",
+            conclusion=conclusion
+            or "Conclusion: High-value creative production packages drive peak revenue; maintaining balanced service tiers supports consistent growth.",
+        )
+
+    @staticmethod
+    def _fmt_inr(val: float) -> str:
+        return f"₹{val:,.0f}" if float(val).is_integer() else f"₹{val:,.2f}"
+
+    def metric_lines(self) -> list[str]:
+        return [
+            f"Total Sales: {self._fmt_inr(self.total_sales)}",
+            f"Average Sales: {self._fmt_inr(self.average_sales)}",
+            f"Highest Sale: {self._fmt_inr(self.highest_sale)}",
+            f"Lowest Sale: {self._fmt_inr(self.lowest_sale)}",
+        ]
+
+    def table_as_strings(self) -> list[list[str]]:
+        return [[str(c) for c in self.headers]] + [[str(c) for c in r] for r in self.records]
+
+    def to_docx_payload(self) -> dict[str, Any]:
+        return {
+            "title": self.title,
+            "table_rows": self.table_as_strings(),
+            "paragraphs": [
+                "Summary Metrics",
+                *self.metric_lines(),
+                self.business_analysis,
+                self.conclusion,
+            ],
+        }
+
+    def to_pdf_payload(self) -> dict[str, Any]:
+        return {
+            "title": self.title,
+            "table_rows": self.table_as_strings(),
+            "lines": [
+                "Summary Metrics",
+                *self.metric_lines(),
+                self.business_analysis,
+                self.conclusion,
+            ],
+        }
+
+    def to_xlsx_rows(self) -> list[list[Any]]:
+        rows: list[list[Any]] = [list(self.headers)]
+        data_start = 2
+        for r_idx, rec in enumerate(self.records, data_start):
+            row = list(rec[:4])
+            row.append(f"=C{r_idx}*D{r_idx}")
+            rows.append(row)
+        data_end = len(rows)
+        amt_col = _col_letter(len(self.headers))
+        rows.append(["Total Sales", "", "", "", f"=SUM({amt_col}{data_start}:{amt_col}{data_end})"])
+        rows.append(["Average Sales", "", "", "", f"=AVERAGE({amt_col}{data_start}:{amt_col}{data_end})"])
+        rows.append(["Highest Sale", "", "", "", f"=MAX({amt_col}{data_start}:{amt_col}{data_end})"])
+        rows.append(["Lowest Sale", "", "", "", f"=MIN({amt_col}{data_start}:{amt_col}{data_end})"])
+        return rows
+
+    def expected_customers(self) -> list[str]:
+        return [str(r[0]) for r in self.records if r and str(r[0]).strip()]
+
+    def expected_metrics(self) -> dict[str, str]:
+        def _num(v: float) -> str:
+            return f"{v:,.0f}" if float(v).is_integer() else f"{v:,.2f}"
+
+        return {
+            "Total Sales": _num(self.total_sales),
+            "Average Sales": _num(self.average_sales),
+            "Highest Sale": _num(self.highest_sale),
+            "Lowest Sale": _num(self.lowest_sale),
+        }
 
 
 def _col_letter(idx: int) -> str:
@@ -117,17 +256,22 @@ def create_docx(
 
 def read_docx(path: Path) -> dict[str, Any]:
     if not path.is_file() or not zipfile.is_zipfile(path):
-        return {"path": str(path), "valid_zip": False, "text": "", "word_count": 0, "paragraph_count": 0, "table_count": 0}
+        return {"path": str(path), "valid_zip": False, "text": "", "word_count": 0, "paragraph_count": 0, "table_count": 0, "tables": []}
     try:
         import docx as _docx  # type: ignore
 
         doc = _docx.Document(str(path))
         parts: list[str] = [p.text for p in doc.paragraphs if p.text.strip()]
+        tables_data: list[list[list[str]]] = []
         for tbl in doc.tables:
+            t_rows: list[list[str]] = []
             for row in tbl.rows:
-                row_txt = " | ".join(c.text.strip() for c in row.cells)
+                cells = [c.text.strip() for c in row.cells]
+                t_rows.append(cells)
+                row_txt = " | ".join(cells)
                 if row_txt.strip():
                     parts.append(row_txt)
+            tables_data.append(t_rows)
         joined = "\n".join(parts)
         return {
             "path": str(path),
@@ -136,13 +280,14 @@ def read_docx(path: Path) -> dict[str, Any]:
             "word_count": len(joined.split()),
             "paragraph_count": len(doc.paragraphs),
             "table_count": len(doc.tables),
+            "tables": tables_data,
         }
     except ImportError:
         with zipfile.ZipFile(path, "r") as zf:
             root = ET.fromstring(zf.read("word/document.xml"))
         texts = [el.text for el in root.iter() if el.tag.endswith("}t") and el.text]
         joined = " ".join(texts)
-        return {"path": str(path), "valid_zip": True, "text": joined, "word_count": len(joined.split())}
+        return {"path": str(path), "valid_zip": True, "text": joined, "word_count": len(joined.split()), "table_count": 0, "tables": []}
 
 
 # ---------------- EXCEL (.xlsx) ----------------
@@ -379,14 +524,22 @@ def read_pptx(path: Path) -> dict[str, Any]:
 
 # ---------------- PDF (.pdf) ----------------
 
-def create_pdf_from_text(path: Path, *, title: str, lines: list[str]) -> dict[str, Any]:
-    """Generate a valid single-page PDF 1.4 document with searchable text."""
+def create_pdf_from_text(
+    path: Path,
+    *,
+    title: str,
+    lines: list[str],
+    table_rows: list[list[str]] | None = None,
+) -> dict[str, Any]:
+    """Generate a valid PDF document with optional formatted ReportLab table and searchable text."""
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
+        from reportlab.lib import colors  # type: ignore
         from reportlab.lib.pagesizes import LETTER  # type: ignore
+        from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet  # type: ignore
         from reportlab.pdfbase import pdfmetrics  # type: ignore
         from reportlab.pdfbase.ttfonts import TTFont  # type: ignore
-        from reportlab.pdfgen import canvas  # type: ignore
+        from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle  # type: ignore
 
         font_name = "Helvetica"
         arial_ttf = Path("C:/Windows/Fonts/arial.ttf")
@@ -397,26 +550,55 @@ def create_pdf_from_text(path: Path, *, title: str, lines: list[str]) -> dict[st
             except Exception:
                 font_name = "Helvetica"
 
-        c = canvas.Canvas(str(path), pagesize=LETTER)
-        width, height = LETTER
-        y = height - 54
+        def _safe_txt(s: str) -> str:
+            return str(s) if font_name != "Helvetica" else str(s).replace("₹", "INR ")
+
+        styles = getSampleStyleSheet()
+        title_style = ParagraphStyle(
+            "MhTitle",
+            parent=styles["Heading1"],
+            fontName=font_name,
+            fontSize=15,
+            leading=20,
+            spaceAfter=10,
+        )
+        body_style = ParagraphStyle(
+            "MhBody",
+            parent=styles["Normal"],
+            fontName=font_name,
+            fontSize=10,
+            leading=14,
+            spaceAfter=6,
+        )
+
+        story: list[Any] = []
         if title:
-            c.setFont(font_name, 14)
-            t_txt = title if font_name != "Helvetica" else title.replace("₹", "INR ")
-            c.drawString(48, y, t_txt[:110])
-            y -= 26
-        c.setFont(font_name, 10)
+            story.append(Paragraph(html.escape(_safe_txt(title)), title_style))
+            story.append(Spacer(1, 6))
+        if table_rows:
+            str_rows = [[_safe_txt(str(c)) for c in r] for r in table_rows]
+            tbl = Table(str_rows, repeatRows=1)
+            tbl.setStyle(
+                TableStyle(
+                    [
+                        ("FONTNAME", (0, 0), (-1, -1), font_name),
+                        ("FONTSIZE", (0, 0), (-1, -1), 9),
+                        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E293B")),
+                        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                        ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
+                        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                        ("TOPPADDING", (0, 0), (-1, -1), 5),
+                        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                    ]
+                )
+            )
+            story.append(tbl)
+            story.append(Spacer(1, 12))
         for ln in lines:
-            txt = str(ln) if font_name != "Helvetica" else str(ln).replace("₹", "INR ")
-            chunks = [txt[i : i + 95] for i in range(0, max(1, len(txt)), 95)]
-            for ch in chunks:
-                if y < 54:
-                    c.showPage()
-                    c.setFont(font_name, 10)
-                    y = height - 54
-                c.drawString(48, y, ch)
-                y -= 15
-        c.save()
+            story.append(Paragraph(html.escape(_safe_txt(str(ln))), body_style))
+
+        doc = SimpleDocTemplate(str(path), pagesize=LETTER, leftMargin=44, rightMargin=44, topMargin=44, bottomMargin=44)
+        doc.build(story)
         info = inspect_pdf(path)
         return {
             "path": str(path),
@@ -497,6 +679,52 @@ def inspect_pdf(path: Path) -> dict[str, Any]:
     }
 
 
+def _check_metrics_and_customers(
+    text: str,
+    *,
+    expected_customers: list[str] | None = None,
+    expected_metrics: dict[str, str] | None = None,
+    expected_terms: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    checks: list[dict[str, Any]] = []
+    txt_low = text.lower()
+    txt_nocomma = txt_low.replace(",", "")
+
+    for cust in expected_customers or []:
+        ok = cust.lower() in txt_low
+        checks.append({
+            "check": f"customer:{cust}",
+            "expected": cust,
+            "observed": "present" if ok else "missing",
+            "passed": ok,
+            "reason": "" if ok else f"Customer '{cust}' missing from document.",
+        })
+
+    for label, val in (expected_metrics or {}).items():
+        lbl_ok = label.lower() in txt_low
+        val_clean = str(val).replace("₹", "").replace(",", "").strip().lower()
+        val_ok = bool(val_clean) and (val_clean in txt_nocomma)
+        ok = lbl_ok and val_ok
+        checks.append({
+            "check": f"metric:{label}",
+            "expected": f"{label}: {val}",
+            "observed": f"label={lbl_ok}, value={val_ok}",
+            "passed": ok,
+            "reason": "" if ok else f"Metric '{label}' with value '{val}' missing (label={lbl_ok}, value={val_ok}).",
+        })
+
+    for term in expected_terms or []:
+        ok = term.lower() in txt_low
+        checks.append({
+            "check": f"term:{term}",
+            "expected": term,
+            "observed": "present" if ok else "missing",
+            "passed": ok,
+            "reason": "" if ok else f"Expected term '{term}' missing.",
+        })
+    return checks
+
+
 def verify_office_pdf(
     path: Path,
     *,
@@ -504,25 +732,28 @@ def verify_office_pdf(
     expected_min_rows: int = 0,
     require_formulas: bool = False,
     expected_terms: list[str] | None = None,
+    expected_table_rows: int = 0,
+    expected_customers: list[str] | None = None,
+    expected_metrics: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Strictly read-only independent QA validator for .xlsx, .docx, and .pdf deliverables."""
     if not path.is_file():
-        return {"path": str(path), "verified": False, "error": f"File not found: {path}"}
+        return {"path": str(path), "verified": False, "error": f"File not found: {path}", "checks": []}
     ext = path.suffix.lower()
     terms = [t for t in (expected_terms or []) if t]
 
     if ext == ".xlsx":
         info = read_xlsx(path)
         if not info.get("valid_zip"):
-            return {"path": str(path), "verified": False, "error": "Invalid XLSX (not a valid ZIP/OOXML archive)."}
+            return {"path": str(path), "verified": False, "error": "Invalid XLSX (not a valid ZIP/OOXML archive).", "checks": []}
         sheets = info.get("sheets") or []
         if expected_sheet and expected_sheet not in sheets:
-            return {"path": str(path), "verified": False, "error": f"Expected sheet '{expected_sheet}' missing (found {sheets})."}
+            return {"path": str(path), "verified": False, "error": f"Expected sheet '{expected_sheet}' missing (found {sheets}).", "checks": []}
         if expected_min_rows and int(info.get("row_count") or 0) < expected_min_rows:
-            return {"path": str(path), "verified": False, "error": f"Expected at least {expected_min_rows} rows, got {info.get('row_count')}."}
+            return {"path": str(path), "verified": False, "error": f"Expected at least {expected_min_rows} rows, got {info.get('row_count')}.", "checks": []}
         formulas = info.get("formulas") or []
         if require_formulas and not formulas:
-            return {"path": str(path), "verified": False, "error": "Expected Excel formulas, found 0."}
+            return {"path": str(path), "verified": False, "error": "Expected Excel formulas, found 0.", "checks": []}
         calc_amounts: list[float] = []
         for r in (info.get("rows") or [])[1:]:
             if len(r) >= 4 and isinstance(r[2], (int, float)) and isinstance(r[3], (int, float)):
@@ -545,39 +776,115 @@ def verify_office_pdf(
             "row_count": info.get("row_count"),
             "formulas": formulas,
             "calculated_summary": calc_summary,
+            "checks": [{"check": "xlsx_integrity", "expected": expected_sheet or "Sheet1", "observed": sheets, "passed": True, "reason": ""}],
         }
 
     if ext == ".docx":
         info = read_docx(path)
         if not info.get("valid_zip") or int(info.get("word_count") or 0) <= 0:
-            return {"path": str(path), "verified": False, "error": "Invalid or empty DOCX (OOXML check failed)."}
-        txt_low = str(info.get("text") or "").lower()
-        missing_terms = [t for t in terms if t.lower() not in txt_low]
-        if missing_terms:
-            return {"path": str(path), "verified": False, "error": f"DOCX missing expected content: {missing_terms}"}
+            return {"path": str(path), "verified": False, "error": "Invalid or empty DOCX (OOXML check failed).", "checks": []}
+        checks: list[dict[str, Any]] = []
+        tbl_count = int(info.get("table_count") or 0)
+        tables = info.get("tables") or []
+        data_rows = max((max(0, len(t) - 1) for t in tables), default=0)
+        if expected_table_rows > 0:
+            tbl_ok = tbl_count >= 1 and data_rows >= expected_table_rows
+            checks.append({
+                "check": "docx_table",
+                "expected": f">=1 table with >={expected_table_rows} data rows",
+                "observed": f"table_count={tbl_count}, data_rows={data_rows}",
+                "passed": tbl_ok,
+                "reason": "" if tbl_ok else f"DOCX table missing or incomplete (table_count={tbl_count}, data_rows={data_rows}).",
+            })
+        checks.extend(
+            _check_metrics_and_customers(
+                str(info.get("text") or ""),
+                expected_customers=expected_customers,
+                expected_metrics=expected_metrics,
+                expected_terms=terms,
+            )
+        )
+        failed = [c for c in checks if not c["passed"]]
+        if failed:
+            return {
+                "path": str(path),
+                "format": "docx",
+                "verified": False,
+                "table_count": tbl_count,
+                "checks": checks,
+                "error": "; ".join(c["reason"] for c in failed),
+            }
         return {
             "path": str(path),
             "format": "docx",
             "verified": True,
             "word_count": info.get("word_count"),
             "paragraph_count": info.get("paragraph_count"),
-            "table_count": info.get("table_count"),
+            "table_count": tbl_count,
+            "data_rows": data_rows,
+            "checks": checks,
         }
 
     if ext == ".pdf":
         info = inspect_pdf(path)
         if not info.get("valid_pdf") or int(info.get("page_count") or 0) < 1 or not str(info.get("extracted_text") or "").strip():
-            return {"path": str(path), "verified": False, "error": "Invalid or unreadable PDF (%PDF header or extracted text missing)."}
-        txt_low = str(info.get("extracted_text") or "").lower()
-        missing_terms = [t for t in terms if t.lower() not in txt_low]
-        if missing_terms:
-            return {"path": str(path), "verified": False, "error": f"PDF missing expected content: {missing_terms}"}
+            return {"path": str(path), "verified": False, "error": "Invalid or unreadable PDF (%PDF header or extracted text missing).", "checks": []}
+        checks = _check_metrics_and_customers(
+            str(info.get("extracted_text") or ""),
+            expected_customers=expected_customers,
+            expected_metrics=expected_metrics,
+            expected_terms=terms,
+        )
+        failed = [c for c in checks if not c["passed"]]
+        if failed:
+            return {
+                "path": str(path),
+                "format": "pdf",
+                "verified": False,
+                "checks": checks,
+                "error": "; ".join(c["reason"] for c in failed),
+            }
         return {
             "path": str(path),
             "format": "pdf",
             "verified": True,
             "page_count": info.get("page_count"),
             "bytes": info.get("bytes"),
+            "checks": checks,
         }
 
-    return {"path": str(path), "verified": False, "error": f"Unsupported binary validation extension: {ext}"}
+    return {"path": str(path), "verified": False, "error": f"Unsupported binary validation extension: {ext}", "checks": []}
+
+
+def verify_cross_format_report(
+    docx_path: Path,
+    pdf_path: Path,
+    *,
+    expected_customers: list[str] | None = None,
+    expected_metrics: dict[str, str] | None = None,
+    expected_terms: list[str] | None = None,
+) -> dict[str, Any]:
+    """Strictly read-only cross-format consistency check between DOCX and PDF reports."""
+    d_res = verify_office_pdf(
+        docx_path,
+        expected_table_rows=len(expected_customers or []),
+        expected_customers=expected_customers,
+        expected_metrics=expected_metrics,
+        expected_terms=expected_terms,
+    )
+    p_res = verify_office_pdf(
+        pdf_path,
+        expected_customers=expected_customers,
+        expected_metrics=expected_metrics,
+        expected_terms=expected_terms,
+    )
+    checks = [*(d_res.get("checks") or []), *(p_res.get("checks") or [])]
+    ok = bool(d_res.get("verified")) and bool(p_res.get("verified"))
+    errors = [e for e in (d_res.get("error"), p_res.get("error")) if e]
+    return {
+        "verified": ok,
+        "docx_verified": bool(d_res.get("verified")),
+        "pdf_verified": bool(p_res.get("verified")),
+        "checks": checks,
+        "error": " | ".join(errors),
+    }

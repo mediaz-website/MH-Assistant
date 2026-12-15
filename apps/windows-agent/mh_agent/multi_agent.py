@@ -346,70 +346,33 @@ class MainAgentCoordinator:
                     if cells:
                         md_table_rows.append(cells)
 
-            def _build_xlsx_rows() -> list[list[Any]]:
-                if len(md_table_rows) >= 2:
-                    hdr = list(md_table_rows[0])
-                    if "Amount" not in hdr and len(hdr) == 4:
-                        hdr.append("Amount")
-                    out_rows: list[list[Any]] = [hdr]
-                    data_start = 2
-                    for r_idx, row in enumerate(md_table_rows[1:], data_start):
-                        parsed_row: list[Any] = []
-                        for c_val in row:
-                            if re.fullmatch(r"-?\d+", c_val):
-                                parsed_row.append(int(c_val))
-                            elif re.fullmatch(r"-?\d+\.\d+", c_val):
-                                parsed_row.append(float(c_val))
-                            else:
-                                parsed_row.append(c_val)
-                        if len(parsed_row) < len(hdr):
-                            # Formula: Quantity (col C) * Rate (col D)
-                            parsed_row.append(f"=C{r_idx}*D{r_idx}")
-                        out_rows.append(parsed_row)
-                    data_end = len(out_rows)
-                    amt_col = _col_idx_to_letter(len(hdr))
-                    out_rows.append(["Total Sales", "", "", "", f"=SUM({amt_col}{data_start}:{amt_col}{data_end})"])
-                    out_rows.append(["Average Sales", "", "", "", f"=AVERAGE({amt_col}{data_start}:{amt_col}{data_end})"])
-                    out_rows.append(["Highest Sale", "", "", "", f"=MAX({amt_col}{data_start}:{amt_col}{data_end})"])
-                    out_rows.append(["Lowest Sale", "", "", "", f"=MIN({amt_col}{data_start}:{amt_col}{data_end})"])
-                    return out_rows
-                return [["Item", "Quantity", "Rate", "Amount"], ["Sample", 2, 500, "=B2*C2"], ["Total", "", "", "=SUM(D2:D2)"]]
+            from .office_pdf import StructuredReportData
 
-            def _col_idx_to_letter(idx: int) -> str:
-                res = ""
-                n = idx
-                while n > 0:
-                    n, rem = divmod(n - 1, 26)
-                    res = chr(65 + rem) + res
-                return res
-
-            xlsx_rows = _build_xlsx_rows()
-            summary_bullets = [
-                ln.strip().lstrip("- ").strip()
-                for ln in unq_raw.splitlines()
-                if any(k in ln.lower() for k in ("total sales:", "average sale", "highest sale", "lowest sale"))
-            ]
-            doc_table: list[list[str]] | None = None
+            report_data: StructuredReportData | None = None
             if len(md_table_rows) >= 2:
-                hdr_d = list(md_table_rows[0])
-                if "Amount" not in hdr_d and len(hdr_d) == 4:
-                    hdr_d.append("Amount")
-                doc_table = [hdr_d]
-                for row in md_table_rows[1:]:
-                    r_str = list(row)
-                    if len(r_str) == 4 and r_str[2].isdigit() and r_str[3].isdigit():
-                        r_str.append(str(int(r_str[2]) * int(r_str[3])))
-                    doc_table.append(r_str)
+                try:
+                    report_data = StructuredReportData.from_table_rows(
+                        title=doc_title,
+                        md_table_rows=md_table_rows,
+                    )
+                except ValueError:
+                    report_data = None
 
-            doc_paragraphs = [
-                *summary_bullets,
-                "Business Analysis: Top-performing services drive strong revenue across the 5 recorded orders.",
-                "Conclusion: Consistent order volume and balanced pricing support steady growth.",
-            ]
-            pdf_lines = [
-                *([" | ".join(r) for r in doc_table] if doc_table else []),
-                *doc_paragraphs,
-            ]
+            if report_data is not None:
+                xlsx_rows = report_data.to_xlsx_rows()
+                docx_payload = report_data.to_docx_payload()
+                pdf_payload = report_data.to_pdf_payload()
+                doc_table = docx_payload["table_rows"]
+                doc_paragraphs = docx_payload["paragraphs"]
+                pdf_lines = pdf_payload["lines"]
+            else:
+                xlsx_rows = [["Item", "Quantity", "Rate", "Amount"], ["Sample", 2, 500, "=B2*C2"], ["Total", "", "", "=SUM(D2:D2)"]]
+                doc_table = None
+                doc_paragraphs = [
+                    "Business Analysis: Summary of generated report data.",
+                    "Conclusion: Report generated and verified.",
+                ]
+                pdf_lines = list(doc_paragraphs)
 
             subtasks: list[SubtaskSpec] = []
             folder_sid_map: dict[str, str] = {}
@@ -487,6 +450,7 @@ class MainAgentCoordinator:
                                 "path": fpath,
                                 "title": doc_title,
                                 "lines": pdf_lines,
+                                "table_rows": doc_table,
                             },
                             dependencies=[parent_dep],
                             resource_keys=[f"file:{fpath}"],
@@ -535,8 +499,15 @@ class MainAgentCoordinator:
                             qa_params["expected_sheet"] = sheet_name
                             qa_params["expected_min_rows"] = len(xlsx_rows)
                             qa_params["require_formulas"] = True
-                        elif ext in {".docx", ".pdf"} and doc_title:
-                            qa_params["expected_terms"] = [doc_title.split("—")[0].strip()]
+                        elif ext in {".docx", ".pdf"}:
+                            terms_list = [doc_title.split("—")[0].strip()] if doc_title else []
+                            terms_list.extend(["Business Analysis", "Conclusion"])
+                            qa_params["expected_terms"] = [t for t in terms_list if t]
+                            if report_data is not None:
+                                qa_params["expected_customers"] = report_data.expected_customers()
+                                qa_params["expected_metrics"] = report_data.expected_metrics()
+                                if ext == ".docx":
+                                    qa_params["expected_table_rows"] = len(report_data.records)
                         subtasks.append(
                             SubtaskSpec(
                                 subtask_id=rsid,
@@ -560,6 +531,28 @@ class MainAgentCoordinator:
                         )
                     read_sids.append(rsid)
                 last_deps = read_sids
+
+                docx_f = next((p for p in target_file_paths if Path(p).suffix.lower() == ".docx"), None)
+                pdf_f = next((p for p in target_file_paths if Path(p).suffix.lower() == ".pdf"), None)
+                if docx_f and pdf_f and report_data is not None:
+                    subtasks.append(
+                        SubtaskSpec(
+                            subtask_id="sub-qa-cross",
+                            specialist="QAAgent",
+                            action="run_skill",
+                            params={
+                                "skill": "verify_cross_format",
+                                "docx_path": docx_f,
+                                "pdf_path": pdf_f,
+                                "expected_customers": report_data.expected_customers(),
+                                "expected_metrics": report_data.expected_metrics(),
+                                "expected_terms": [doc_title.split("—")[0].strip(), "Business Analysis", "Conclusion"],
+                            },
+                            dependencies=list(write_sids),
+                            resource_keys=[f"qa-cross:{docx_f}:{pdf_f}"],
+                        )
+                    )
+                    last_deps = [*read_sids, "sub-qa-cross"]
 
             if any(k in low_clean for k in ("verify", "check output", "teeno")):
                 subtasks.append(
