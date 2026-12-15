@@ -278,9 +278,12 @@ def extract_goal_requirements(goal: str) -> dict[str, Any]:
         base_dir = "Documents"
 
     stop_names = {
-        "a", "an", "ek", "new", "the", "create", "make", "banao", "naam", "ka",
+        "a", "an", "ek", "new", "the", "create", "make", "banao", "banaye", "naam", "ka",
         "ke", "ki", "isko", "iske", "uske", "andar", "mein", "me", "par", "folder",
         "subfolder", "folders", "subfolders", "named", "main",
+        "requested", "existing", "correct", "extra", "extras", "unnecessary",
+        "actual", "target", "same", "given", "mentioned", "previous", "parent",
+        "root", "nested", "structure", "empty", "sirf", "only", "koi",
     }
     folders: list[str] = []
     folder_map: dict[str, str] = {}
@@ -293,9 +296,16 @@ def extract_goal_requirements(goal: str) -> dict[str, Any]:
         quoted = [q1 or q2 for q1, q2 in re.findall(r'"([^"]+)"|\'([^\']+)\'', clause) if (q1 or q2)]
         clause_unquoted = re.sub(r'"[^"]*"|\'[^\']*\'', " ", clause)
         low_c = clause_unquoted.lower()
+        is_negative_clause = any(
+            neg in low_c
+            for neg in ("nahi banana", "nahi banao", "mat banana", "mat banao", "do not create", "don't create", "no extra")
+        )
+        has_folder_verb = any(v in low_c for v in ("create", "make", "banao", "banaye", "naam ka"))
         is_folder_clause = (
             ("folder" in low_c or "subfolder" in low_c)
-            and any(v in low_c for v in ("create", "make", "banao", "naam ka"))
+            and has_folder_verb
+            and not is_negative_clause
+            and "folder structure" not in low_c
         )
         if is_folder_clause:
             is_nested = any(k in low_c for k in ("iske andar", "uske andar", "inside ", "ke andar", "subfolder"))
@@ -377,7 +387,7 @@ def extract_goal_requirements(goal: str) -> dict[str, Any]:
     unquoted_all = re.sub(r'"[^"]*"|\'[^\']*\'', " ", cleaned).lower()
     strict_no_extras = any(
         k in unquoted_all
-        for k in ("no extra", "no extras", "unnecessary", "koi extra", "extra folder", "extra file")
+        for k in ("no extra", "no extras", "unnecessary", "koi extra", "extra folder", "extra file", "sirf requested")
     )
     return {"folders": folders, "files": files, "contents": contents, "strict_no_extras": strict_no_extras}
 
@@ -388,6 +398,7 @@ def verify_task_completion(
     expected_contents: dict[str, str] | None = None,
     original_goal: str | None = None,
     path_resolver: Any = None,
+    task_created_paths: list[str] | None = None,
 ) -> dict[str, Any]:
     """Verify all expected folders, files, and optional content substrings actually exist on disk."""
     merged_folders = list(expected_folders or [])
@@ -473,13 +484,18 @@ def verify_task_completion(
             content_mismatches.append(str(p))
 
     unexpected_items: list[str] = []
-    if strict_no_extras and merged_folders:
+    if strict_no_extras and (merged_folders or goal_allowed_paths):
         allowed_resolved = goal_allowed_paths or {Path(p).resolve() for p in [*merged_folders, *merged_files]}
-        root_dir = Path(merged_folders[0])
-        if root_dir.is_dir():
-            for child in sorted(root_dir.rglob("*")):
-                if child.resolve() not in allowed_resolved:
-                    unexpected_items.append(str(child))
+        if merged_folders:
+            root_dir = Path(merged_folders[0])
+            if root_dir.is_dir():
+                for child in sorted(root_dir.rglob("*")):
+                    if child.resolve() not in allowed_resolved:
+                        unexpected_items.append(str(child))
+        for created_p in (task_created_paths or []):
+            cp = Path(created_p)
+            if cp.exists() and cp.resolve() not in allowed_resolved and str(cp) not in unexpected_items:
+                unexpected_items.append(str(cp))
 
     has_missing = bool(missing_folders or missing_files or content_mismatches or unexpected_items)
     if not has_missing:

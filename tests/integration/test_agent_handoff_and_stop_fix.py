@@ -16,10 +16,10 @@ from mh_agent.task_manager import TaskManager
 from mh_protocol import AccessMode, ExecutionPlan, PlannedStep
 
 
-def _make_router(tmp_path: Path, extra_dirs: list[Path] | None = None) -> tuple[CommandRouter, AuditLogger]:
+def _make_router(tmp_path: Path, extra_dirs: list[Path] | None = None, audit_dir: Path | None = None) -> tuple[CommandRouter, AuditLogger]:
     dirs = [str(tmp_path), *(str(d) for d in (extra_dirs or []))]
     cfg = AgentConfig(approved_directories=dirs)
-    audit = AuditLogger(tmp_path / "audit.log")
+    audit = AuditLogger((audit_dir or tmp_path) / "audit.log")
     router = CommandRouter(cfg, audit)
     router.access_mode = AccessMode.FULL_OWNER
     return router, audit
@@ -176,7 +176,7 @@ async def test_nested_subfolder_decomposition_and_exact_parent_verification(tmp_
     assert write_paths == ["Desktop/MH_Fix_Verification/Documents/Test.txt"]
 
     deliv = await coord.execute_objective(goal, subtasks=subtasks)
-    assert deliv.status == "completed"
+    assert deliv.status == "completed", deliv.summary
     assert deliv.verified is True
 
     expected_file = fake_home / "Desktop" / "MH_Fix_Verification" / "Documents" / "Test.txt"
@@ -239,7 +239,7 @@ async def test_quoted_folder_words_do_not_create_extra_nested_folder(tmp_path: P
     assert folder_paths == ["Desktop/MH_Nested_Test", "Desktop/MH_Nested_Test/Documents"]
 
     deliv = await coord.execute_objective(goal, subtasks=subtasks)
-    assert deliv.status == "completed"
+    assert deliv.status == "completed", deliv.summary
     assert deliv.verified is True
 
     docs_dir = fake_home / "Desktop" / "MH_Nested_Test" / "Documents"
@@ -296,5 +296,94 @@ async def test_strict_no_extras_rejects_unrequested_folder_even_if_6_of_6_succee
     assert deliv.verified is False
     assert deliv.status == "partial"
     assert "Nested" in deliv.summary
+
+
+@pytest.mark.anyio
+async def test_descriptive_phrases_never_create_requested_or_existing_folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_home = tmp_path / "home"
+    desk = fake_home / "Desktop"
+    desk.mkdir(parents=True)
+    # Pre-existing Desktop folder must NOT trigger a false failure
+    (desk / "PreExisting_Folder").mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    router, _audit = _make_router(desk, audit_dir=tmp_path)
+    coord = MainAgentCoordinator(LocalActionEngine(router), task_manager=TaskManager())
+
+    goal = (
+        "Desktop par MH_Quote_Test naam ka folder banao. "
+        "Iske andar Documents naam ka subfolder banao. "
+        'Documents ke andar Test.txt create karo aur ismein exactly "Nested folder verification successful" likho. '
+        "File ko read karke exact content verify karo. "
+        "Sirf requested folder aur file create karna. "
+        "Koi extra folder ya file nahi banana. "
+        "Correct folder structure verify karo."
+    )
+    subtasks = coord.decompose_goal(goal)
+    folder_paths = [s.params["path"] for s in subtasks if s.action == "create_folder"]
+    assert folder_paths == ["Desktop/MH_Quote_Test", "Desktop/MH_Quote_Test/Documents"]
+
+    deliv = await coord.execute_objective(goal, subtasks=subtasks)
+    assert deliv.status == "completed", deliv.summary
+    assert deliv.verified is True
+    assert not (desk / "requested").exists()
+    assert not (desk / "correct").exists()
+    assert not (desk / "MH_Quote_Test" / "Documents" / "Nested").exists()
+    assert (desk / "PreExisting_Folder").is_dir()
+
+
+def test_folder_intent_parser_rejects_descriptive_phrases_and_accepts_explicit_names() -> None:
+    from mh_agent.task_lifecycle import extract_goal_requirements
+
+    for non_creation in (
+        "Sirf requested folder aur file create karna.",
+        "Koi extra folder ya file nahi banana.",
+        "Existing folder ke andar Notes.txt file banao.",
+        "Correct folder structure verify karo.",
+    ):
+        req = extract_goal_requirements(non_creation)
+        assert req["folders"] == [], f"Unexpected folder extracted for {non_creation!r}: {req['folders']}"
+
+    for prompt, expected in (
+        ("Desktop par Alpha_Proj naam ka folder banao.", ["Desktop/Alpha_Proj"]),
+        ("Create a folder named Beta_Proj on Desktop.", ["Desktop/Beta_Proj"]),
+        ("Gamma_Proj folder create karo.", ["Desktop/Gamma_Proj"]),
+    ):
+        req = extract_goal_requirements(prompt)
+        assert req["folders"] == expected
+
+
+@pytest.mark.anyio
+async def test_unrequested_desktop_folder_created_by_task_is_caught_even_with_preexisting_items(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_home = tmp_path / "home"
+    desk = fake_home / "Desktop"
+    desk.mkdir(parents=True)
+    (desk / "PreExisting_Work").mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    router, _audit = _make_router(desk, audit_dir=tmp_path)
+    coord = MainAgentCoordinator(LocalActionEngine(router), task_manager=TaskManager())
+
+    goal = (
+        "Desktop par MH_Quote_Test naam ka folder banao. "
+        "Iske andar Documents naam ka subfolder banao. "
+        'Documents ke andar Test.txt create karo aur ismein exactly "Nested folder verification successful" likho. '
+        "Sirf requested folder aur file create karna. Koi extra folder ya file nahi banana."
+    )
+    # Simulate a buggy plan that also created Desktop/requested
+    bad_subtasks = [
+        SubtaskSpec(subtask_id="sub-1", specialist="FilesDocumentsAgent", action="create_folder", params={"path": "Desktop/MH_Quote_Test"}),
+        SubtaskSpec(subtask_id="sub-2", specialist="FilesDocumentsAgent", action="create_folder", params={"path": "Desktop/MH_Quote_Test/Documents"}, dependencies=["sub-1"]),
+        SubtaskSpec(subtask_id="sub-3", specialist="FilesDocumentsAgent", action="create_folder", params={"path": "Desktop/requested"}),
+        SubtaskSpec(subtask_id="sub-write-1", specialist="FilesDocumentsAgent", action="file_write", params={"path": "Desktop/MH_Quote_Test/Documents/Test.txt", "content": "Nested folder verification successful"}, dependencies=["sub-2"]),
+    ]
+    deliv = await coord.execute_objective(goal, subtasks=bad_subtasks)
+    assert deliv.verified is False
+    assert deliv.status == "partial"
+    assert "requested" in deliv.summary
+    assert "PreExisting_Work" not in deliv.summary
+
 
 

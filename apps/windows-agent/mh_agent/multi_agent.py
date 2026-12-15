@@ -436,13 +436,19 @@ class MainAgentCoordinator:
                 subtasks.append(SubtaskSpec(subtask_id=sid, specialist="ComputerOperatorAgent", action="system_status", resource_keys=["sys"]))
             elif any(k in low for k in ("list windows", "open windows")):
                 subtasks.append(SubtaskSpec(subtask_id=sid, specialist="ComputerOperatorAgent", action="list_windows", resource_keys=["win"]))
-            elif "folder" in low and any(k in low for k in ("create", "make", "banao")):
+            elif (
+                "folder" in low
+                and any(k in low for k in ("create", "make", "banao", "banaye"))
+                and not any(neg in low for neg in ("nahi banana", "nahi banao", "mat banana", "mat banao", "no extra"))
+                and "folder structure" not in low
+            ):
                 m = re.search(r"\b([A-Za-z0-9_.-]+)\s+folder\b", part, flags=re.IGNORECASE) or re.search(
                     r"(?:folder\s+(?:named\s+)?|named\s+)([a-z0-9 _.-]+)$", part, flags=re.IGNORECASE
                 )
-                fname = m.group(1).strip() if m else f"MH_Folder_{idx}"
-                if fname.lower() in {"a", "an", "ek", "new", "the", "create", "make", "banao"}:
-                    fname = f"MH_Folder_{idx}"
+                fname = m.group(1).strip() if m else ""
+                bad_names = {"a", "an", "ek", "new", "the", "create", "make", "banao", "requested", "existing", "correct", "extra", "sirf", "koi"}
+                if not fname or fname.lower() in bad_names:
+                    continue
                 folder_ctx = f"Desktop/{fname}"
                 subtasks.append(
                     SubtaskSpec(
@@ -633,6 +639,10 @@ class MainAgentCoordinator:
                 summary=f"Multi-agent orchestration requires Paid or Pro plan (current: {self.policy.tier.value}).",
             )
 
+        desktop_dir = Path.home() / "Desktop"
+        pre_desktop_snapshot = (
+            {p.resolve() for p in desktop_dir.iterdir()} if desktop_dir.is_dir() else set()
+        )
         started = time.monotonic()
         pending = {s.subtask_id: s for s in subtasks}
         completed_ids: set[str] = set()
@@ -831,6 +841,20 @@ class MainAgentCoordinator:
             else:
                 exp_files.append(resolved_p)
 
+        task_created_paths: list[str] = []
+        for h in handoffs:
+            if h.status == "completed" and isinstance(h.data, dict):
+                cp = h.data.get("created") or h.data.get("path")
+                if isinstance(cp, str) and cp.strip() and cp not in task_created_paths:
+                    # Only track created/written outputs, not read/list paths
+                    st_match = next((s for s in subtasks if s.subtask_id == h.subtask_id), None)
+                    if st_match and st_match.action in {"create_folder", "file_write", "run_skill"}:
+                        task_created_paths.append(cp)
+        if desktop_dir.is_dir():
+            for p in desktop_dir.iterdir():
+                if p.resolve() not in pre_desktop_snapshot and str(p) not in task_created_paths:
+                    task_created_paths.append(str(p))
+
         ver = verify_task_completion(
             expected_folders=exp_folders,
             expected_files=exp_files,
@@ -843,6 +867,7 @@ class MainAgentCoordinator:
             },
             original_goal=brief.goal,
             path_resolver=(router._resolve_user_path if router is not None else None),
+            task_created_paths=task_created_paths,
         )
         if not ver["verified"]:
             parts_note: list[str] = []
