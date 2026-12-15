@@ -2734,9 +2734,11 @@ class MHDesktopWindow(QMainWindow):
 
         selected_provider = self.user_ai_chat.selected_provider() if hasattr(self, "user_ai_chat") else "auto"
         selected_model = self.user_ai_chat.selected_model() if hasattr(self, "user_ai_chat") else "openai/gpt-oss-120b"
-        from .voice_router import detect_reply_style
+        from .language_translator import format_human_reply, translate_and_normalize
 
-        selected_lang = detect_reply_style(q).title()
+        tr_in = translate_and_normalize(q)
+        q_exec = tr_in.normalized_english or q
+        selected_lang = tr_in.style.title()
         service = self._bridge_thread.service if self._bridge_thread else None
         connected_names = ", ".join(str(p.get("label") or k) for k, p in self._connected_peers.items()) or "None"
         pc_ctx = f"Host PC: {socket.gethostname()}, Connected Paired Devices: {connected_names}"
@@ -2857,15 +2859,15 @@ class MHDesktopWindow(QMainWindow):
                                 memory_engine=mem_eng,
                             )
 
-                        decomposed = self._main_coordinator.decompose_goal(q)
+                        decomposed = self._main_coordinator.decompose_goal(q_exec)
                         if len(decomposed) > 1:
                             coord_tid = f"coord-{int(time.time() * 1000)}"
                             self._active_coord_task_id = coord_tid
                             try:
                                 deliv = await self._main_coordinator.execute_objective(
-                                    q,
+                                    q_exec,
                                     task_id=coord_tid,
-                                    context={"pc_context": pc_ctx},
+                                    context={"pc_context": pc_ctx, "user_original_text": q, "user_style": tr_in.style},
                                     subtasks=decomposed,
                                 )
                             finally:
@@ -2906,11 +2908,22 @@ class MHDesktopWindow(QMainWindow):
                             last_artifact = art.to_dict()
                             self._last_task_artifact = art
                             if deliv.verified:
-                                paths_note = f"\nOutput: {', '.join(created)}" if created else ""
-                                return deliv.summary + paths_note
-                            return deliv.clarification_question or deliv.summary
+                                return format_human_reply(
+                                    style=tr_in.style,
+                                    status="verified",
+                                    summary=deliv.summary,
+                                    files_created=created,
+                                )
+                            return format_human_reply(
+                                style=tr_in.style,
+                                status=deliv.status,
+                                summary=deliv.summary,
+                                files_created=created,
+                                error=deliv.summary,
+                                clarification_question=deliv.clarification_question,
+                            )
 
-                        decision = hybrid.router.classify(q, language_mode=selected_lang)
+                        decision = hybrid.router.classify(q_exec, language_mode=selected_lang)
                         if decision.route in {RouteKind.DIRECT_LOCAL, RouteKind.CLARIFY} or MHAPIProvider().is_configured():
                             task_mgr.emit_event(
                                 task_id=f"hyb-ui-{int(time.time())}",
@@ -2922,9 +2935,9 @@ class MHDesktopWindow(QMainWindow):
                                 subagents=["LocalActionEngine"],
                             )
                             ctx = await hybrid.submit_and_run(
-                                q,
+                                q_exec,
                                 language_mode=selected_lang,
-                                context_data={"pc_context": pc_ctx},
+                                context_data={"pc_context": pc_ctx, "user_original_text": q},
                             )
                             if ctx.state == HybridTaskState.WAITING_CLARIFICATION:
                                 task_mgr.emit_event(task_id=ctx.task_id, status="waiting_for_user", current_action="clarify", progress=100, message=ctx.clarification_question, subagents=["SmartRouter"])
@@ -2982,7 +2995,7 @@ class MHDesktopWindow(QMainWindow):
                             self_w.progress_ev.emit(ev)
 
                         res = await agent.run(
-                            q,
+                            q_exec,
                             pc_context=pc_ctx,
                             language_mode=selected_lang,
                             conversation_id="desktop-user",

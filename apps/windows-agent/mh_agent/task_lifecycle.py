@@ -268,8 +268,16 @@ def extract_goal_requirements(goal: str) -> dict[str, Any]:
             continue
         clean_lines.append(s_ln)
     cleaned = ("\n".join(clean_lines) or raw).replace("`", "").replace("**", "")
+    from .language_translator import fix_typos_preserving_entities, _DEVANAGARI_PHRASES, _mask_protected_spans, _unmask_spans
+
+    cleaned, _ = fix_typos_preserving_entities(cleaned)
+    if re.search(r"[\u0900-\u097F]", cleaned):
+        _m, _tok = _mask_protected_spans(cleaned)
+        for _hi, _en in _DEVANAGARI_PHRASES:
+            _m = _m.replace(_hi, f" {_en} ")
+        cleaned = _unmask_spans(re.sub(r"[ \t]{2,}", " ", _m).strip(), _tok)
     # Split on sentence boundaries (period followed by whitespace/end) or newlines, preserving filenames like Test.txt
-    clauses = [c.strip() for c in re.split(r"(?:\.(?=\s|$)|\r?\n)+", cleaned) if c.strip()]
+    clauses = [c.strip() for c in re.split(r"(?:\.(?=\s|$)|।|\r?\n)+", cleaned) if c.strip()]
 
     base_dir = "Desktop"
     if re.search(r"\bdownloads\s+(?:par|mein|folder)\b", cleaned, flags=re.IGNORECASE):

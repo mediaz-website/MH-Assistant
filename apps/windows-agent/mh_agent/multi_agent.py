@@ -300,6 +300,14 @@ class MainAgentCoordinator:
                 continue
             content_lines.append(s_ln)
         cleaned_raw = "\n".join(content_lines) or raw
+        from .language_translator import fix_typos_preserving_entities, _DEVANAGARI_PHRASES, _mask_protected_spans, _unmask_spans
+
+        cleaned_raw, _ = fix_typos_preserving_entities(cleaned_raw)
+        if re.search(r"[\u0900-\u097F]", cleaned_raw):
+            _m, _tok = _mask_protected_spans(cleaned_raw)
+            for _hi, _en in _DEVANAGARI_PHRASES:
+                _m = _m.replace(_hi, f" {_en} ")
+            cleaned_raw = _unmask_spans(re.sub(r"[ \t]{2,}", " ", _m).strip(), _tok)
         low_clean = cleaned_raw.lower()
 
         # 2. Detect multi-line / compound folder + files + write + read + verify objective
