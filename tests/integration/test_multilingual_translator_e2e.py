@@ -104,3 +104,31 @@ async def test_english_prompt_human_reply_without_technical_jargon(
     reply = format_human_reply(style=tr.style, status="verified", files_created=[str(out_f)])
     assert "All done" in reply and "Summary.txt" in reply
     assert "FilesDocumentsAgent" not in reply
+
+
+@pytest.mark.anyio
+async def test_hinglish_nested_subfolder_inside_it_preserves_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    desk = tmp_path / "home" / "Desktop"
+    desk.mkdir(parents=True)
+    coord = _make_coord(desk, tmp_path, monkeypatch)
+
+    user_msg = (
+        'Desktop par `MH_Nested_Hinglish` naam ka folder banao. '
+        'Iske andar `NestedDocs` naam ka subfolder banao. '
+        'NestedDocs ke andar `Notes.txt` banao aur usmein "Nested ok" likho.'
+    )
+    tr = translate_and_normalize(user_msg)
+    assert tr.style == "hinglish"
+
+    subs = coord.decompose_goal(tr.normalized_english)
+    deliv = await coord.execute_objective(tr.normalized_english, subtasks=subs)
+    assert deliv.verified is True, deliv.summary
+
+    nested_dir = desk / "MH_Nested_Hinglish" / "NestedDocs"
+    out_f = nested_dir / "Notes.txt"
+    assert nested_dir.is_dir()
+    assert out_f.is_file()
+    assert out_f.read_text(encoding="utf-8") == "Nested ok"
+    assert not (desk / "NestedDocs").exists()

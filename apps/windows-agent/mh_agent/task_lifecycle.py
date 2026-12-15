@@ -371,7 +371,7 @@ def extract_goal_requirements(goal: str) -> dict[str, Any]:
                 par_tok = m_par.group(1).strip().lower()
                 if par_tok in folder_map:
                     parent = folder_map[par_tok]
-                elif par_tok in {"iske", "uske", "main"}:
+                elif par_tok in {"iske", "uske", "main", "it", "this", "that"}:
                     parent = last_folder or root_folder
             elif is_nested:
                 parent = last_folder or root_folder
