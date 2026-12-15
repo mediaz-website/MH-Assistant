@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -242,30 +243,209 @@ class CorrectionEngine:
         return rec
 
 
+def extract_goal_requirements(goal: str) -> dict[str, Any]:
+    """Extract requested folders (including nested subfolders), exact file parent paths, and quoted contents from a goal."""
+    raw = (goal or "").strip()
+    if not raw:
+        return {"folders": [], "files": [], "contents": {}}
+
+    clean_lines: list[str] = []
+    for ln in raw.splitlines():
+        s_ln = ln.strip()
+        low_ln = s_ln.lower()
+        if not s_ln:
+            continue
+        if any(
+            meta in low_ln
+            for meta in (
+                "task details mein",
+                "view actions",
+                "open action dikhao",
+                "completed mat dikhana",
+                "save hona chahiye",
+            )
+        ):
+            continue
+        clean_lines.append(s_ln)
+    cleaned = "\n".join(clean_lines) or raw
+    # Split on sentence boundaries (period followed by whitespace/end) or newlines, preserving filenames like Test.txt
+    clauses = [c.strip() for c in re.split(r"(?:\.(?=\s|$)|\r?\n)+", cleaned) if c.strip()]
+
+    base_dir = "Desktop"
+    if re.search(r"\bdownloads\s+(?:par|mein|folder)\b", cleaned, flags=re.IGNORECASE):
+        base_dir = "Downloads"
+    elif re.search(r"\bdocuments\s+(?:par|mein)\b", cleaned, flags=re.IGNORECASE):
+        base_dir = "Documents"
+
+    stop_names = {
+        "a", "an", "ek", "new", "the", "create", "make", "banao", "naam", "ka",
+        "ke", "ki", "isko", "iske", "uske", "andar", "mein", "me", "par", "folder",
+        "subfolder", "folders", "subfolders", "named", "main",
+    }
+    folders: list[str] = []
+    folder_map: dict[str, str] = {}
+    root_folder: str | None = None
+    last_folder: str | None = None
+    files: list[str] = []
+    contents: dict[str, str] = {}
+
+    for clause in clauses:
+        low_c = clause.lower()
+        is_folder_clause = (
+            ("folder" in low_c or "subfolder" in low_c)
+            and any(v in low_c for v in ("create", "make", "banao", "naam ka"))
+        )
+        if is_folder_clause:
+            is_nested = any(k in low_c for k in ("iske andar", "uske andar", "inside ", "ke andar", "subfolder"))
+            parent = None
+            m_par = re.search(r"\b(?:inside|in)\s+([A-Za-z0-9_.-]+)\b", clause, flags=re.IGNORECASE) or re.search(
+                r"\b([A-Za-z0-9_.-]+)\s+ke\s+andar\b", clause, flags=re.IGNORECASE
+            )
+            if m_par:
+                par_tok = m_par.group(1).strip().lower()
+                if par_tok in folder_map:
+                    parent = folder_map[par_tok]
+                elif par_tok in {"iske", "uske", "main"}:
+                    parent = last_folder or root_folder
+            elif is_nested:
+                parent = last_folder or root_folder
+
+            # Extract single or comma/aur-separated folder names
+            extracted_names: list[str] = []
+            m_multi = re.search(
+                r"(?:andar|inside|create|make)\s+([A-Za-z0-9_.-]+(?:\s*(?:,|aur|and)\s*[A-Za-z0-9_.-]+)+)\s+(?:sub)?folders?\b",
+                clause,
+                flags=re.IGNORECASE,
+            )
+            if m_multi:
+                raw_list = re.split(r"\s*(?:,|aur|and)\s*", m_multi.group(1), flags=re.IGNORECASE)
+                extracted_names = [n.strip() for n in raw_list if n.strip() and n.strip().lower() not in stop_names]
+            if not extracted_names:
+                m_single = (
+                    re.search(r"\b([A-Za-z0-9_.-]+)\s+naam\s+ka\s+(?:sub)?folder\b", clause, flags=re.IGNORECASE)
+                    or re.search(r"\b(?:sub)?folder\s+named\s+([A-Za-z0-9_.-]+)\b", clause, flags=re.IGNORECASE)
+                    or re.search(r"\b([A-Za-z0-9_.-]+)\s+(?:sub)?folder\b", clause, flags=re.IGNORECASE)
+                    or re.search(r"\b(?:sub)?folder\s+([A-Za-z0-9_.-]+)\b", clause, flags=re.IGNORECASE)
+                )
+                if m_single:
+                    cand = m_single.group(1).strip()
+                    if cand.lower() not in stop_names:
+                        extracted_names = [cand]
+
+            for fn in extracted_names:
+                rel = f"{parent}/{fn}" if parent else f"{base_dir}/{fn}"
+                if rel not in folders:
+                    folders.append(rel)
+                folder_map[fn.lower()] = rel
+                if root_folder is None:
+                    root_folder = rel
+                last_folder = rel
+
+        clause_files = re.findall(
+            r"\b([A-Za-z0-9_-]+\.(?:txt|md|json|csv|py|log|docx|xlsx|pptx|pdf))\b",
+            clause,
+        )
+        has_write_intent = any(
+            v in low_c for v in ("create", "make", "banao", "write", "likho", "generate", "save", "export", "add")
+        ) or any(
+            v in cleaned.lower() for v in ("create", "make", "banao", "write", "likho", "generate", "save", "export")
+        )
+        if clause_files and has_write_intent:
+            file_parent = last_folder or root_folder or base_dir
+            m_fpar = re.search(r"\b([A-Za-z0-9_.-]+)\s+ke\s+andar\b", clause, flags=re.IGNORECASE) or re.search(
+                r"\b(?:inside|in)\s+([A-Za-z0-9_.-]+)\b", clause, flags=re.IGNORECASE
+            )
+            if m_fpar:
+                ptok = m_fpar.group(1).strip().lower()
+                if ptok in folder_map:
+                    file_parent = folder_map[ptok]
+            for cf in clause_files:
+                fpath = f"{file_parent}/{cf}"
+                if fpath not in files:
+                    files.append(fpath)
+
+        quoted = [q1 or q2 for q1, q2 in re.findall(r'"([^"]+)"|\'([^\']+)\'', clause) if (q1 or q2)]
+        if quoted and any(k in low_c for k in ("likho", "write", "content")):
+            target_for_quote = f"{(last_folder or root_folder or base_dir)}/{clause_files[-1]}" if clause_files else (files[-1] if files else "")
+            if target_for_quote:
+                # Re-use exact matched path in files list if present
+                matched = next((f for f in files if f.endswith(f"/{Path(target_for_quote).name}")), target_for_quote)
+                contents[matched] = quoted[0]
+
+    return {"folders": folders, "files": files, "contents": contents}
+
+
 def verify_task_completion(
     expected_folders: list[str] | None = None,
     expected_files: list[str] | None = None,
     expected_contents: dict[str, str] | None = None,
+    original_goal: str | None = None,
+    path_resolver: Any = None,
 ) -> dict[str, Any]:
     """Verify all expected folders, files, and optional content substrings actually exist on disk."""
+    merged_folders = list(expected_folders or [])
+    merged_files = list(expected_files or [])
+    merged_contents = dict(expected_contents or {})
+
+    if original_goal:
+        req = extract_goal_requirements(original_goal)
+        req_folders = req.get("folders") or []
+        req_files = req.get("files") or []
+        # Detect if caller redirected the root folder (e.g., into tmp_path/Desktop/<root>)
+        root_override: dict[str, Path] = {}
+        if req_folders and merged_folders:
+            first_rel = Path(req_folders[0])
+            for mf in merged_folders:
+                mfp = Path(mf)
+                if mfp.name.lower() == first_rel.name.lower():
+                    root_override[req_folders[0]] = mfp
+                    break
+
+        def _resolve_req(rel_p: str) -> str | None:
+            for root_rel, actual_root in root_override.items():
+                if rel_p == root_rel:
+                    return str(actual_root)
+                if rel_p.startswith(root_rel + "/"):
+                    suffix = rel_p[len(root_rel) + 1 :]
+                    return str(actual_root / Path(suffix))
+            if path_resolver:
+                try:
+                    return str(path_resolver(rel_p))
+                except PermissionError:
+                    return None
+            return rel_p
+
+        for rf in req_folders:
+            resolved_rf = _resolve_req(rf)
+            if resolved_rf and resolved_rf not in merged_folders:
+                merged_folders.append(resolved_rf)
+        for rfile in req_files:
+            resolved_rfile = _resolve_req(rfile)
+            if resolved_rfile and resolved_rfile not in merged_files:
+                merged_files.append(resolved_rfile)
+        for rpath, rtext in (req.get("contents") or {}).items():
+            resolved_rpath = _resolve_req(rpath)
+            if resolved_rpath:
+                merged_contents.setdefault(resolved_rpath, rtext)
+
     missing_folders: list[str] = []
     missing_files: list[str] = []
     content_mismatches: list[str] = []
     verified_files: list[str] = []
 
-    for folder in expected_folders or []:
+    for folder in merged_folders:
         p = Path(folder)
         if not p.exists() or not p.is_dir():
             missing_folders.append(str(p))
 
-    for fpath in expected_files or []:
+    for fpath in merged_files:
         p = Path(fpath)
         if not p.exists() or not p.is_file():
             missing_files.append(str(p))
         else:
             verified_files.append(str(p))
 
-    for fpath, expected_sub in (expected_contents or {}).items():
+    for fpath, expected_sub in merged_contents.items():
         p = Path(fpath)
         if not p.exists() or not p.is_file():
             if str(p) not in missing_files:
@@ -281,7 +461,7 @@ def verify_task_completion(
     has_missing = bool(missing_folders or missing_files or content_mismatches)
     if not has_missing:
         status = "verified"
-    elif verified_files or (expected_folders and len(missing_folders) < len(expected_folders)):
+    elif verified_files or (merged_folders and len(missing_folders) < len(merged_folders)):
         status = "partial"
     else:
         status = "failed"

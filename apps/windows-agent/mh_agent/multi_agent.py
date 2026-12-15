@@ -316,39 +316,57 @@ class MainAgentCoordinator:
         ) if m_cnt else 0
 
         if has_folder_intent and (named_files or requested_count > 0):
-            # Extract folder name: "<Name> folder banao" or "folder named <Name>" or "create folder <Name>"
-            m_fname = (
-                re.search(r"\b([A-Za-z0-9_.-]+)\s+folder\b", cleaned_raw, flags=re.IGNORECASE)
-                or re.search(r"\bfolder\s+(?:named\s+)?([A-Za-z0-9_.-]+)\b", cleaned_raw, flags=re.IGNORECASE)
-            )
-            fname = m_fname.group(1).strip() if m_fname else "MH_Folder_1"
-            if fname.lower() in {"a", "an", "ek", "new", "the", "create", "make", "banao"}:
-                fname = "MH_Folder_1"
-            base_dir = "Desktop" if "desktop" in low_clean or "desktop" not in low_clean else "Desktop"
-            folder_ctx = f"{base_dir}/{fname}"
+            from .task_lifecycle import extract_goal_requirements
 
-            target_files = named_files if named_files else [f"file_{i}.txt" for i in range(1, max(1, min(requested_count, 10)) + 1)]
-            subtasks: list[SubtaskSpec] = []
-            folder_sid = "sub-1"
-            subtasks.append(
-                SubtaskSpec(
-                    subtask_id=folder_sid,
-                    specialist="FilesDocumentsAgent",
-                    action="create_folder",
-                    params={"path": folder_ctx},
-                    dependencies=[],
-                    resource_keys=[f"folder:{fname}"],
+            req = extract_goal_requirements(cleaned_raw)
+            req_folders: list[str] = list(req.get("folders") or [])
+            req_files: list[str] = list(req.get("files") or [])
+            req_contents: dict[str, str] = dict(req.get("contents") or {})
+
+            if not req_folders:
+                m_fname = (
+                    re.search(r"\b([A-Za-z0-9_.-]+)\s+folder\b", cleaned_raw, flags=re.IGNORECASE)
+                    or re.search(r"\bfolder\s+(?:named\s+)?([A-Za-z0-9_.-]+)\b", cleaned_raw, flags=re.IGNORECASE)
                 )
-            )
+                fname = m_fname.group(1).strip() if m_fname else "MH_Folder_1"
+                if fname.lower() in {"a", "an", "ek", "new", "the", "create", "make", "banao"}:
+                    fname = "MH_Folder_1"
+                req_folders = [f"Desktop/{fname}"]
+
+            subtasks: list[SubtaskSpec] = []
+            folder_sid_map: dict[str, str] = {}
+            for idx, f_rel in enumerate(req_folders, 1):
+                fsid = f"sub-{idx}"
+                parent_rel = str(Path(f_rel).parent).replace("\\", "/")
+                deps = [folder_sid_map[parent_rel]] if parent_rel in folder_sid_map else ([] if idx == 1 else [f"sub-{idx - 1}"])
+                folder_sid_map[f_rel] = fsid
+                subtasks.append(
+                    SubtaskSpec(
+                        subtask_id=fsid,
+                        specialist="FilesDocumentsAgent",
+                        action="create_folder",
+                        params={"path": f_rel},
+                        dependencies=deps,
+                        resource_keys=[f"folder:{f_rel}"],
+                    )
+                )
+
+            default_parent = req_folders[-1]
+            target_file_paths = req_files if req_files else [
+                f"{default_parent}/{fn}"
+                for fn in (named_files if named_files else [f"file_{i}.txt" for i in range(1, max(1, min(requested_count, 10)) + 1)])
+            ]
 
             write_sids: list[str] = []
-            for idx, fn in enumerate(target_files, 1):
+            for idx, fpath in enumerate(target_file_paths, 1):
                 wsid = f"sub-write-{idx}"
-                fpath = f"{folder_ctx}/{fn}"
+                fn = Path(fpath).name
                 stem = Path(fn).stem
-                content = (
+                parent_rel = str(Path(fpath).parent).replace("\\", "/")
+                parent_dep = folder_sid_map.get(parent_rel) or subtasks[-1].subtask_id
+                content = req_contents.get(fpath) or (
                     f"{stem} — MH Assistant Live Execution\n"
-                    f"Project Folder: {fname}\n"
+                    f"Project Folder: {Path(parent_rel).name}\n"
                     f"File: {fn}\n"
                     f"Summary: Relevant information for {stem} generated from task objective.\n"
                 )
@@ -358,7 +376,7 @@ class MainAgentCoordinator:
                         specialist="FilesDocumentsAgent",
                         action="file_write",
                         params={"path": fpath, "content": content},
-                        dependencies=[folder_sid],
+                        dependencies=[parent_dep],
                         resource_keys=[f"file:{fpath}"],
                     )
                 )
@@ -368,9 +386,8 @@ class MainAgentCoordinator:
             wants_read = any(k in low_clean for k in ("read", "padho", "dobara"))
             if wants_read:
                 read_sids: list[str] = []
-                for idx, (wsid, fn) in enumerate(zip(write_sids, target_files, strict=True), 1):
+                for idx, (wsid, fpath) in enumerate(zip(write_sids, target_file_paths, strict=True), 1):
                     rsid = f"sub-read-{idx}"
-                    fpath = f"{folder_ctx}/{fn}"
                     subtasks.append(
                         SubtaskSpec(
                             subtask_id=rsid,
@@ -390,9 +407,9 @@ class MainAgentCoordinator:
                         subtask_id="sub-verify",
                         specialist="QAAgent",
                         action="file_list",
-                        params={"path": folder_ctx},
+                        params={"path": default_parent},
                         dependencies=last_deps,
-                        resource_keys=[f"qa:{folder_ctx}"],
+                        resource_keys=[f"qa:{default_parent}"],
                     )
                 )
             return subtasks
@@ -814,7 +831,19 @@ class MainAgentCoordinator:
             else:
                 exp_files.append(resolved_p)
 
-        ver = verify_task_completion(expected_folders=exp_folders, expected_files=exp_files)
+        ver = verify_task_completion(
+            expected_folders=exp_folders,
+            expected_files=exp_files,
+            expected_contents={
+                str(router._resolve_user_path(str((st.params or {}).get("path") or "")))
+                if router is not None
+                else str((st.params or {}).get("path") or ""): str((st.params or {}).get("content") or "")
+                for st in subtasks
+                if st.action == "file_write" and (st.params or {}).get("path") and (st.params or {}).get("content")
+            },
+            original_goal=brief.goal,
+            path_resolver=(router._resolve_user_path if router is not None else None),
+        )
         if not ver["verified"]:
             missing_note = f"Missing outputs: {', '.join([*ver['missing_folders'], *ver['missing_files']])}"
             self._emit(

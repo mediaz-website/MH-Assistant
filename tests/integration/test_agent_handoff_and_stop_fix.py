@@ -150,3 +150,70 @@ def test_robot_stop_button_cancels_active_agent_and_coordinator(monkeypatch: pyt
     assert cancelled["agent"] is True
     assert cancelled["coord_tid"] == "coord-test-99"
     win.close()
+
+
+@pytest.mark.anyio
+async def test_nested_subfolder_decomposition_and_exact_parent_verification(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_home = tmp_path / "home"
+    (fake_home / "Desktop").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    router, audit = _make_router(fake_home / "Desktop")
+    tm = TaskManager()
+    coord = MainAgentCoordinator(LocalActionEngine(router), task_manager=tm)
+
+    goal = (
+        "Mere Desktop par MH_Fix_Verification folder banao. "
+        "Iske andar Documents naam ka subfolder banao. "
+        'Documents ke andar Test.txt file create karo aur usmein "MH Assistant execution verification successful" likho. '
+        "Us file ko read karke content verify karo. "
+        "Actual steps live tracker mein dikhao aur completion par View File aur Open Folder actions do."
+    )
+    subtasks = coord.decompose_goal(goal)
+    folder_paths = [s.params["path"] for s in subtasks if s.action == "create_folder"]
+    write_paths = [s.params["path"] for s in subtasks if s.action == "file_write"]
+    assert folder_paths == ["Desktop/MH_Fix_Verification", "Desktop/MH_Fix_Verification/Documents"]
+    assert write_paths == ["Desktop/MH_Fix_Verification/Documents/Test.txt"]
+
+    deliv = await coord.execute_objective(goal, subtasks=subtasks)
+    assert deliv.status == "completed"
+    assert deliv.verified is True
+
+    expected_file = fake_home / "Desktop" / "MH_Fix_Verification" / "Documents" / "Test.txt"
+    wrong_file = fake_home / "Desktop" / "MH_Fix_Verification" / "Test.txt"
+    assert expected_file.is_file()
+    assert not wrong_file.exists()
+    assert "MH Assistant execution verification successful" in expected_file.read_text(encoding="utf-8")
+
+
+@pytest.mark.anyio
+async def test_verify_rejects_wrong_parent_even_when_subtasks_succeed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_home = tmp_path / "home"
+    (fake_home / "Desktop").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    router, audit = _make_router(fake_home / "Desktop")
+    tm = TaskManager()
+    coord = MainAgentCoordinator(LocalActionEngine(router), task_manager=tm)
+
+    goal = (
+        "Mere Desktop par MH_Fix_Verification folder banao. "
+        "Iske andar Documents naam ka subfolder banao. "
+        'Documents ke andar Test.txt file create karo aur usmein "MH Assistant execution verification successful" likho.'
+    )
+    # Simulate a broken plan that omitted Documents and wrote directly to MH_Fix_Verification/Test.txt
+    broken_subtasks = [
+        SubtaskSpec(subtask_id="sub-1", specialist="FilesDocumentsAgent", action="create_folder", params={"path": "Desktop/MH_Fix_Verification"}),
+        SubtaskSpec(
+            subtask_id="sub-write-1",
+            specialist="FilesDocumentsAgent",
+            action="file_write",
+            params={"path": "Desktop/MH_Fix_Verification/Test.txt", "content": "MH Assistant execution verification successful"},
+            dependencies=["sub-1"],
+        ),
+    ]
+    deliv = await coord.execute_objective(goal, subtasks=broken_subtasks)
+    assert deliv.verified is False
+    assert deliv.status in {"partial", "failed"}
+    assert "Documents" in deliv.summary
+
