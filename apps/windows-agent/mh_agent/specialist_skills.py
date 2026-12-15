@@ -234,4 +234,48 @@ def run_specialist_skill(skill: str, params: dict[str, Any]) -> dict[str, Any]:
             sources=list(params.get("sources") or []),
             output_path=str(params.get("output_path") or ""),
         )
+    if name == "create_xlsx":
+        from .office_pdf import create_xlsx
+
+        out = Path(str(params.get("resolved_path") or params.get("path") or ""))
+        return create_xlsx(
+            out,
+            sheet_name=str(params.get("sheet_name") or "Sheet1"),
+            rows=params.get("rows"),
+        )
+    if name == "create_docx":
+        from .office_pdf import create_docx
+
+        out = Path(str(params.get("resolved_path") or params.get("path") or ""))
+        return create_docx(
+            out,
+            title=str(params.get("title") or out.stem),
+            paragraphs=list(params.get("paragraphs") or []),
+            table_rows=params.get("table_rows"),
+        )
+    if name == "create_pptx":
+        from .office_pdf import create_pptx
+
+        out = Path(str(params.get("resolved_path") or params.get("path") or ""))
+        return create_pptx(out, slides=params.get("slides"))
+    if name == "create_pdf":
+        from .office_pdf import create_pdf_from_text
+
+        out = Path(str(params.get("resolved_path") or params.get("path") or ""))
+        return create_pdf_from_text(
+            out,
+            title=str(params.get("title") or out.stem),
+            lines=list(params.get("lines") or []),
+        )
+    if name == "verify_office_pdf":
+        from .office_pdf import verify_office_pdf
+
+        target = Path(str(params.get("resolved_path") or params.get("path") or ""))
+        return verify_office_pdf(
+            target,
+            expected_sheet=params.get("expected_sheet"),
+            expected_min_rows=int(params.get("expected_min_rows") or 0),
+            require_formulas=bool(params.get("require_formulas", False)),
+            expected_terms=params.get("expected_terms"),
+        )
     return {"verified": False, "error": f"Unknown specialist skill: {skill}"}

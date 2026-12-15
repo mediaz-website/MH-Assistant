@@ -451,6 +451,10 @@ class CommandRouter:
 
     def _handle_file_write(self, params: dict[str, Any]) -> dict[str, Any]:
         target = self._resolve_user_path(str(params.get("path", "")))
+        if target.suffix.lower() in {".xlsx", ".docx", ".pptx", ".pdf"}:
+            raise ValueError(
+                f"Plain-text file_write cannot create binary {target.suffix} files; use run_skill (create_xlsx/create_docx/create_pptx/create_pdf)."
+            )
         content = str(params.get("content", ""))
         append = bool(params.get("append", False))
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -523,6 +527,8 @@ class CommandRouter:
 
         skill = str(params.get("skill") or "")
         skill_params = dict(params.get("params") or params)
+        if skill_params.get("path") and not skill_params.get("resolved_path"):
+            skill_params["resolved_path"] = str(self._resolve_user_path(str(skill_params["path"])))
         res = run_specialist_skill(skill, skill_params)
         if not res.get("verified"):
             raise RuntimeError(str(res.get("error") or f"Skill '{skill}' verification failed"))

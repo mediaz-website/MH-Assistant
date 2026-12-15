@@ -180,6 +180,26 @@ class SkillRegistry:
     ) -> ActionResult:
         handler = self._skills.get(name.strip().lower())
         if handler is None:
+            key = name.strip().lower()
+            if key in {
+                "create_xlsx",
+                "create_docx",
+                "create_pptx",
+                "create_pdf",
+                "verify_office_pdf",
+                "image_resize_and_organize",
+                "spreadsheet_cleanup_report",
+                "creative_project_workflow",
+                "browser_research_save",
+            }:
+                return await engine.router.execute(
+                    ActionRequest(
+                        request_id=f"skill-{uuid.uuid4().hex[:8]}",
+                        action="run_skill",
+                        params={"skill": key, **params},
+                        approved=True,
+                    )
+                )
             return ActionResult(
                 request_id=f"skill-{uuid.uuid4().hex[:8]}",
                 action="run_skill",

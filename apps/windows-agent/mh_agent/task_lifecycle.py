@@ -267,7 +267,7 @@ def extract_goal_requirements(goal: str) -> dict[str, Any]:
         ):
             continue
         clean_lines.append(s_ln)
-    cleaned = "\n".join(clean_lines) or raw
+    cleaned = ("\n".join(clean_lines) or raw).replace("`", "").replace("**", "")
     # Split on sentence boundaries (period followed by whitespace/end) or newlines, preserving filenames like Test.txt
     clauses = [c.strip() for c in re.split(r"(?:\.(?=\s|$)|\r?\n)+", cleaned) if c.strip()]
 
@@ -279,16 +279,18 @@ def extract_goal_requirements(goal: str) -> dict[str, Any]:
 
     stop_names = {
         "a", "an", "ek", "new", "the", "create", "make", "banao", "banaye", "naam", "ka",
-        "ke", "ki", "isko", "iske", "uske", "andar", "mein", "me", "par", "folder",
-        "subfolder", "folders", "subfolders", "named", "main",
+        "ke", "ki", "isko", "iske", "uske", "andar", "mein", "me", "par", "on", "in",
+        "desktop", "folder", "subfolder", "folders", "subfolders", "named", "main",
         "requested", "existing", "correct", "extra", "extras", "unnecessary",
         "actual", "target", "same", "given", "mentioned", "previous", "parent",
-        "root", "nested", "structure", "empty", "sirf", "only", "koi",
+        "root", "nested", "structure", "empty", "sirf", "only", "koi", "ye",
+        "aur", "and", "or", "ya", "to", "file", "files", "karna", "karo", "banane",
     }
     folders: list[str] = []
     folder_map: dict[str, str] = {}
     root_folder: str | None = None
     last_folder: str | None = None
+    section_folder: str | None = None
     files: list[str] = []
     contents: dict[str, str] = {}
 
@@ -296,6 +298,11 @@ def extract_goal_requirements(goal: str) -> dict[str, Any]:
         quoted = [q1 or q2 for q1, q2 in re.findall(r'"([^"]+)"|\'([^\']+)\'', clause) if (q1 or q2)]
         clause_unquoted = re.sub(r'"[^"]*"|\'[^\']*\'', " ", clause)
         low_c = clause_unquoted.lower()
+        # Track section headers referencing a known folder, e.g. "1. Excel — Data folder"
+        m_sec = re.search(r"\b([A-Za-z0-9_.-]+)\s+folder\b", clause_unquoted, flags=re.IGNORECASE)
+        if m_sec and m_sec.group(1).strip().lower() in folder_map and not any(v in low_c for v in ("create", "make", "banao", "banaye")):
+            section_folder = folder_map[m_sec.group(1).strip().lower()]
+
         is_negative_clause = any(
             neg in low_c
             for neg in ("nahi banana", "nahi banao", "mat banana", "mat banao", "do not create", "don't create", "no extra")
@@ -325,6 +332,10 @@ def extract_goal_requirements(goal: str) -> dict[str, Any]:
             # Extract single or comma/aur-separated folder names (ONLY from unquoted text)
             extracted_names: list[str] = []
             m_multi = re.search(
+                r"(?:sub)?folders?\s*(?:banao|create|make)?\s*[:\-]\s*([A-Za-z0-9_.-]+(?:\s*(?:,|aur|and)\s*[A-Za-z0-9_.-]+)*)",
+                clause_unquoted,
+                flags=re.IGNORECASE,
+            ) or re.search(
                 r"(?:andar|inside|create|make)\s+([A-Za-z0-9_.-]+(?:\s*(?:,|aur|and)\s*[A-Za-z0-9_.-]+)+)\s+(?:sub)?folders?\b",
                 clause_unquoted,
                 flags=re.IGNORECASE,
@@ -333,16 +344,19 @@ def extract_goal_requirements(goal: str) -> dict[str, Any]:
                 raw_list = re.split(r"\s*(?:,|aur|and)\s*", m_multi.group(1), flags=re.IGNORECASE)
                 extracted_names = [n.strip() for n in raw_list if n.strip() and n.strip().lower() not in stop_names]
             if not extracted_names:
-                m_single = (
-                    re.search(r"\b([A-Za-z0-9_.-]+)\s+naam\s+ka\s+(?:sub)?folder\b", clause_unquoted, flags=re.IGNORECASE)
-                    or re.search(r"\b(?:sub)?folder\s+named\s+([A-Za-z0-9_.-]+)\b", clause_unquoted, flags=re.IGNORECASE)
-                    or re.search(r"\b([A-Za-z0-9_.-]+)\s+(?:sub)?folder\b", clause_unquoted, flags=re.IGNORECASE)
-                    or re.search(r"\b(?:sub)?folder\s+([A-Za-z0-9_.-]+)\b", clause_unquoted, flags=re.IGNORECASE)
-                )
-                if m_single:
-                    cand = m_single.group(1).strip()
-                    if cand.lower() not in stop_names:
-                        extracted_names = [cand]
+                for pat in (
+                    r"\b([A-Za-z0-9_.-]+)\s+naam\s+ka\s+(?:sub)?folder\b",
+                    r"\b(?:sub)?folder\s+named\s+([A-Za-z0-9_.-]+)\b",
+                    r"\b([A-Za-z0-9_.-]+)\s+(?:sub)?folder\b",
+                    r"\b(?:sub)?folder\s+([A-Za-z0-9_.-]+)\b",
+                ):
+                    for m_single in re.finditer(pat, clause_unquoted, flags=re.IGNORECASE):
+                        cand = m_single.group(1).strip()
+                        if cand.lower() not in stop_names:
+                            extracted_names = [cand]
+                            break
+                    if extracted_names:
+                        break
 
             for fn in extracted_names:
                 rel = f"{parent}/{fn}" if parent else f"{base_dir}/{fn}"
@@ -364,7 +378,7 @@ def extract_goal_requirements(goal: str) -> dict[str, Any]:
             for v in ("create", "make", "banao", "write", "likho", "generate", "save", "export")
         )
         if clause_files and has_write_intent:
-            file_parent = last_folder or root_folder or base_dir
+            file_parent = section_folder or last_folder or root_folder or base_dir
             m_fpar = re.search(r"\b([A-Za-z0-9_.-]+)\s+ke\s+andar\b", clause_unquoted, flags=re.IGNORECASE) or re.search(
                 r"\b(?:inside|in)\s+([A-Za-z0-9_.-]+)\b", clause_unquoted, flags=re.IGNORECASE
             )

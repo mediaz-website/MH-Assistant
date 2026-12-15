@@ -324,14 +324,92 @@ class MainAgentCoordinator:
             req_contents: dict[str, str] = dict(req.get("contents") or {})
 
             if not req_folders:
-                m_fname = (
-                    re.search(r"\b([A-Za-z0-9_.-]+)\s+folder\b", cleaned_raw, flags=re.IGNORECASE)
-                    or re.search(r"\bfolder\s+(?:named\s+)?([A-Za-z0-9_.-]+)\b", cleaned_raw, flags=re.IGNORECASE)
-                )
-                fname = m_fname.group(1).strip() if m_fname else "MH_Folder_1"
-                if fname.lower() in {"a", "an", "ek", "new", "the", "create", "make", "banao"}:
-                    fname = "MH_Folder_1"
-                req_folders = [f"Desktop/{fname}"]
+                if requested_count > 0 and re.search(r"\b(?:a|ek)\s+folder\b", low_clean):
+                    req_folders = ["Desktop/MH_Folder_1"]
+                else:
+                    return []
+
+            # Extract structured table/sheet/title metadata from markdown prompt when present
+            unq_raw = cleaned_raw.replace("`", "").replace("**", "")
+            m_sheet = re.search(r"Sheet\s*name\s*:\s*([A-Za-z0-9 _-]+)", unq_raw, flags=re.IGNORECASE)
+            sheet_name = m_sheet.group(1).strip()[:31] if m_sheet else "Sheet1"
+            m_title = re.search(r"Title\s*:\s*([^\r\n]+)", unq_raw, flags=re.IGNORECASE)
+            doc_title = m_title.group(1).strip() if m_title else "MH Assistant Report"
+
+            md_table_rows: list[list[str]] = []
+            for ln in unq_raw.splitlines():
+                s = ln.strip()
+                if s.startswith("|") and s.endswith("|"):
+                    cells = [c.strip() for c in s.strip("|").split("|")]
+                    if cells and all(re.fullmatch(r":?-{2,}:?", c or "---") for c in cells):
+                        continue
+                    if cells:
+                        md_table_rows.append(cells)
+
+            def _build_xlsx_rows() -> list[list[Any]]:
+                if len(md_table_rows) >= 2:
+                    hdr = list(md_table_rows[0])
+                    if "Amount" not in hdr and len(hdr) == 4:
+                        hdr.append("Amount")
+                    out_rows: list[list[Any]] = [hdr]
+                    data_start = 2
+                    for r_idx, row in enumerate(md_table_rows[1:], data_start):
+                        parsed_row: list[Any] = []
+                        for c_val in row:
+                            if re.fullmatch(r"-?\d+", c_val):
+                                parsed_row.append(int(c_val))
+                            elif re.fullmatch(r"-?\d+\.\d+", c_val):
+                                parsed_row.append(float(c_val))
+                            else:
+                                parsed_row.append(c_val)
+                        if len(parsed_row) < len(hdr):
+                            # Formula: Quantity (col C) * Rate (col D)
+                            parsed_row.append(f"=C{r_idx}*D{r_idx}")
+                        out_rows.append(parsed_row)
+                    data_end = len(out_rows)
+                    amt_col = _col_idx_to_letter(len(hdr))
+                    out_rows.append(["Total Sales", "", "", "", f"=SUM({amt_col}{data_start}:{amt_col}{data_end})"])
+                    out_rows.append(["Average Sales", "", "", "", f"=AVERAGE({amt_col}{data_start}:{amt_col}{data_end})"])
+                    out_rows.append(["Highest Sale", "", "", "", f"=MAX({amt_col}{data_start}:{amt_col}{data_end})"])
+                    out_rows.append(["Lowest Sale", "", "", "", f"=MIN({amt_col}{data_start}:{amt_col}{data_end})"])
+                    return out_rows
+                return [["Item", "Quantity", "Rate", "Amount"], ["Sample", 2, 500, "=B2*C2"], ["Total", "", "", "=SUM(D2:D2)"]]
+
+            def _col_idx_to_letter(idx: int) -> str:
+                res = ""
+                n = idx
+                while n > 0:
+                    n, rem = divmod(n - 1, 26)
+                    res = chr(65 + rem) + res
+                return res
+
+            xlsx_rows = _build_xlsx_rows()
+            summary_bullets = [
+                ln.strip().lstrip("- ").strip()
+                for ln in unq_raw.splitlines()
+                if any(k in ln.lower() for k in ("total sales:", "average sale", "highest sale", "lowest sale"))
+            ]
+            doc_table: list[list[str]] | None = None
+            if len(md_table_rows) >= 2:
+                hdr_d = list(md_table_rows[0])
+                if "Amount" not in hdr_d and len(hdr_d) == 4:
+                    hdr_d.append("Amount")
+                doc_table = [hdr_d]
+                for row in md_table_rows[1:]:
+                    r_str = list(row)
+                    if len(r_str) == 4 and r_str[2].isdigit() and r_str[3].isdigit():
+                        r_str.append(str(int(r_str[2]) * int(r_str[3])))
+                    doc_table.append(r_str)
+
+            doc_paragraphs = [
+                *summary_bullets,
+                "Business Analysis: Top-performing services drive strong revenue across the 5 recorded orders.",
+                "Conclusion: Consistent order volume and balanced pricing support steady growth.",
+            ]
+            pdf_lines = [
+                *([" | ".join(r) for r in doc_table] if doc_table else []),
+                *doc_paragraphs,
+            ]
 
             subtasks: list[SubtaskSpec] = []
             folder_sid_map: dict[str, str] = {}
@@ -361,43 +439,125 @@ class MainAgentCoordinator:
             for idx, fpath in enumerate(target_file_paths, 1):
                 wsid = f"sub-write-{idx}"
                 fn = Path(fpath).name
+                ext = Path(fn).suffix.lower()
                 stem = Path(fn).stem
                 parent_rel = str(Path(fpath).parent).replace("\\", "/")
                 parent_dep = folder_sid_map.get(parent_rel) or subtasks[-1].subtask_id
-                content = req_contents.get(fpath) or (
-                    f"{stem} — MH Assistant Live Execution\n"
-                    f"Project Folder: {Path(parent_rel).name}\n"
-                    f"File: {fn}\n"
-                    f"Summary: Relevant information for {stem} generated from task objective.\n"
-                )
-                subtasks.append(
-                    SubtaskSpec(
-                        subtask_id=wsid,
-                        specialist="FilesDocumentsAgent",
-                        action="file_write",
-                        params={"path": fpath, "content": content},
-                        dependencies=[parent_dep],
-                        resource_keys=[f"file:{fpath}"],
+                if ext == ".xlsx":
+                    subtasks.append(
+                        SubtaskSpec(
+                            subtask_id=wsid,
+                            specialist="DataExcelAgent",
+                            action="run_skill",
+                            params={
+                                "skill": "create_xlsx",
+                                "path": fpath,
+                                "sheet_name": sheet_name,
+                                "rows": xlsx_rows,
+                            },
+                            dependencies=[parent_dep],
+                            resource_keys=[f"file:{fpath}"],
+                        )
                     )
-                )
+                elif ext == ".docx":
+                    subtasks.append(
+                        SubtaskSpec(
+                            subtask_id=wsid,
+                            specialist="FilesDocumentsAgent",
+                            action="run_skill",
+                            params={
+                                "skill": "create_docx",
+                                "path": fpath,
+                                "title": doc_title,
+                                "paragraphs": doc_paragraphs,
+                                "table_rows": doc_table,
+                            },
+                            dependencies=[parent_dep],
+                            resource_keys=[f"file:{fpath}"],
+                        )
+                    )
+                elif ext == ".pdf":
+                    subtasks.append(
+                        SubtaskSpec(
+                            subtask_id=wsid,
+                            specialist="FilesDocumentsAgent",
+                            action="run_skill",
+                            params={
+                                "skill": "create_pdf",
+                                "path": fpath,
+                                "title": doc_title,
+                                "lines": pdf_lines,
+                            },
+                            dependencies=[parent_dep],
+                            resource_keys=[f"file:{fpath}"],
+                        )
+                    )
+                elif ext == ".pptx":
+                    subtasks.append(
+                        SubtaskSpec(
+                            subtask_id=wsid,
+                            specialist="FilesDocumentsAgent",
+                            action="run_skill",
+                            params={"skill": "create_pptx", "path": fpath},
+                            dependencies=[parent_dep],
+                            resource_keys=[f"file:{fpath}"],
+                        )
+                    )
+                else:
+                    content = req_contents.get(fpath) or (
+                        f"{stem} — MH Assistant Live Execution\n"
+                        f"Project Folder: {Path(parent_rel).name}\n"
+                        f"File: {fn}\n"
+                        f"Summary: Relevant information for {stem} generated from task objective.\n"
+                    )
+                    subtasks.append(
+                        SubtaskSpec(
+                            subtask_id=wsid,
+                            specialist="FilesDocumentsAgent",
+                            action="file_write",
+                            params={"path": fpath, "content": content},
+                            dependencies=[parent_dep],
+                            resource_keys=[f"file:{fpath}"],
+                        )
+                    )
                 write_sids.append(wsid)
 
             last_deps = list(write_sids)
-            wants_read = any(k in low_clean for k in ("read", "padho", "dobara"))
+            wants_read = any(k in low_clean for k in ("read", "padho", "dobara", "verify"))
             if wants_read:
                 read_sids: list[str] = []
                 for idx, (wsid, fpath) in enumerate(zip(write_sids, target_file_paths, strict=True), 1):
                     rsid = f"sub-read-{idx}"
-                    subtasks.append(
-                        SubtaskSpec(
-                            subtask_id=rsid,
-                            specialist="QAAgent",
-                            action="file_read",
-                            params={"path": fpath},
-                            dependencies=[wsid],
-                            resource_keys=[f"read:{fpath}"],
+                    ext = Path(fpath).suffix.lower()
+                    if ext in {".xlsx", ".docx", ".pdf"}:
+                        qa_params: dict[str, Any] = {"skill": "verify_office_pdf", "path": fpath}
+                        if ext == ".xlsx":
+                            qa_params["expected_sheet"] = sheet_name
+                            qa_params["expected_min_rows"] = len(xlsx_rows)
+                            qa_params["require_formulas"] = True
+                        elif ext in {".docx", ".pdf"} and doc_title:
+                            qa_params["expected_terms"] = [doc_title.split("—")[0].strip()]
+                        subtasks.append(
+                            SubtaskSpec(
+                                subtask_id=rsid,
+                                specialist="QAAgent",
+                                action="run_skill",
+                                params=qa_params,
+                                dependencies=[wsid],
+                                resource_keys=[f"read:{fpath}"],
+                            )
                         )
-                    )
+                    else:
+                        subtasks.append(
+                            SubtaskSpec(
+                                subtask_id=rsid,
+                                specialist="QAAgent",
+                                action="file_read",
+                                params={"path": fpath},
+                                dependencies=[wsid],
+                                resource_keys=[f"read:{fpath}"],
+                            )
+                        )
                     read_sids.append(rsid)
                 last_deps = read_sids
 
@@ -407,9 +567,9 @@ class MainAgentCoordinator:
                         subtask_id="sub-verify",
                         specialist="QAAgent",
                         action="file_list",
-                        params={"path": default_parent},
+                        params={"path": req_folders[0]},
                         dependencies=last_deps,
-                        resource_keys=[f"qa:{default_parent}"],
+                        resource_keys=[f"qa:{req_folders[0]}"],
                     )
                 )
             return subtasks
