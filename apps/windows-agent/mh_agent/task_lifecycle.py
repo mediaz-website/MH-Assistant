@@ -291,6 +291,7 @@ def extract_goal_requirements(goal: str) -> dict[str, Any]:
     root_folder: str | None = None
     last_folder: str | None = None
     section_folder: str | None = None
+    in_tree_block = False
     files: list[str] = []
     contents: dict[str, str] = {}
 
@@ -298,6 +299,44 @@ def extract_goal_requirements(goal: str) -> dict[str, Any]:
         quoted = [q1 or q2 for q1, q2 in re.findall(r'"([^"]+)"|\'([^\']+)\'', clause) if (q1 or q2)]
         clause_unquoted = re.sub(r'"[^"]*"|\'[^\']*\'', " ", clause)
         low_c = clause_unquoted.lower()
+
+        # Support "New Desktop Folder: MH_Multiformat_Test_3"
+        m_df = re.search(r"\b(?:New\s+)?Desktop\s+Folder\s*:\s*([A-Za-z0-9_.-]+)\b", clause_unquoted, flags=re.IGNORECASE)
+        if m_df:
+            fn = m_df.group(1).strip()
+            if fn.lower() not in stop_names:
+                rel = f"{base_dir}/{fn}"
+                if rel not in folders:
+                    folders.append(rel)
+                folder_map[fn.lower()] = rel
+                if root_folder is None:
+                    root_folder = rel
+                last_folder = rel
+
+        # Support tree-style folder blocks: "Create this exact folder structure on Desktop:" followed by "Root/" and "- Sub/"
+        if "folder structure" in low_c and any(v in low_c for v in ("create", "make", "banao")):
+            in_tree_block = True
+            continue
+        m_tree = re.match(r"^\s*(?:[-*]\s*)?([A-Za-z0-9_.-]+)/\s*$", clause_unquoted)
+        if m_tree and (in_tree_block or root_folder is not None):
+            fn = m_tree.group(1).strip()
+            if fn.lower() not in stop_names:
+                if root_folder is None or fn.lower() == Path(root_folder).name.lower():
+                    rel = f"{base_dir}/{fn}"
+                    if rel not in folders:
+                        folders.append(rel)
+                    folder_map[fn.lower()] = rel
+                    root_folder = rel
+                    last_folder = rel
+                else:
+                    rel = f"{root_folder}/{fn}"
+                    if rel not in folders:
+                        folders.append(rel)
+                    folder_map[fn.lower()] = rel
+                    last_folder = rel
+            continue
+        if in_tree_block and not m_tree:
+            in_tree_block = False
         # Track section headers referencing a known folder, e.g. "1. Excel — Data folder"
         m_sec = re.search(r"\b([A-Za-z0-9_.-]+)\s+folder\b", clause_unquoted, flags=re.IGNORECASE)
         if m_sec and m_sec.group(1).strip().lower() in folder_map and not any(v in low_c for v in ("create", "make", "banao", "banaye")):

@@ -331,7 +331,10 @@ class MainAgentCoordinator:
 
             # Extract structured table/sheet/title metadata from markdown prompt when present
             unq_raw = cleaned_raw.replace("`", "").replace("**", "")
-            m_sheet = re.search(r"Sheet\s*name\s*:\s*([A-Za-z0-9 _-]+)", unq_raw, flags=re.IGNORECASE)
+            m_sheet = (
+                re.search(r"Sheet\s*name\s*:\s*([A-Za-z0-9 _-]+)", unq_raw, flags=re.IGNORECASE)
+                or re.search(r"worksheet\s+named\s+([A-Za-z0-9_-]+)", unq_raw, flags=re.IGNORECASE)
+            )
             sheet_name = m_sheet.group(1).strip()[:31] if m_sheet else "Sheet1"
             m_title = (
                 re.search(r"Title\s*:\s*([^\r\n]+)", unq_raw, flags=re.IGNORECASE)

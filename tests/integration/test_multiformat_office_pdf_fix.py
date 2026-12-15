@@ -306,3 +306,53 @@ async def test_qa_failure_triggers_recovery_regeneration_and_passes(tmp_path: Pa
     assert deliv.verified is True, deliv.summary
     assert "RecoveryAgent" in deliv.specialists_used
 
+
+@pytest.mark.anyio
+async def test_tree_style_multiformat_test_3_prompt_decomposes_and_verifies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    desk = tmp_path / "home" / "Desktop"
+    desk.mkdir(parents=True)
+    coord = _make_coord(desk, tmp_path, monkeypatch)
+
+    goal = (
+        "# MH Assistant — Practical Test 2 (Post-Repair Validation)\n\n"
+        "**Test ID:** `MH-MULTIFORMAT-TEST-3`\n"
+        "**New Desktop Folder:** `MH_Multiformat_Test_3`\n\n"
+        "## 2. User task\n\n"
+        "Create this exact folder structure on Desktop:\n\n"
+        "`MH_Multiformat_Test_3/`\n"
+        "- `Data/`\n"
+        "- `Documents/`\n"
+        "- `Reports/`\n\n"
+        "Create exactly three files in their specified folders.\n\n"
+        "### A. Excel — `Data/Sales_Data.xlsx`\n"
+        "Create a worksheet named `Sales` with these columns:\n"
+        "Customer | Service | Quantity | Rate | Amount\n"
+        "| Customer | Service | Quantity | Rate |\n|---|---|---:|---:|\n"
+        "| Rahul | Video Editing | 2 | 500 |\n"
+        "| Priya | Photography | 3 | 750 |\n"
+        "| Amit | Reel Production | 1 | 1200 |\n"
+        "| Neha | Product Shoot | 4 | 300 |\n"
+        "| Karan | Brand Video | 2 | 900 |\n\n"
+        "### B. Word — `Documents/Sales_Report.docx`\n"
+        "- Title: Mediazz Hub — Sales Performance Report\n\n"
+        "### C. PDF — `Reports/Sales_Report.pdf`\n"
+        "Verify all 3 files and folder structure."
+    )
+    subtasks = coord.decompose_goal(goal)
+    folders = [s.params["path"] for s in subtasks if s.action == "create_folder"]
+    assert folders == [
+        "Desktop/MH_Multiformat_Test_3",
+        "Desktop/MH_Multiformat_Test_3/Data",
+        "Desktop/MH_Multiformat_Test_3/Documents",
+        "Desktop/MH_Multiformat_Test_3/Reports",
+    ]
+    deliv = await coord.execute_objective(goal, subtasks=subtasks)
+    assert deliv.verified is True, deliv.summary
+    root = desk / "MH_Multiformat_Test_3"
+    assert (root / "Data" / "Sales_Data.xlsx").is_file()
+    assert (root / "Documents" / "Sales_Report.docx").is_file()
+    assert (root / "Reports" / "Sales_Report.pdf").is_file()
+
+

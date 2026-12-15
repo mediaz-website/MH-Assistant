@@ -3028,7 +3028,7 @@ class MHDesktopWindow(QMainWindow):
                             path_resolver=active_svc.router._resolve_user_path,
                         )
                         verified_files = [f for f in (ver.get("verified_files") or created_files) if Path(f).exists()]
-                        final_status = "verified" if (res.status == "complete" and ver["verified"]) else (ver["status"] if (exp_folders or exp_files or created_files) and not ver["verified"] else res.status)
+                        final_status = "verified" if (res.status == "complete" and ver["verified"]) else (ver["status"] if not ver["verified"] else res.status)
                         warnings_list: list[str] = []
                         if not ver["verified"]:
                             if ver["missing_folders"]:
