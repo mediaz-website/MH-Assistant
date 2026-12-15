@@ -182,6 +182,35 @@ def test_chatgpt_layout_sidebar_operator_panel_and_task_details_ui(
         assert card.body_widget.isHidden() is False
         assert "▾ Task Details" in card.toggle_btn.text()
         assert "FilesDocumentsAgent" in card.steps_lbl.text()
+
+        # Universal text selection + File/Text copy buttons
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QPushButton
+
+        assert bool(win.user_code_lbl.textInteractionFlags() & Qt.TextInteractionFlag.TextSelectableByMouse)
+        assert bool(win.top_mode_pill.textInteractionFlags() & Qt.TextInteractionFlag.TextSelectableByMouse)
+        assert bool(card.steps_lbl.textInteractionFlags() & Qt.TextInteractionFlag.TextSelectableByMouse)
+
+        sample_f = tmp_path / "copy_me.txt"
+        sample_f.write_text("copyable file content", encoding="utf-8")
+        card.attach_result({
+            "task_id": "ui-td-1",
+            "status": "verified",
+            "files_created": [str(sample_f)],
+            "view_actions": [],
+        })
+        btns = {
+            card.actions_row.itemAt(i).widget().text(): card.actions_row.itemAt(i).widget()
+            for i in range(card.actions_row.count())
+            if isinstance(card.actions_row.itemAt(i).widget(), QPushButton)
+        }
+        assert "📄 Copy File(s)" in btns
+        assert "📋 Copy Text" in btns
+        btns["📄 Copy File(s)"].click()
+        mime = app.clipboard().mimeData()
+        assert mime.hasUrls() and Path(mime.urls()[0].toLocalFile()) == sample_f
+        btns["📋 Copy Text"].click()
+        assert "ui-td-1" in app.clipboard().text()
     finally:
         win.shutdown()
         win.hide()

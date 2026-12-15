@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QMimeData, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QApplication,
@@ -24,6 +24,18 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+
+def copy_files_to_clipboard(paths: list[str]) -> bool:
+    """Copy existing local file(s) and their paths to the OS clipboard for Ctrl+V pasting."""
+    existing = [str(Path(p)) for p in paths if p and Path(p).exists()]
+    if not existing:
+        return False
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(p) for p in existing])
+    mime.setText("\n".join(existing))
+    QApplication.clipboard().setMimeData(mime)
+    return True
 
 
 def _infer_task_card(text: str) -> tuple[str, str, str] | None:
@@ -254,6 +266,7 @@ class _TaskTrackerCard(QFrame):
 
         top = QHBoxLayout()
         self.title_lbl = QLabel(task_name[:75])
+        self.title_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.title_lbl.setStyleSheet("color: #F8FAFC; font-size: 13px; font-weight: 800; border: none;")
         self.stage_lbl = QLabel("● Waiting to start")
         self.stage_lbl.setStyleSheet("background: rgba(148,163,184,0.16); color: #94A3B8; border-radius: 8px; padding: 2px 8px; font-size: 11px; font-weight: 700; border: none;")
@@ -267,10 +280,12 @@ class _TaskTrackerCard(QFrame):
         root.addLayout(top)
 
         self.task_id_lbl = QLabel(f"Task: {task_id}")
+        self.task_id_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.task_id_lbl.setStyleSheet("color: #64748B; font-size: 11px; border: none;")
         root.addWidget(self.task_id_lbl)
 
         self.progress_lbl = QLabel("Progress  0 / 0 steps")
+        self.progress_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.progress_lbl.setStyleSheet("color: #E2E8F0; font-size: 12px; font-weight: 700; border: none;")
         root.addWidget(self.progress_lbl)
 
@@ -286,6 +301,7 @@ class _TaskTrackerCard(QFrame):
         root.addWidget(self.progress_bar)
 
         self.meta_lbl = QLabel("Agents: Pending")
+        self.meta_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.meta_lbl.setStyleSheet("color: #94A3B8; font-size: 11px; border: none;")
         self.meta_lbl.setWordWrap(True)
         root.addWidget(self.meta_lbl)
@@ -296,15 +312,19 @@ class _TaskTrackerCard(QFrame):
         bl.setContentsMargins(0, 4, 0, 2)
         bl.setSpacing(4)
         self.time_lbl = QLabel(f"Started: {time.strftime('%H:%M:%S')}")
+        self.time_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.time_lbl.setStyleSheet("color: #94A3B8; font-size: 10px; border: none;")
         self.steps_lbl = QLabel("Waiting for steps...")
+        self.steps_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.steps_lbl.setStyleSheet("color: #CBD5E1; font-size: 11px; font-family: Consolas, monospace; border: none;")
         self.steps_lbl.setWordWrap(True)
         self.ver_lbl = QLabel("")
+        self.ver_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.ver_lbl.setStyleSheet("color: #34D399; font-size: 11px; border: none;")
         self.ver_lbl.setWordWrap(True)
         self.ver_lbl.hide()
         self.err_lbl = QLabel("")
+        self.err_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.err_lbl.setStyleSheet("color: #F87171; font-size: 11px; border: none;")
         self.err_lbl.setWordWrap(True)
         self.err_lbl.hide()
@@ -504,6 +524,37 @@ class _TaskTrackerCard(QFrame):
             cb.setStyleSheet(btn_style)
             cb.clicked.connect(lambda _c=False, tid=self.task_id: self._on_correct(tid))
             self.actions_row.addWidget(cb)
+
+            all_files = [str(p) for p in [*(artifact.get("files_created") or []), *(artifact.get("files_modified") or [])] if p]
+            cfb = QPushButton("📄 Copy File(s)")
+            cfb.setStyleSheet(btn_style)
+
+            def _copy_files() -> None:
+                if copy_files_to_clipboard(all_files):
+                    cfb.setText("✓ Files Copied")
+
+            cfb.clicked.connect(_copy_files)
+            self.actions_row.addWidget(cfb)
+
+        copy_txt_btn = QPushButton("📋 Copy Text")
+        copy_txt_btn.setStyleSheet(btn_style)
+
+        def _copy_details_txt() -> None:
+            parts = [
+                self.title_lbl.text(),
+                self.task_id_lbl.text(),
+                self.meta_lbl.text(),
+                self.steps_lbl.text(),
+            ]
+            if self.ver_lbl.text():
+                parts.append(self.ver_lbl.text())
+            if self.err_lbl.text():
+                parts.append(self.err_lbl.text())
+            QApplication.clipboard().setText("\n".join(p for p in parts if p))
+            copy_txt_btn.setText("✓ Text Copied")
+
+        copy_txt_btn.clicked.connect(_copy_details_txt)
+        self.actions_row.addWidget(copy_txt_btn)
         self.actions_row.addStretch(1)
 
 

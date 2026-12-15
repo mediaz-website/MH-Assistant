@@ -1529,6 +1529,7 @@ class MHDesktopWindow(QMainWindow):
         self._apply_role_ui()
         self._switch_page(1)
         self.setCentralWidget(root)
+        self._enable_universal_text_copy()
 
     def _make_metric_tile(self, grid: QGridLayout, row: int, col: int, title: str) -> tuple[QLabel, QProgressBar]:
         tile = QFrame()
@@ -1551,6 +1552,13 @@ class MHDesktopWindow(QMainWindow):
         tl.addWidget(bar)
         grid.addWidget(tile, row, col)
         return lbl_v, bar
+
+    def _enable_universal_text_copy(self) -> None:
+        """Allow selecting & copying text from any informational label across all pages."""
+        for lbl in self.findChildren(QLabel):
+            lbl.setTextInteractionFlags(
+                lbl.textInteractionFlags() | Qt.TextInteractionFlag.TextSelectableByMouse
+            )
 
     def _toggle_left_sidebar(self) -> None:
         if hasattr(self, "left_sidebar"):
