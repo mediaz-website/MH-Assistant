@@ -192,6 +192,7 @@ class SkillRegistry:
                 "spreadsheet_cleanup_report",
                 "creative_project_workflow",
                 "browser_research_save",
+                "web_business_research",
             }:
                 return await engine.router.execute(
                     ActionRequest(

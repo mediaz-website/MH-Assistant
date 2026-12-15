@@ -308,8 +308,16 @@ def extract_goal_requirements(goal: str) -> dict[str, Any]:
         clause_unquoted = re.sub(r'"[^"]*"|\'[^\']*\'', " ", clause)
         low_c = clause_unquoted.lower()
 
-        # Support "New Desktop Folder: MH_Multiformat_Test_3"
-        m_df = re.search(r"\b(?:New\s+)?Desktop\s+Folder\s*:\s*([A-Za-z0-9_.-]+)\b", clause_unquoted, flags=re.IGNORECASE)
+        # Support "New Desktop Folder: MH_Multiformat_Test_3" and "project on my Desktop inside MH_Phase_0_7_Extreme_Exam"
+        m_df = re.search(
+            r"\b(?:New\s+)?Desktop\s+Folder\s*:\s*([A-Za-z0-9_.-]+)\b",
+            clause_unquoted,
+            flags=re.IGNORECASE,
+        ) or re.search(
+            r"\b(?:on\s+(?:my\s+)?Desktop|Desktop\s+par)\s+(?:inside|in|named)\s+([A-Za-z0-9_.-]+)\b",
+            clause_unquoted,
+            flags=re.IGNORECASE,
+        )
         if m_df:
             fn = m_df.group(1).strip()
             if fn.lower() not in stop_names:
@@ -440,7 +448,11 @@ def extract_goal_requirements(goal: str) -> dict[str, Any]:
                     if pref_key in folder_map:
                         fpath = f"{folder_map[pref_key]}/{fname}"
                     elif root_folder:
-                        fpath = f"{root_folder}/{prefix}/{fname}"
+                        sub_rel = f"{root_folder}/{prefix}"
+                        if sub_rel not in folders:
+                            folders.append(sub_rel)
+                        folder_map[pref_key] = sub_rel
+                        fpath = f"{sub_rel}/{fname}"
                     else:
                         fpath = f"{base_dir}/{cf}"
                 else:

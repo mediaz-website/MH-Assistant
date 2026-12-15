@@ -71,7 +71,7 @@ SPECIALIST_PROFILES: dict[str, SpecialistProfile] = {
     "BrowserResearchAgent": SpecialistProfile(
         name="BrowserResearchAgent",
         scope="Browser navigation, web fetch, downloads and research synthesis",
-        allowed_tools=("browser_open", "browser_automate", "web_fetch"),
+        allowed_tools=("browser_open", "browser_automate", "web_fetch", "run_skill"),
     ),
     "CodingAgent": SpecialistProfile(
         name="CodingAgent",
@@ -313,7 +313,7 @@ class MainAgentCoordinator:
         low_clean = cleaned_raw.lower()
 
         # 2. Detect multi-line / compound folder + files + write + read + verify objective
-        has_folder_intent = "folder" in low_clean and any(v in low_clean for v in ("create", "make", "banao"))
+        has_folder_intent = ("folder" in low_clean or ("project" in low_clean and "desktop" in low_clean)) and any(v in low_clean for v in ("create", "make", "banao"))
         named_files = re.findall(
             r"\b([A-Za-z0-9_-]+\.(?:txt|md|json|csv|py|log|docx|xlsx|pptx|pdf))\b",
             cleaned_raw,
@@ -414,6 +414,37 @@ class MainAgentCoordinator:
                 for fn in (named_files if named_files else [f"file_{i}.txt" for i in range(1, max(1, min(requested_count, 10)) + 1)])
             ]
 
+            research_sid: str | None = None
+            wants_web_research = (
+                ("research" in low_clean or "browser" in low_clean)
+                and report_data is None
+                and any(Path(fp).suffix.lower() in {".xlsx", ".docx", ".pdf"} for fp in target_file_paths)
+            )
+            if wants_web_research:
+                m_city = re.search(r"\bin\s+([A-Z][a-zA-Z]+)\b", cleaned_raw)
+                r_city = m_city.group(1) if m_city else "Indore"
+                r_amenity = "cafe" if "cafe" in low_clean else "restaurant"
+                m_lim = re.search(r"\btop\s+(\d+)\b", low_clean)
+                r_limit = max(5, min(25, int(m_lim.group(1)))) if m_lim else 15
+                research_sid = "sub-research-1"
+                subtasks.append(
+                    SubtaskSpec(
+                        subtask_id=research_sid,
+                        specialist="BrowserAgent",
+                        action="run_skill",
+                        params={
+                            "skill": "web_business_research",
+                            "query": f"{r_amenity}s in {r_city}",
+                            "city": r_city,
+                            "amenity": r_amenity,
+                            "limit": r_limit,
+                            "open_browser": True,
+                        },
+                        dependencies=[],
+                        resource_keys=["browser:research"],
+                    )
+                )
+
             write_sids: list[str] = []
             for idx, fpath in enumerate(target_file_paths, 1):
                 wsid = f"sub-write-{idx}"
@@ -422,6 +453,7 @@ class MainAgentCoordinator:
                 stem = Path(fn).stem
                 parent_rel = str(Path(fpath).parent).replace("\\", "/")
                 parent_dep = folder_sid_map.get(parent_rel) or subtasks[-1].subtask_id
+                write_deps = [parent_dep, research_sid] if research_sid else [parent_dep]
                 if ext == ".xlsx":
                     subtasks.append(
                         SubtaskSpec(
@@ -431,10 +463,10 @@ class MainAgentCoordinator:
                             params={
                                 "skill": "create_xlsx",
                                 "path": fpath,
-                                "sheet_name": sheet_name,
+                                "sheet_name": "Cafe Database" if "cafe" in low_clean else sheet_name,
                                 "rows": xlsx_rows,
                             },
-                            dependencies=[parent_dep],
+                            dependencies=write_deps,
                             resource_keys=[f"file:{fpath}"],
                         )
                     )
@@ -447,12 +479,12 @@ class MainAgentCoordinator:
                             params={
                                 "skill": "create_docx",
                                 "path": fpath,
-                                "title": doc_title,
+                                "title": f"{r_city} {r_amenity.title()} Research Report" if research_sid else doc_title,
                                 "paragraphs": doc_paragraphs,
                                 "table_rows": doc_table,
-                                "require_table": (report_data is not None),
+                                "require_table": (report_data is not None or bool(research_sid)),
                             },
-                            dependencies=[parent_dep],
+                            dependencies=write_deps,
                             resource_keys=[f"file:{fpath}"],
                         )
                     )
@@ -465,12 +497,12 @@ class MainAgentCoordinator:
                             params={
                                 "skill": "create_pdf",
                                 "path": fpath,
-                                "title": doc_title,
+                                "title": f"{r_city} {r_amenity.title()} Research Report" if research_sid else doc_title,
                                 "lines": pdf_lines,
                                 "table_rows": doc_table,
-                                "require_table": (report_data is not None),
+                                "require_table": (report_data is not None or bool(research_sid)),
                             },
-                            dependencies=[parent_dep],
+                            dependencies=write_deps,
                             resource_keys=[f"file:{fpath}"],
                         )
                     )
@@ -498,7 +530,7 @@ class MainAgentCoordinator:
                             specialist="FilesDocumentsAgent",
                             action="file_write",
                             params={"path": fpath, "content": content},
-                            dependencies=[parent_dep],
+                            dependencies=write_deps,
                             resource_keys=[f"file:{fpath}"],
                         )
                     )
@@ -514,12 +546,12 @@ class MainAgentCoordinator:
                     if ext in {".xlsx", ".docx", ".pdf"}:
                         qa_params: dict[str, Any] = {"skill": "verify_office_pdf", "path": fpath}
                         if ext == ".xlsx":
-                            qa_params["expected_sheet"] = sheet_name
-                            qa_params["expected_min_rows"] = len(xlsx_rows)
-                            qa_params["require_formulas"] = True
+                            qa_params["expected_sheet"] = "Cafe Database" if (research_sid and "cafe" in low_clean) else sheet_name
+                            qa_params["expected_min_rows"] = 5 if research_sid else len(xlsx_rows)
+                            qa_params["require_formulas"] = not bool(research_sid)
                         elif ext in {".docx", ".pdf"}:
                             terms_list = [doc_title.split("—")[0].strip()] if doc_title else []
-                            terms_list.extend(["Business Analysis", "Conclusion"])
+                            terms_list.extend(["Business Analysis", "Conclusion"] if not research_sid else ["Executive Summary", "Business Opportunity Analysis"])
                             qa_params["expected_terms"] = [t for t in terms_list if t]
                             if report_data is not None:
                                 qa_params["expected_customers"] = report_data.expected_customers()
@@ -532,7 +564,7 @@ class MainAgentCoordinator:
                                 specialist="QAAgent",
                                 action="run_skill",
                                 params=qa_params,
-                                dependencies=[wsid],
+                                dependencies=[wsid, research_sid] if research_sid else [wsid],
                                 resource_keys=[f"read:{fpath}"],
                             )
                         )
@@ -1160,11 +1192,12 @@ class MainAgentCoordinator:
             expected_folders=exp_folders,
             expected_files=exp_files,
             expected_contents={
-                str(router._resolve_user_path(str((st.params or {}).get("path") or "")))
+                str(router._resolve_user_path(str((_rst.params or {}).get("path") or "")))
                 if router is not None
-                else str((st.params or {}).get("path") or ""): str((st.params or {}).get("content") or "")
+                else str((_rst.params or {}).get("path") or ""): str((_rst.params or {}).get("content") or "")
                 for st in subtasks
-                if st.action == "file_write" and (st.params or {}).get("path") and (st.params or {}).get("content")
+                for _rst in (self._resolve_handoff_params(st, shared_context),)
+                if _rst.action == "file_write" and (_rst.params or {}).get("path") and (_rst.params or {}).get("content")
             },
             original_goal=brief.goal,
             path_resolver=(router._resolve_user_path if router is not None else None),
@@ -1284,6 +1317,37 @@ class MainAgentCoordinator:
                     params["path"] = exact
                 elif not raw_p:
                     params["path"] = discovered_paths[0]
+
+        # Inject live web_business_research outputs into downstream Excel/Word/PDF/References/QA subtasks
+        for dep_id in subtask.dependencies:
+            dep_data = shared_context.get(dep_id)
+            if isinstance(dep_data, dict) and dep_data.get("skill") == "web_business_research":
+                sk = str(params.get("skill") or "")
+                if sk == "create_xlsx" and dep_data.get("xlsx_rows"):
+                    params["rows"] = dep_data["xlsx_rows"]
+                elif sk == "create_docx":
+                    if dep_data.get("table_rows"):
+                        params["table_rows"] = dep_data["table_rows"]
+                        params["require_table"] = True
+                    if dep_data.get("paragraphs"):
+                        params["paragraphs"] = dep_data["paragraphs"]
+                elif sk == "create_pdf":
+                    if dep_data.get("table_rows"):
+                        params["table_rows"] = dep_data["table_rows"]
+                        params["require_table"] = True
+                    if dep_data.get("lines"):
+                        params["lines"] = dep_data["lines"]
+                elif subtask.action == "file_write" and any(
+                    k in str(params.get("path") or "").lower() for k in ("source", "reference", "url")
+                ):
+                    if dep_data.get("source_references_text"):
+                        params["content"] = dep_data["source_references_text"]
+                elif sk == "verify_office_pdf":
+                    ext_qa = Path(str(params.get("path") or "")).suffix.lower()
+                    if ext_qa in {".docx", ".pdf"} and dep_data.get("expected_terms"):
+                        params["expected_terms"] = dep_data["expected_terms"]
+                        if ext_qa == ".docx" and dep_data.get("count"):
+                            params["expected_table_rows"] = int(dep_data["count"])
 
         if params == subtask.params:
             return subtask
