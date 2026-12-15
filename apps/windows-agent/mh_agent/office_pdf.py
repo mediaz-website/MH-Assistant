@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import html
+import logging
 import re
 import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+_log = logging.getLogger("mh_agent.office_pdf")
 
 
 @dataclass
@@ -167,8 +170,11 @@ def create_docx(
     paragraphs: list[str] | None = None,
     heading_bold: bool = True,
     table_rows: list[list[str]] | None = None,
+    require_table: bool = False,
 ) -> dict[str, Any]:
     """Create a valid OOXML Word (.docx) file and verify it by reopening."""
+    if require_table and (not table_rows or len(table_rows) < 2):
+        raise ValueError("DOCX generation requires non-empty table_rows with header and customer rows.")
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         import docx as _docx  # type: ignore
@@ -188,15 +194,26 @@ def create_docx(
                         tbl.cell(r_i, c_i).text = str(val)
         doc.save(str(path))
         verified = read_docx(path)
+        tables = verified.get("tables") or []
+        data_rows = max((max(0, len(t) - 1) for t in tables), default=0)
+        tbl_ok = True if not table_rows else (int(verified.get("table_count") or 0) >= 1 and data_rows >= max(0, len(table_rows) - 1))
+        ok = bool(verified["word_count"] > 0) and tbl_ok
+        _log.info(
+            "create_docx path=%s rows_received=%s table_count=%s data_rows=%s verified=%s",
+            path, len(table_rows or []), verified.get("table_count", 0), data_rows, ok,
+        )
         return {
             "path": str(path),
             "generation_mode": "library_ooxml",
             "engine": "python-docx",
-            "verified": bool(verified["word_count"] > 0),
+            "verified": ok,
             "word_count": verified["word_count"],
             "paragraph_count": verified.get("paragraph_count", 0),
             "table_count": verified.get("table_count", 0),
+            "data_rows": data_rows,
+            "rows_received": len(table_rows or []),
             "text_preview": verified["text"][:300],
+            "error": "" if tbl_ok else f"DOCX table verification failed (table_count={verified.get('table_count', 0)}, data_rows={data_rows}).",
         }
     except ImportError:
         pass
@@ -530,8 +547,11 @@ def create_pdf_from_text(
     title: str,
     lines: list[str],
     table_rows: list[list[str]] | None = None,
+    require_table: bool = False,
 ) -> dict[str, Any]:
     """Generate a valid PDF document with optional formatted ReportLab table and searchable text."""
+    if require_table and (not table_rows or len(table_rows) < 2):
+        raise ValueError("PDF generation requires non-empty table_rows with header and customer rows.")
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         from reportlab.lib import colors  # type: ignore
@@ -600,14 +620,27 @@ def create_pdf_from_text(
         doc = SimpleDocTemplate(str(path), pagesize=LETTER, leftMargin=44, rightMargin=44, topMargin=44, bottomMargin=44)
         doc.build(story)
         info = inspect_pdf(path)
+        ext_txt = str(info.get("extracted_text") or "")
+        tbl_ok = True
+        if table_rows and len(table_rows) >= 2:
+            first_cell = str(table_rows[1][0]).strip()
+            if first_cell and first_cell.lower() not in ext_txt.lower():
+                tbl_ok = False
+        ok = bool(info["valid_pdf"]) and bool(ext_txt.strip()) and tbl_ok
+        _log.info(
+            "create_pdf path=%s rows_received=%s pages=%s bytes=%s verified=%s",
+            path, len(table_rows or []), info.get("page_count", 1), path.stat().st_size, ok,
+        )
         return {
             "path": str(path),
             "generation_mode": "library_pdf14",
             "engine": "reportlab",
-            "verified": info["valid_pdf"] and bool(info["extracted_text"].strip()),
+            "verified": ok,
             "bytes": path.stat().st_size,
             "page_count": info.get("page_count", 1),
-            "extracted_text": info["extracted_text"][:300],
+            "rows_received": len(table_rows or []),
+            "extracted_text": ext_txt[:300],
+            "error": "" if tbl_ok else "PDF table rows missing from extracted text.",
         }
     except ImportError:
         pass

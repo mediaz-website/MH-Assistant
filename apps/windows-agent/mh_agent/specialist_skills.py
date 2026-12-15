@@ -252,6 +252,7 @@ def run_specialist_skill(skill: str, params: dict[str, Any]) -> dict[str, Any]:
             title=str(params.get("title") or out.stem),
             paragraphs=list(params.get("paragraphs") or []),
             table_rows=params.get("table_rows"),
+            require_table=bool(params.get("require_table", False)),
         )
     if name == "create_pptx":
         from .office_pdf import create_pptx
@@ -267,6 +268,7 @@ def run_specialist_skill(skill: str, params: dict[str, Any]) -> dict[str, Any]:
             title=str(params.get("title") or out.stem),
             lines=list(params.get("lines") or []),
             table_rows=params.get("table_rows"),
+            require_table=bool(params.get("require_table", False)),
         )
     if name == "verify_office_pdf":
         from .office_pdf import verify_office_pdf

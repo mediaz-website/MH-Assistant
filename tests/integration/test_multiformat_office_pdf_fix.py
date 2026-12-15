@@ -191,3 +191,118 @@ def test_qa_rejects_docx_zero_tables_missing_metrics_and_cross_format_mismatch(t
     assert cross_bad["verified"] is False
     assert cross_bad["docx_verified"] is False
     assert cross_bad["pdf_verified"] is True
+
+
+@pytest.mark.anyio
+async def test_coord_1797344255778_exact_paths_table_and_sqlite_persistence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import docx as _docx
+    import pypdf
+    from mh_agent.persistence import OperatorDatabase
+
+    desk = tmp_path / "home" / "Desktop"
+    desk.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: desk.parent))
+
+    db = OperatorDatabase(tmp_path / "test_op.db")
+    cfg = AgentConfig(approved_directories=[str(desk)])
+    audit = AuditLogger(tmp_path / "audit.log")
+    router = CommandRouter(cfg, audit)
+    router.access_mode = AccessMode.FULL_OWNER
+    coord = MainAgentCoordinator(LocalActionEngine(router), task_manager=TaskManager(db=db))
+
+    goal = (
+        "Desktop par `MH_Multiformat_Test_2` naam ka folder banao. "
+        "Iske andar exactly 3 subfolders banao: `Data`, `Documents`, `Reports`.\n\n"
+        "### 1. Excel\n`Data/Sales_Data.xlsx` banao.\nSheet: Sales\n"
+        "Columns: Customer, Product, Quantity, Rate, Amount.\n"
+        "| Customer | Product | Quantity | Rate |\n|---|---|---:|---:|\n"
+        "| Rahul | Video Editing | 2 | 500 |\n"
+        "| Priya | Photography | 3 | 750 |\n"
+        "| Amit | Reel Production | 1 | 1200 |\n"
+        "| Neha | Product Shoot | 4 | 300 |\n"
+        "| Karan | Brand Video | 2 | 900 |\n\n"
+        "### 2. Word\n`Documents/Sales_Report.docx` banao.\n"
+        "Include:\n- Mediazz Hub — Sales Performance Report\n"
+        "- All 5 customer records in an actual Word table.\n\n"
+        "### 3. PDF\n`Reports/Sales_Report.pdf` banao.\n\n"
+        "### 4. Strict Independent QA\n"
+        "Verify XLSX formulas, DOCX table, PDF records. Extra items nahi hone chahiye."
+    )
+    subtasks = coord.decompose_goal(goal)
+    write_paths = {s.params["path"] for s in subtasks if s.action == "run_skill" and str(s.params.get("skill", "")).startswith("create_")}
+    assert write_paths == {
+        "Desktop/MH_Multiformat_Test_2/Data/Sales_Data.xlsx",
+        "Desktop/MH_Multiformat_Test_2/Documents/Sales_Report.docx",
+        "Desktop/MH_Multiformat_Test_2/Reports/Sales_Report.pdf",
+    }
+
+    deliv = await coord.execute_objective(goal, task_id="coord-repro-2", subtasks=subtasks)
+    assert deliv.verified is True, deliv.summary
+    assert deliv.status == "completed"
+
+    root = desk / "MH_Multiformat_Test_2"
+    xlsx_p = root / "Data" / "Sales_Data.xlsx"
+    docx_p = root / "Documents" / "Sales_Report.docx"
+    pdf_p = root / "Reports" / "Sales_Report.pdf"
+    assert xlsx_p.is_file() and docx_p.is_file() and pdf_p.is_file()
+    assert not (root / "Reports" / "Sales_Data.xlsx").exists()
+    assert not (root / "Reports" / "Sales_Report.docx").exists()
+
+    # Actual 6-row table in DOCX
+    d = _docx.Document(str(docx_p))
+    assert len(d.tables) == 1
+    assert len(d.tables[0].rows) == 6
+    # Actual customer records + metrics in PDF
+    pdf_txt = "\n".join(pg.extract_text() or "" for pg in pypdf.PdfReader(str(pdf_p)).pages)
+    for name in ("Rahul", "Priya", "Amit", "Neha", "Karan", "7,450", "1,490", "2,250", "1,000"):
+        assert name in pdf_txt
+
+    # SQLite recorded verified event
+    with db._connect() as conn:
+        cnt = conn.execute("SELECT COUNT(*) FROM action_logs WHERE task_id = ?", ("coord-repro-2",)).fetchone()[0]
+        assert cnt >= 3
+
+
+def test_empty_table_payload_fails_generation(tmp_path: Path) -> None:
+    with pytest.raises(ValueError):
+        create_docx(tmp_path / "empty.docx", title="Empty", table_rows=[], require_table=True)
+    with pytest.raises(ValueError):
+        create_pdf_from_text(tmp_path / "empty.pdf", title="Empty", lines=["hi"], table_rows=[], require_table=True)
+
+
+@pytest.mark.anyio
+async def test_qa_failure_triggers_recovery_regeneration_and_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    desk = tmp_path / "home" / "Desktop"
+    desk.mkdir(parents=True)
+    coord = _make_coord(desk, tmp_path, monkeypatch)
+
+    goal = (
+        "Desktop par `MH_Recovery_Test` naam ka folder banao. "
+        "Iske andar `Documents` subfolder banao.\n"
+        "`Documents/Sales_Report.docx` banao.\n"
+        "| Customer | Product | Quantity | Rate |\n|---|---|---:|---:|\n"
+        "| Rahul | Video Editing | 2 | 500 |\n"
+        "| Priya | Photography | 3 | 750 |\n"
+        "Verify DOCX table."
+    )
+    subtasks = coord.decompose_goal(goal)
+    # Inject a corrupted/0-table DOCX on first write, then allow real write on RecoveryAgent regeneration
+    orig_dispatch = coord._dispatch_one
+    write_calls = {"n": 0}
+
+    async def _flaky_dispatch(sub, shared_ctx=None):
+        if sub.subtask_id == "sub-write-1" and write_calls["n"] == 0:
+            write_calls["n"] += 1
+            p = desk / "MH_Recovery_Test" / "Documents" / "Sales_Report.docx"
+            create_docx(p, title="Broken", paragraphs=["no table"])
+            from mh_agent.multi_agent import HandoffResult
+            return HandoffResult(subtask_id=sub.subtask_id, specialist="FilesDocumentsAgent", status="completed", data={"path": str(p)})
+        return await orig_dispatch(sub, shared_ctx)
+
+    monkeypatch.setattr(coord, "_dispatch_one", _flaky_dispatch)
+    deliv = await coord.execute_objective(goal, subtasks=subtasks)
+    assert deliv.verified is True, deliv.summary
+    assert "RecoveryAgent" in deliv.specialists_used
+

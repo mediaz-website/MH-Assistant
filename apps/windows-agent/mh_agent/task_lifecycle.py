@@ -368,7 +368,7 @@ def extract_goal_requirements(goal: str) -> dict[str, Any]:
                 last_folder = rel
 
         clause_files = re.findall(
-            r"\b([A-Za-z0-9_-]+\.(?:txt|md|json|csv|py|log|docx|xlsx|pptx|pdf))\b",
+            r"\b((?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_-]+\.(?:txt|md|json|csv|py|log|docx|xlsx|pptx|pdf))\b",
             clause_unquoted,
         )
         has_write_intent = any(
@@ -387,7 +387,17 @@ def extract_goal_requirements(goal: str) -> dict[str, Any]:
                 if ptok in folder_map:
                     file_parent = folder_map[ptok]
             for cf in clause_files:
-                fpath = f"{file_parent}/{cf}"
+                if "/" in cf:
+                    prefix, fname = cf.rsplit("/", 1)
+                    pref_key = prefix.strip().lower()
+                    if pref_key in folder_map:
+                        fpath = f"{folder_map[pref_key]}/{fname}"
+                    elif root_folder:
+                        fpath = f"{root_folder}/{prefix}/{fname}"
+                    else:
+                        fpath = f"{base_dir}/{cf}"
+                else:
+                    fpath = f"{file_parent}/{cf}"
                 if fpath not in files:
                     files.append(fpath)
 
@@ -401,7 +411,17 @@ def extract_goal_requirements(goal: str) -> dict[str, Any]:
     unquoted_all = re.sub(r'"[^"]*"|\'[^\']*\'', " ", cleaned).lower()
     strict_no_extras = any(
         k in unquoted_all
-        for k in ("no extra", "no extras", "unnecessary", "koi extra", "extra folder", "extra file", "sirf requested")
+        for k in (
+            "no extra",
+            "no extras",
+            "no unexpected",
+            "unnecessary",
+            "koi extra",
+            "extra folder",
+            "extra file",
+            "extra items",
+            "sirf requested",
+        )
     )
     return {"folders": folders, "files": files, "contents": contents, "strict_no_extras": strict_no_extras}
 

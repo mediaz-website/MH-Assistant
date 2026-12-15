@@ -333,7 +333,10 @@ class MainAgentCoordinator:
             unq_raw = cleaned_raw.replace("`", "").replace("**", "")
             m_sheet = re.search(r"Sheet\s*name\s*:\s*([A-Za-z0-9 _-]+)", unq_raw, flags=re.IGNORECASE)
             sheet_name = m_sheet.group(1).strip()[:31] if m_sheet else "Sheet1"
-            m_title = re.search(r"Title\s*:\s*([^\r\n]+)", unq_raw, flags=re.IGNORECASE)
+            m_title = (
+                re.search(r"Title\s*:\s*([^\r\n]+)", unq_raw, flags=re.IGNORECASE)
+                or re.search(r"^\s*[-*]\s*([^\r\n]*(?:Report|Performance|Summary)[^\r\n]*)$", unq_raw, flags=re.IGNORECASE | re.MULTILINE)
+            )
             doc_title = m_title.group(1).strip() if m_title else "MH Assistant Report"
 
             md_table_rows: list[list[str]] = []
@@ -434,6 +437,7 @@ class MainAgentCoordinator:
                                 "title": doc_title,
                                 "paragraphs": doc_paragraphs,
                                 "table_rows": doc_table,
+                                "require_table": (report_data is not None),
                             },
                             dependencies=[parent_dep],
                             resource_keys=[f"file:{fpath}"],
@@ -451,6 +455,7 @@ class MainAgentCoordinator:
                                 "title": doc_title,
                                 "lines": pdf_lines,
                                 "table_rows": doc_table,
+                                "require_table": (report_data is not None),
                             },
                             dependencies=[parent_dep],
                             resource_keys=[f"file:{fpath}"],
@@ -894,27 +899,76 @@ class MainAgentCoordinator:
             results = await asyncio.gather(
                 *(self._dispatch_one(s, shared_context) for s in batch)
             )
+            subtask_by_id = {s.subtask_id: s for s in subtasks}
+            audit = getattr(getattr(self.local_engine, "router", None), "audit", None)
             for sub, res in zip(batch, results, strict=True):
-                # Safe retry/reassignment once on transient failure
+                if audit is not None:
+                    audit.log(
+                        "specialist_subtask_result",
+                        task_id=tid,
+                        subtask_id=sub.subtask_id,
+                        specialist=res.specialist,
+                        action=sub.action,
+                        skill=(sub.params or {}).get("skill"),
+                        path=(sub.params or {}).get("path"),
+                        rows_received=len((sub.params or {}).get("table_rows") or []),
+                        status=res.status,
+                        error=res.error[:200] if res.error else "",
+                    )
+                # QA failure -> RecoveryAgent regenerates defective upstream deliverable before re-running QA
+                is_qa_verify = (
+                    self.resolve_specialist(sub.specialist) == "QAAgent"
+                    and sub.action == "run_skill"
+                    and str((sub.params or {}).get("skill") or "") in {"verify_office_pdf", "verify_cross_format"}
+                )
                 if res.status == "failed" and "outside" not in res.error.lower():
                     first_err = res.error
-                    self._emit(
-                        tid,
-                        "debugging",
-                        f"retry:{sub.action}",
-                        pct,
-                        f"Retrying failed step '{sub.subtask_id}'...",
-                        subagents=assigned_agents,
-                        plan_steps=_snapshot_steps(),
-                        completed_count=len(completed_ids),
-                        total_count=len(subtasks),
-                        error=res.error,
-                    )
-                    res = await self._dispatch_one(sub, shared_context)
+                    if is_qa_verify:
+                        gen_deps = [
+                            subtask_by_id[d]
+                            for d in sub.dependencies
+                            if d in subtask_by_id and subtask_by_id[d].action in {"run_skill", "file_write"}
+                        ]
+                        if gen_deps:
+                            self._emit(
+                                tid,
+                                "debugging",
+                                f"recover:{sub.subtask_id}",
+                                pct,
+                                f"RecoveryAgent regenerating defective output for '{sub.subtask_id}' (attempt 1)...",
+                                subagents=sorted({*assigned_agents, "RecoveryAgent"}),
+                                plan_steps=_snapshot_steps(),
+                                completed_count=len(completed_ids),
+                                total_count=len(subtasks),
+                                error=first_err,
+                            )
+                            for gsub in gen_deps:
+                                gres = await self._dispatch_one(gsub, shared_context)
+                                handoffs.append(gres)
+                                if "RecoveryAgent" not in used_specialists:
+                                    used_specialists.append("RecoveryAgent")
+                            res = await self._dispatch_one(sub, shared_context)
+                        else:
+                            # No upstream generation dep to repair; do not blindly repeat identical read-only QA
+                            pass
+                    else:
+                        self._emit(
+                            tid,
+                            "debugging",
+                            f"retry:{sub.action}",
+                            pct,
+                            f"Retrying failed step '{sub.subtask_id}'...",
+                            subagents=assigned_agents,
+                            plan_steps=_snapshot_steps(),
+                            completed_count=len(completed_ids),
+                            total_count=len(subtasks),
+                            error=res.error,
+                        )
+                        res = await self._dispatch_one(sub, shared_context)
                     if res.status == "completed" and self.memory_engine is not None and getattr(self.memory_engine, "enabled", False):
                         self.memory_engine.record_error_fix(
                             first_err,
-                            f"Recovered via retry on {res.specialist}:{sub.action}",
+                            f"Recovered via regeneration/retry on {res.specialist}:{sub.action}",
                             specialist=res.specialist,
                             verified=True,
                         )
