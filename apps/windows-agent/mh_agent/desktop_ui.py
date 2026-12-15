@@ -815,7 +815,7 @@ class MHDesktopWindow(QMainWindow):
         sbu_l.addLayout(ucol, 1)
         sb_layout.addWidget(sb_user)
 
-        sidebar.hide()
+        sidebar.show()
         shell.addWidget(sidebar)
 
         # ---------------- RIGHT MAIN AREA (TopBar + Stacked Pages) ----------------
@@ -1268,7 +1268,7 @@ class MHDesktopWindow(QMainWindow):
         self.ai_splitter.addWidget(ai_side)
         self.ai_splitter.addWidget(ai_card)
         self.ai_splitter.setSizes([260, 1000])
-        ai_side.hide()  # Hidden by default for uncluttered full-width chat
+        ai_side.show()  # Always keep AI Operator sidebar visible
         ai_p_l.addWidget(self.ai_splitter, 1)
 
         self._new_user_ai_chat()
@@ -1529,7 +1529,8 @@ class MHDesktopWindow(QMainWindow):
 
         self._refresh_bt_devices()
         self._apply_role_ui()
-        self._switch_page(1)
+        self._new_user_ai_chat()
+        self._switch_page(0)
         self.setCentralWidget(root)
         self._enable_universal_text_copy()
 

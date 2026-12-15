@@ -127,18 +127,18 @@ def test_chatgpt_layout_sidebar_operator_panel_and_task_details_ui(
     app = QApplication.instance() or QApplication([])
     win = MHDesktopWindow(start_bridge_on_init=False)
     try:
-        # Fresh launch opens AI Operator (index 1) with new empty chat
-        assert win.nav_stack.currentIndex() == 1
+        # Fresh launch opens Dashboard (index 0) with new empty chat
+        assert win.nav_stack.currentIndex() == 0
         assert win._user_chat_history == []
 
-        # Sidebar & Operator panel hidden by default; operator panel is on the left (index 0)
-        assert win.left_sidebar.isHidden() is True
-        assert win.ai_operator_panel.isHidden() is True
+        # Sidebar & AI Operator panel visible by default; operator panel is on the left (index 0)
+        assert win.left_sidebar.isHidden() is False
+        assert win.ai_operator_panel.isHidden() is False
         assert win.ai_splitter.indexOf(win.ai_operator_panel) == 0
 
         # Hide/Show toggles work
         win.toggle_sidebar_btn.click()
-        assert win.left_sidebar.isHidden() is False
+        assert win.left_sidebar.isHidden() is True
 
         # Top-bar Menu button exists & Dashboard is intact & accessible via Menu, independent from AI Operator
         assert hasattr(win, "top_menu_btn")
@@ -150,12 +150,12 @@ def test_chatgpt_layout_sidebar_operator_panel_and_task_details_ui(
         assert win.nav_stack.currentIndex() == 1
 
         win.toggle_sidebar_btn.click()
-        assert win.left_sidebar.isHidden() is True
+        assert win.left_sidebar.isHidden() is False
 
         win.toggle_operator_btn.click()
-        assert win.ai_operator_panel.isHidden() is False
-        win.toggle_operator_btn.click()
         assert win.ai_operator_panel.isHidden() is True
+        win.toggle_operator_btn.click()
+        assert win.ai_operator_panel.isHidden() is False
 
         # Renamed button + clear microphone icon
         assert "Task Details" in win.user_ai_chat._plan_toggle_btn.text()
