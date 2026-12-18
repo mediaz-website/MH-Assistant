@@ -66,7 +66,11 @@ def _load_or_create_vault_key(vault_path: Path) -> bytes:
 
 
 class EncryptedKeyVault:
-    """Stores customer/service API keys encrypted at rest; never exposes plaintext in logs."""
+    """Stores customer/service API keys encrypted at rest with AES-256-GCM (AEAD).
+
+    Supports safe migration from legacy v1 SHA-256/XOR records without silently
+    discarding credentials if migration fails.
+    """
 
     def __init__(self, vault_path: Path, master_secret: str | None = None) -> None:
         self.vault_path = vault_path
@@ -76,7 +80,8 @@ class EncryptedKeyVault:
         else:
             self._key = _load_or_create_vault_key(self.vault_path)
 
-    def _xor(self, data: bytes, nonce: bytes) -> bytes:
+    def _legacy_xor(self, data: bytes, nonce: bytes) -> bytes:
+        """Read-only helper solely for migrating legacy v1 vault entries to AES-256-GCM."""
         out = bytearray(len(data))
         pos = 0
         ctr = 0
@@ -89,7 +94,7 @@ class EncryptedKeyVault:
             ctr += 1
         return bytes(out)
 
-    def _load(self) -> dict[str, dict[str, str]]:
+    def _load(self) -> dict[str, dict[str, Any]]:
         if not self.vault_path.exists():
             return {}
         try:
@@ -98,27 +103,77 @@ class EncryptedKeyVault:
         except Exception:
             return {}
 
-    def _save(self, store: dict[str, dict[str, str]]) -> None:
+    def _save(self, store: dict[str, dict[str, Any]]) -> None:
         self.vault_path.write_text(json.dumps(store, indent=2), encoding="utf-8")
 
     def set_secret(self, customer_id: str, name: str, secret_value: str) -> None:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
         store = self._load()
-        nonce = secrets.token_bytes(16)
-        ct = self._xor(secret_value.encode("utf-8"), nonce)
-        store[f"{customer_id}::{name}"] = {
+        entry_key = f"{customer_id}::{name}"
+        nonce = secrets.token_bytes(12)
+        aad = entry_key.encode("utf-8")
+        ct = AESGCM(self._key).encrypt(nonce, secret_value.encode("utf-8"), aad)
+        store[entry_key] = {
+            "v": 2,
+            "alg": "AES-256-GCM",
             "nonce": base64.b64encode(nonce).decode("ascii"),
             "ct": base64.b64encode(ct).decode("ascii"),
         }
         self._save(store)
 
     def get_secret(self, customer_id: str, name: str) -> str | None:
+        from cryptography.exceptions import InvalidTag
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
         store = self._load()
-        entry = store.get(f"{customer_id}::{name}")
+        entry_key = f"{customer_id}::{name}"
+        entry = store.get(entry_key)
         if not entry:
             return None
         nonce = base64.b64decode(entry["nonce"])
         ct = base64.b64decode(entry["ct"])
-        return self._xor(ct, nonce).decode("utf-8")
+        if entry.get("v") == 2 and entry.get("alg") == "AES-256-GCM":
+            try:
+                pt = AESGCM(self._key).decrypt(nonce, ct, entry_key.encode("utf-8"))
+                return pt.decode("utf-8")
+            except (InvalidTag, UnicodeDecodeError) as exc:
+                raise ValueError("Vault integrity check failed (tampered ciphertext or wrong key).") from exc
+        # Legacy v1 XOR entry — decrypt read-only (caller can invoke migrate_legacy_entries)
+        return self._legacy_xor(ct, nonce).decode("utf-8")
+
+    def migrate_legacy_entries(self) -> dict[str, Any]:
+        """Migrate legacy v1 XOR entries to AES-256-GCM without discarding failed entries."""
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+        store = self._load()
+        migrated = 0
+        failed: list[str] = []
+        aes = AESGCM(self._key)
+        for entry_key, entry in list(store.items()):
+            if entry.get("v") == 2 and entry.get("alg") == "AES-256-GCM":
+                continue
+            try:
+                nonce_old = base64.b64decode(entry["nonce"])
+                ct_old = base64.b64decode(entry["ct"])
+                pt = self._legacy_xor(ct_old, nonce_old)
+                # Ensure valid UTF-8 before replacing legacy record
+                _ = pt.decode("utf-8")
+                nonce_new = secrets.token_bytes(12)
+                ct_new = aes.encrypt(nonce_new, pt, entry_key.encode("utf-8"))
+                store[entry_key] = {
+                    "v": 2,
+                    "alg": "AES-256-GCM",
+                    "nonce": base64.b64encode(nonce_new).decode("ascii"),
+                    "ct": base64.b64encode(ct_new).decode("ascii"),
+                }
+                migrated += 1
+            except Exception:
+                # Preserve original record untouched on failure
+                failed.append(entry_key)
+        if migrated > 0:
+            self._save(store)
+        return {"migrated": migrated, "failed": failed}
 
     def revoke_secret(self, customer_id: str, name: str) -> bool:
         store = self._load()

@@ -83,36 +83,35 @@ class _DATA_BLOB(ctypes.Structure):
 
 
 def _dpapi_protect(raw: bytes) -> bytes:
-    """Encrypt bytes using Windows DPAPI when available, else base64 envelope."""
+    """Encrypt bytes using Windows DPAPI; fail closed if secure encryption is unavailable."""
     if os.name != "nt":
-        return b"B64:" + base64.b64encode(raw)
-    try:
-        crypt32 = ctypes.windll.crypt32
-        kernel32 = ctypes.windll.kernel32
-        in_buf = (ctypes.c_ubyte * len(raw)).from_buffer_copy(raw)
-        in_blob = _DATA_BLOB(len(raw), in_buf)
-        out_blob = _DATA_BLOB()
-        if crypt32.CryptProtectData(
-            ctypes.byref(in_blob),
-            "MH-Assistant-Credential",
-            None,
-            None,
-            None,
-            0x01,  # CRYPTPROTECT_UI_FORBIDDEN
-            ctypes.byref(out_blob),
-        ):
-            try:
-                encrypted = ctypes.string_at(out_blob.pbData, out_blob.cbData)
-                return b"DPAPI:" + base64.b64encode(encrypted)
-            finally:
-                kernel32.LocalFree(out_blob.pbData)
-    except Exception:
-        pass
-    return b"B64:" + base64.b64encode(raw)
+        raise RuntimeError("Secure Windows DPAPI encryption is unavailable on this platform.")
+    crypt32 = ctypes.windll.crypt32
+    kernel32 = ctypes.windll.kernel32
+    in_buf = (ctypes.c_ubyte * len(raw)).from_buffer_copy(raw)
+    in_blob = _DATA_BLOB(len(raw), in_buf)
+    out_blob = _DATA_BLOB()
+    if crypt32.CryptProtectData(
+        ctypes.byref(in_blob),
+        "MH-Assistant-Credential",
+        None,
+        None,
+        None,
+        0x01,  # CRYPTPROTECT_UI_FORBIDDEN
+        ctypes.byref(out_blob),
+    ):
+        try:
+            encrypted = ctypes.string_at(out_blob.pbData, out_blob.cbData)
+            return b"DPAPI:" + base64.b64encode(encrypted)
+        finally:
+            kernel32.LocalFree(out_blob.pbData)
+    raise RuntimeError("Windows DPAPI encryption failed — refusing to store credentials insecurely.")
 
 
 def _dpapi_unprotect(blob: bytes) -> bytes:
-    """Decrypt DPAPI or B64 envelope produced by _dpapi_protect."""
+    """Decrypt DPAPI envelope; reject insecure B64: legacy envelopes (fail closed)."""
+    if blob.startswith(b"B64:"):
+        raise RuntimeError("Insecure B64: credential envelope rejected. Re-save credential using Windows DPAPI.")
     if blob.startswith(b"DPAPI:") and os.name == "nt":
         payload = base64.b64decode(blob[6:])
         crypt32 = ctypes.windll.crypt32
@@ -134,9 +133,7 @@ def _dpapi_unprotect(blob: bytes) -> bytes:
             finally:
                 kernel32.LocalFree(out_blob.pbData)
         raise RuntimeError("DPAPI decryption failed.")
-    if blob.startswith(b"B64:"):
-        return base64.b64decode(blob[4:])
-    return blob
+    raise RuntimeError("Unsupported or insecure credential envelope format.")
 
 
 def mask_secret(secret: str) -> str:
