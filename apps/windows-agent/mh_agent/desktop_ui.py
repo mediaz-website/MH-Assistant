@@ -1091,35 +1091,108 @@ class MHDesktopWindow(QMainWindow):
         row1.addWidget(pair_card, 1)
         hp.addLayout(row1)
 
-        # Row 2: Live System Health + Connected Devices + Quick Actions
+        # Row 2: AI Agents + Connected Devices + Quick Actions
         row2 = QHBoxLayout()
         row2.setSpacing(16)
 
-        # Card 2A: Live System Health
-        health_card = MhCard()
-        hc_l = QVBoxLayout(health_card)
-        hc_l.setContentsMargins(18, 16, 18, 16)
-        hc_l.setSpacing(10)
-        hc_hdr = QHBoxLayout()
-        hc_t = QLabel("Live System Health")
-        hc_t.setStyleSheet("font-size: 15px; font-weight: 700;")
-        hc_pill = QLabel("● Healthy")
-        hc_pill.setFixedHeight(24)
-        hc_pill.setStyleSheet(
+        # Card 2A: Active AI Agents (replaces Live System Health)
+        agents_card = MhCard()
+        ac_l = QVBoxLayout(agents_card)
+        ac_l.setContentsMargins(18, 16, 18, 16)
+        ac_l.setSpacing(10)
+        ac_hdr = QHBoxLayout()
+        ac_t = QLabel("AI Agents")
+        ac_t.setStyleSheet("font-size: 15px; font-weight: 700;")
+
+        try:
+            from .agents import AgentRegistry as _HomeAgentRegistry
+            _home_agents = _HomeAgentRegistry.build_default().list_agents()
+        except Exception:
+            _home_agents = []
+
+        ac_pill = QLabel(f"● {len(_home_agents)} Ready")
+        ac_pill.setFixedHeight(24)
+        ac_pill.setStyleSheet(
             "background: rgba(16,185,129,0.14); color: #34D399; border-radius: 10px; padding: 2px 10px; font-size: 11px; font-weight: 700;"
         )
-        hc_hdr.addWidget(hc_t, 1)
-        hc_hdr.addWidget(hc_pill)
-        hc_l.addLayout(hc_hdr)
+        ac_all_btn = QPushButton("Agent Center ›")
+        ac_all_btn.setStyleSheet("background:transparent; border:none; color:#3B82F6; font-weight:600; font-size:12px;")
+        ac_all_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        ac_all_btn.clicked.connect(lambda: self._switch_page(7))
+        ac_hdr.addWidget(ac_t, 1)
+        ac_hdr.addWidget(ac_pill)
+        ac_hdr.addWidget(ac_all_btn)
+        ac_l.addLayout(ac_hdr)
 
-        hg = QGridLayout()
-        hg.setSpacing(8)
-        self.home_cpu_lbl, self.home_cpu_bar = self._make_metric_tile(hg, 0, 0, "CPU")
-        self.home_ram_lbl, self.home_ram_bar = self._make_metric_tile(hg, 0, 1, "RAM")
-        self.home_disk_lbl, self.home_disk_bar = self._make_metric_tile(hg, 1, 0, "Disk")
-        self.home_batt_lbl, self.home_batt_bar = self._make_metric_tile(hg, 1, 1, "Battery")
-        hc_l.addLayout(hg)
-        row2.addWidget(health_card, 1)
+        agents_scroll = QScrollArea()
+        agents_scroll.setWidgetResizable(True)
+        agents_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        agents_scroll.setStyleSheet("QScrollArea { border: none; background: transparent; }")
+        agents_scroll.setMinimumHeight(180)
+        agents_scroll.setMaximumHeight(240)
+
+        agents_wrap = QWidget()
+        agents_wrap.setStyleSheet("background: transparent;")
+        ag_grid = QGridLayout(agents_wrap)
+        ag_grid.setContentsMargins(0, 0, 4, 0)
+        ag_grid.setSpacing(8)
+        self.home_agent_cards: dict[str, QFrame] = {}
+
+        for idx, ag in enumerate(_home_agents):
+            aid = str(ag.get("agent_id") or "")
+            aname = str(ag.get("agent_name") or aid or "Agent")
+            adesc = str(ag.get("description") or "").strip()
+            avail = str(ag.get("availability") or "ready").lower()
+            is_ready = avail in {"ready", "online", "available", "active", "idle"}
+
+            tile = QFrame()
+            tile.setObjectName("SubTile")
+            tile.setCursor(Qt.CursorShape.PointingHandCursor)
+            tl = QVBoxLayout(tile)
+            tl.setContentsMargins(10, 8, 10, 8)
+            tl.setSpacing(4)
+
+            top_row = QHBoxLayout()
+            top_row.setSpacing(6)
+            name_lbl = QLabel(aname)
+            name_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #F8FAFC; background: transparent;")
+            name_lbl.setWordWrap(False)
+            dot_lbl = QLabel("● Ready" if is_ready else f"● {avail.title()}")
+            dot_lbl.setStyleSheet(
+                f"font-size: 10px; font-weight: 700; color: {'#34D399' if is_ready else '#FBBF24'}; background: transparent;"
+            )
+            top_row.addWidget(name_lbl, 1)
+            top_row.addWidget(dot_lbl)
+            tl.addLayout(top_row)
+
+            short_desc = adesc if len(adesc) <= 58 else f"{adesc[:55]}..."
+            desc_lbl = QLabel(short_desc or "Specialist AI agent")
+            desc_lbl.setStyleSheet("font-size: 11px; color: #94A3B8; background: transparent;")
+            desc_lbl.setWordWrap(True)
+            tl.addWidget(desc_lbl)
+
+            open_btn = QPushButton("Use Agent ›")
+            open_btn.setStyleSheet(
+                "QPushButton { background: rgba(59,130,246,0.14); color: #60A5FA; border: 1px solid rgba(59,130,246,0.28); "
+                "border-radius: 6px; padding: 3px 8px; font-size: 11px; font-weight: 600; text-align: left; } "
+                "QPushButton:hover { background: rgba(59,130,246,0.24); }"
+            )
+            open_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            open_btn.clicked.connect(
+                lambda _checked=False, _aid=aid: (
+                    self._sync_agent_selection(_aid),
+                    self._switch_page(1),
+                )
+            )
+            tl.addWidget(open_btn)
+
+            ag_grid.addWidget(tile, idx // 2, idx % 2)
+            if aid:
+                self.home_agent_cards[aid] = tile
+
+        agents_scroll.setWidget(agents_wrap)
+        ac_l.addWidget(agents_scroll, 1)
+        row2.addWidget(agents_card, 1)
 
         # Card 2B: Connected Devices
         dev_card = MhCard()

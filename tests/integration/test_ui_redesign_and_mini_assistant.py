@@ -138,3 +138,6 @@ def test_desktop_ui_default_chat_landing_and_mini_wiring() -> None:
     assert "self.mini_assistant = FloatingMiniAssistant(" in src
     assert "self.agent_center_view = AgentCenterView(" in src
     assert "self.task_monitor_view = TaskMonitorView(" in src
+    assert "self.home_agent_cards" in src
+    assert 'QLabel("AI Agents")' in src
+    assert 'QLabel("Live System Health")' not in src
