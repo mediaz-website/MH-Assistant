@@ -2964,44 +2964,44 @@ class MHDesktopWindow(QMainWindow):
                                 db=op_db,
                             )
 
-                        decomposed = self._main_coordinator.decompose_goal(q_exec)
-                        if len(decomposed) > 1:
-                            coord_tid = f"coord-{int(time.time() * 1000)}"
-                            self._active_coord_task_id = coord_tid
-                            try:
-                                deliv = await self._main_coordinator.execute_objective(
-                                    q_exec,
-                                    task_id=coord_tid,
-                                    context={"pc_context": pc_ctx, "user_original_text": q, "user_style": tr_in.style},
-                                    subtasks=decomposed,
-                                )
-                            finally:
-                                self._active_coord_task_id = ""
-                            created = list(
-                                dict.fromkeys(
-                                    str(h.data["path"])
-                                    for h in deliv.handoffs
-                                    if isinstance(h.data, dict) and h.data.get("path")
-                                )
+                        ctrl_tid = f"ag-{int(time.time() * 1000)}"
+                        self._active_coord_task_id = ctrl_tid
+                        try:
+                            ag_res = await self._agentic_controller.handle_objective(
+                                q_exec,
+                                task_id=ctrl_tid,
+                                source="desktop_ui",
+                                allow_web_research=True,
+                                preferred_provider=selected_provider,
+                                language_mode=selected_lang,
+                                context={"pc_context": pc_ctx, "user_original_text": q},
                             )
+                        finally:
+                            self._active_coord_task_id = ""
+
+                        if not (ag_res.intent_type == "hybrid_ai_fallback" and not ag_res.verified and MHAPIProvider().is_configured()):
+                            created = list(dict.fromkeys(str(p) for p in (ag_res.files_created or []) if p))
                             art = StructuredTaskResult(
-                                task_id=deliv.task_id,
+                                task_id=ag_res.task_id,
                                 command=q,
-                                status="verified" if deliv.verified else deliv.status,
-                                summary=deliv.summary,
-                                completed_steps=[h.subtask_id for h in deliv.handoffs if h.status == "completed"],
+                                status="verified" if ag_res.verified else ag_res.status,
+                                summary=ag_res.summary or ag_res.human_reply,
+                                completed_steps=list(ag_res.completed_steps or []),
                                 files_created=created,
-                                verification_results={"verified": deliv.verified, "specialists_used": deliv.specialists_used},
+                                verification_results={
+                                    "verified": ag_res.verified,
+                                    "specialists_used": ag_res.specialists_used,
+                                    "intent_type": ag_res.intent_type,
+                                },
                             )
                             self._register_task_artifact(art)
                             try:
                                 op_db.upsert_chat_task_detail({
-                                    "task_id": deliv.task_id,
+                                    "task_id": ag_res.task_id,
                                     "chat_id": chat_id_snap,
                                     "user_id": os.environ.get("USERNAME", "default"),
                                     "command": q,
                                     "status": art.status,
-                                    "subtasks": [{"subtask_id": s.subtask_id, "subagent": s.specialist, "action": s.action, "status": "completed" if s.subtask_id in art.completed_steps else "failed"} for s in decomposed],
                                     "files_affected": created,
                                     "verification": art.verification_results,
                                     "summary": art.summary,
@@ -3012,64 +3012,7 @@ class MHDesktopWindow(QMainWindow):
                                 pass
                             last_artifact = art.to_dict()
                             self._last_task_artifact = art
-                            if deliv.verified:
-                                return format_human_reply(
-                                    style=tr_in.style,
-                                    status="verified",
-                                    summary=deliv.summary,
-                                    files_created=created,
-                                )
-                            return format_human_reply(
-                                style=tr_in.style,
-                                status=deliv.status,
-                                summary=deliv.summary,
-                                files_created=created,
-                                error=deliv.summary,
-                                clarification_question=deliv.clarification_question,
-                            )
-
-                        decision = hybrid.router.classify(q_exec, language_mode=selected_lang)
-                        if decision.route in {RouteKind.DIRECT_LOCAL, RouteKind.CLARIFY} or MHAPIProvider().is_configured():
-                            task_mgr.emit_event(
-                                task_id=f"hyb-ui-{int(time.time())}",
-                                status="executing",
-                                current_action=decision.route.value,
-                                execution_method="local_fast",
-                                progress=35,
-                                message=f"Running via {decision.route.value}",
-                                subagents=["LocalActionEngine"],
-                            )
-                            ctx = await hybrid.submit_and_run(
-                                q_exec,
-                                language_mode=selected_lang,
-                                context_data={"pc_context": pc_ctx, "user_original_text": q},
-                            )
-                            if ctx.state == HybridTaskState.WAITING_CLARIFICATION:
-                                task_mgr.emit_event(task_id=ctx.task_id, status="waiting_for_user", current_action="clarify", progress=100, message=ctx.clarification_question, subagents=["SmartRouter"])
-                                return ctx.clarification_question
-                            if ctx.state == HybridTaskState.COMPLETED and ctx.plan is not None:
-                                created = [
-                                    str(r.data["path"])
-                                    for r in ctx.completed_steps.values()
-                                    if isinstance(r.data, dict) and r.data.get("path")
-                                ]
-                                art = StructuredTaskResult(
-                                    task_id=ctx.task_id,
-                                    command=q,
-                                    status="verified",
-                                    summary=ctx.plan.spoken_reply or "Done.",
-                                    files_created=created,
-                                    verification_results={"verified": True},
-                                )
-                                self._register_task_artifact(art)
-                                last_artifact = art.to_dict()
-                                self._last_task_artifact = art
-                                task_mgr.emit_event(task_id=ctx.task_id, status="verified", current_action="complete", progress=100, message=art.summary, subagents=["LocalActionEngine"])
-                                paths_note = f"\nOutput: {', '.join(created)}" if created else ""
-                                return (ctx.plan.spoken_reply or "Done.") + paths_note
-                            if ctx.state == HybridTaskState.FAILED and ctx.error:
-                                task_mgr.emit_event(task_id=ctx.task_id, status="failed", current_action="failed", progress=100, message=ctx.error, error=ctx.error, subagents=["LocalActionEngine"])
-                                return f"Could not complete: {ctx.error}"
+                            return ag_res.human_reply
 
                         provider = CloudLLMPlannerProvider(model=selected_model, provider_pref=selected_provider)
                         agent = AutonomousAIAgent(

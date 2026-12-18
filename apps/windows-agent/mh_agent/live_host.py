@@ -159,11 +159,19 @@ def build_live_host_app(
         active_payload.pairing_code = fixed_code
         pairing._active_code = active_payload
 
+    _enroll_failures: dict[str, list[float]] = {}
+
     def verify_or_enroll(peer_id: str, token: str) -> bool:
         if pairing.is_blocked(peer_id):
             return False
         if pairing.verify_token(peer_id, token):
             return True
+        now = time.time()
+        recent = [ts for ts in _enroll_failures.get(peer_id, []) if now - ts < 300.0]
+        global_recent = [ts for ts in _enroll_failures.get("__global__", []) if now - ts < 300.0]
+        if len(recent) >= 5 or len(global_recent) >= 15:
+            service.audit.log("enroll_rate_limited", peer_id=peer_id)
+            return False
         # Support first-time enrollment from Android PairingScreen ('paired-<CODE>')
         expected_one_time = f"paired-{active_payload.pairing_code}"
         if token == expected_one_time:
@@ -176,7 +184,7 @@ def build_live_host_app(
             )
             if not submitted:
                 return False
-            # Store the exact token the phone holds so future reconnects succeed across updates/reboots
+            # Store the exact token the phone holds with a bounded 90-day rotation TTL
             from datetime import datetime, timedelta, timezone
             from mh_protocol import DeviceCredential
 
@@ -184,12 +192,16 @@ def build_live_host_app(
                 device_id=peer_id,
                 device_name=peer_id,
                 token_hash=hash_token(token),
-                expires_at=datetime.now(timezone.utc) + timedelta(days=3650),
+                expires_at=datetime.now(timezone.utc) + timedelta(days=90),
                 revoked=False,
             )
             pairing.record_history(peer_id, peer_id, status="paired")
             pairing._save_devices()
             return True
+        recent.append(now)
+        global_recent.append(now)
+        _enroll_failures[peer_id] = recent
+        _enroll_failures["__global__"] = global_recent
         return False
 
     async def handle_host_message(env: SignalingEnvelope) -> None:

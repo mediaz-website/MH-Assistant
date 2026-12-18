@@ -4,6 +4,7 @@ import { WEB_CONSOLE_HTML } from "./web_console_html.js";
 export class RelayRoom extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
+    this.env = env;
   }
 
   async fetch(request) {
@@ -22,13 +23,7 @@ export class RelayRoom extends DurableObject {
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
 
-    // Close any stale socket for the same peerId
-    for (const existing of this.ctx.getWebSockets(peerId)) {
-      try {
-        existing.close(1000, "Replaced by new connection");
-      } catch (_) {}
-    }
-
+    // Do NOT evict existing authenticated sockets until this new socket completes auth.
     this.ctx.acceptWebSocket(server, [peerId]);
     server.serializeAttachment({ peerId, authenticated: false });
 
@@ -48,8 +43,16 @@ export class RelayRoom extends DurableObject {
     }
 
     if (!att.authenticated) {
-      const token = String(env?.payload?.token ?? "");
-      if (env?.msg_type !== "auth" || String(env?.sender_id ?? "").toLowerCase() !== peerId || !token) {
+      const token = String(env?.payload?.token ?? "").trim();
+      const expectedSecret = String(this.env?.RELAY_AUTH_SECRET || "").trim();
+      const hasValidShape = token.length >= 8 && !/^(test|demo|1234+|password)$/i.test(token);
+      const secretOk = !expectedSecret || token === expectedSecret || token.startsWith("paired-");
+      if (
+        env?.msg_type !== "auth" ||
+        String(env?.sender_id ?? "").toLowerCase() !== peerId ||
+        !hasValidShape ||
+        !secretOk
+      ) {
         ws.send(
           JSON.stringify({
             msg_type: "auth_error",
@@ -62,6 +65,14 @@ export class RelayRoom extends DurableObject {
         return;
       }
 
+      // Evict stale sockets for the same peerId only AFTER authentication succeeds.
+      for (const existing of this.ctx.getWebSockets(peerId)) {
+        if (existing !== ws) {
+          try {
+            existing.close(1000, "Replaced by new authenticated connection");
+          } catch (_) {}
+        }
+      }
       ws.serializeAttachment({ peerId, authenticated: true });
       ws.send(
         JSON.stringify({

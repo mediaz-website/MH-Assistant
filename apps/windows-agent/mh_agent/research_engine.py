@@ -26,6 +26,7 @@ def sanitize_untrusted_text(text: str, *, max_len: int = 4000) -> str:
 class ResearchDossier:
     objective: str
     knowledge_gap_detected: bool
+    capability_summary: str = ""
     known_facts: list[str] = field(default_factory=list)
     researched_facts: list[dict[str, str]] = field(default_factory=list)
     assumptions: list[str] = field(default_factory=list)
@@ -44,11 +45,11 @@ class AutonomousResearchEngine:
     def investigate(self, objective: str, *, allow_web: bool = True) -> ResearchDossier:
         dossier = ResearchDossier(objective=objective, knowledge_gap_detected=False)
 
-        # 1. Check local capabilities
+        # 1. Check local capabilities (stored in capability_summary, never masquerading as KB facts)
         if self.capability_registry is not None:
             dossier.recommended_capabilities = self.capability_registry.select_tools_for_goal(objective)
             snap = self.capability_registry.discover()
-            dossier.known_facts.append(
+            dossier.capability_summary = (
                 f"Local capabilities available: {snap.get('available_count', 0)}/{snap.get('total_count', 0)}"
             )
 

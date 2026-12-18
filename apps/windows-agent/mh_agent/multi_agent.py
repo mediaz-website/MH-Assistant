@@ -811,27 +811,34 @@ class MainAgentCoordinator:
         tid = task_id or f"coord-{uuid.uuid4().hex[:10]}"
         self._emit(tid, "pending", "receive_task", 5, f"Task received: {brief.goal}")
         if not subtasks:
-            # Unknown-task research: check Personal Knowledge Base & public docs before asking user
-            allow_web = bool((brief.context or {}).get("allow_web_research", True))
-            dossier = self.research_engine.investigate(brief.goal, allow_web=allow_web)
-            if dossier.known_facts or dossier.researched_facts:
-                facts_txt = "\n".join(
-                    dossier.known_facts[:3] + [f"{r['source']}: {r['summary']}" for r in dossier.researched_facts[:2]]
-                )
-                if dossier.researched_facts:
-                    self.research_engine.save_workflow_knowledge(
-                        title=f"Research: {brief.goal[:60]}",
-                        summary=facts_txt,
-                        source_ref=str(dossier.researched_facts[0].get("source") or "external_research"),
+            goal_clean = (brief.goal or "").strip()
+            low_goal = goal_clean.lower()
+            is_ambiguous = (
+                len(goal_clean) < 3
+                or low_goal in {"do work", "work", "help", "task", "kaam karo", "kuch karo", "test"}
+            )
+            if not is_ambiguous:
+                # Unknown-task research: check Personal Knowledge Base & public docs before asking user
+                allow_web = bool((brief.context or {}).get("allow_web_research", True))
+                dossier = self.research_engine.investigate(goal_clean, allow_web=allow_web)
+                if dossier.known_facts or dossier.researched_facts:
+                    facts_txt = "\n".join(
+                        dossier.known_facts[:3] + [f"{r['source']}: {r['summary']}" for r in dossier.researched_facts[:2]]
                     )
-                self._emit(tid, "completed", "research_knowledge", 100, facts_txt)
-                return CoordinatorDeliverable(
-                    task_id=tid,
-                    status="completed",
-                    summary=facts_txt,
-                    specialists_used=["ResearchAgent", "KnowledgeManagementAgent"],
-                    verified=True,
-                )
+                    if dossier.researched_facts:
+                        self.research_engine.save_workflow_knowledge(
+                            title=f"Research: {goal_clean[:60]}",
+                            summary=facts_txt,
+                            source_ref=str(dossier.researched_facts[0].get("source") or "external_research"),
+                        )
+                    self._emit(tid, "completed", "research_knowledge", 100, facts_txt)
+                    return CoordinatorDeliverable(
+                        task_id=tid,
+                        status="completed",
+                        summary=facts_txt,
+                        specialists_used=["ResearchAgent", "KnowledgeManagementAgent"],
+                        verified=True,
+                    )
             self._emit(tid, "waiting_for_user", "clarify", 15, "Clarification needed.")
             return CoordinatorDeliverable(
                 task_id=tid,

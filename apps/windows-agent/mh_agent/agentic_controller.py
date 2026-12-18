@@ -32,6 +32,13 @@ class AgenticResult:
     research_used: bool = False
     research_sources: list[str] = field(default_factory=list)
     clarification_question: str = ""
+    completed_steps: list[str] = field(default_factory=list)
+    failed_steps: list[str] = field(default_factory=list)
+
+
+_AMBIGUOUS_INPUTS = {
+    "", "do work", "work", "help", "task", "kaam karo", "kuch karo", "test", "karo", "do something",
+}
 
 
 class CentralAgenticController:
@@ -51,6 +58,32 @@ class CentralAgenticController:
         self.capability_registry: CapabilityRegistry = coordinator.capability_registry
         self.model_router = MultiModelRouter(db=self.db, allowed_providers=allowed_providers)
 
+    def _emit_lifecycle(
+        self,
+        task_id: str,
+        status: str,
+        action: str,
+        progress: int,
+        message: str,
+        *,
+        subagents: list[str] | None = None,
+        error: str | None = None,
+    ) -> None:
+        tm = getattr(self.coordinator, "task_manager", None) or getattr(self.hybrid_engine, "task_manager", None)
+        if tm is not None and hasattr(tm, "emit_event"):
+            try:
+                tm.emit_event(
+                    task_id=task_id,
+                    status=status,
+                    current_action=action,
+                    progress=progress,
+                    message=message,
+                    subagents=subagents or ["CentralAgenticController"],
+                    error=error,
+                )
+            except Exception:
+                pass
+
     async def handle_objective(
         self,
         user_text: str,
@@ -59,28 +92,69 @@ class CentralAgenticController:
         source: str = "desktop_ui",
         allow_web_research: bool = True,
         preferred_provider: str | None = None,
+        language_mode: str | None = None,
         context: dict[str, Any] | None = None,
     ) -> AgenticResult:
         tid = task_id or f"ag-{int(time.time() * 1000)}"
+        raw_clean = (user_text or "").strip()
+        if len(raw_clean) < 2 or raw_clean.lower() in _AMBIGUOUS_INPUTS:
+            clarify = (
+                "Kripya clear batayein ki aapko kaunsa task karwana hai (jaise folder/file ka naam, app, ya exact goal)."
+                if raw_clean
+                else "Aapka command khali hai. Kripya batayein ki main laptop par kya task karoon."
+            )
+            self._emit_lifecycle(tid, "WAITING_FOR_USER", "clarify", 15, clarify)
+            self._persist_decision(
+                task_id=tid,
+                command=user_text,
+                intent_type="clarification_needed",
+                assigned_agents=["CentralAgenticController"],
+                verification_status="waiting_for_user",
+            )
+            return AgenticResult(
+                task_id=tid,
+                status="waiting_for_user",
+                verified=False,
+                human_reply=clarify,
+                summary="Clarification required.",
+                intent_type="clarification_needed",
+                style="hinglish" if raw_clean else "english",
+                normalized_english=raw_clean,
+                specialists_used=["CentralAgenticController"],
+                clarification_question=clarify,
+            )
+
+        self._emit_lifecycle(tid, "UNDERSTANDING", "understand_objective", 10, f"Understanding: {raw_clean[:80]}")
         tr = translate_and_normalize(user_text)
-        q_exec = tr.normalized_english or user_text.strip()
+        q_exec = tr.normalized_english or raw_clean
+        eff_lang = language_mode or tr.style.title()
 
         selected_tools = self.capability_registry.select_tools_for_goal(q_exec)
         model_spec = self.model_router.select_model(q_exec, preferred_provider=preferred_provider)
 
         # 1. Deterministic simple local command first (no unnecessary multi-agent or AI research)
         planned = self.coordinator.decompose_goal(q_exec)
-        decision = self.hybrid_engine.router.classify(q_exec, language_mode=tr.style.title())
+        decision = self.hybrid_engine.router.classify(q_exec, language_mode=eff_lang)
         has_structured_deliverables = any(
             s.action in {"create_folder", "file_write", "run_skill"} for s in planned
         )
         if decision.route == RouteKind.DIRECT_LOCAL and not has_structured_deliverables:
-            ctx = await self.hybrid_engine.submit_and_run(q_exec)
+            ctx = await self.hybrid_engine.submit_and_run(
+                q_exec,
+                language_mode=eff_lang,
+                context_data=context,
+            )
             ok = ctx.state == HybridTaskState.COMPLETED
+            created_local = [
+                str(r.data["path"])
+                for r in ctx.completed_steps.values()
+                if isinstance(r.data, dict) and r.data.get("path")
+            ]
             reply = format_human_reply(
                 style=tr.style,
                 status="verified" if ok else ctx.state.value,
-                summary=ctx.error or "Done",
+                summary=ctx.error or (ctx.plan.spoken_reply if ctx.plan else "Done"),
+                files_created=created_local,
                 error=ctx.error,
             )
             self._persist_decision(
@@ -99,14 +173,16 @@ class CentralAgenticController:
                 status=ctx.state.value,
                 verified=ok,
                 human_reply=reply,
-                summary=ctx.error or ctx.state.value,
+                summary=ctx.error or (ctx.plan.spoken_reply if ctx.plan else ctx.state.value),
                 intent_type="direct_local",
                 style=tr.style,
                 normalized_english=q_exec,
+                files_created=created_local,
                 specialists_used=["ComputerOperatorAgent"],
                 model_provider="local_deterministic",
                 model_id="command_router",
                 model_tier="lightweight",
+                completed_steps=list(ctx.completed_steps.keys()),
             )
 
         # 2. Structured multi-step decomposition (only when real deliverables/research steps exist)
