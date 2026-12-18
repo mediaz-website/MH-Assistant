@@ -141,3 +141,56 @@ def test_desktop_ui_default_chat_landing_and_mini_wiring() -> None:
     assert "self.home_agent_cards" in src
     assert 'QLabel("AI Agents")' in src
     assert 'QLabel("Live System Health")' not in src
+
+
+def test_robot_wink_themes_short_names_and_chat_actions() -> None:
+    from PySide6.QtWidgets import QApplication, QPushButton
+    from mh_agent.chat_widget import ChatSectionWidget
+    from mh_agent.figma_theme import (
+        THEME_ORDER,
+        get_short_agent_name,
+        get_theme_qss,
+    )
+    from mh_agent.floating_mini_ui import FloatingMiniAssistant
+    from mh_agent.robot_widget import Robot3DWidget
+
+    app = QApplication.instance() or QApplication([])
+    assert app is not None
+
+    # 1. Short agent names
+    assert get_short_agent_name("BrowserResearchAgent") == "Browser"
+    assert get_short_agent_name("FilesDocumentsAgent") == "Files & Docs"
+
+    # 2. Multi-theme support (dark, black, light, midnight, emerald)
+    assert set(THEME_ORDER) >= {"dark", "black", "light", "midnight", "emerald"}
+    qss_set = {get_theme_qss(t) for t in THEME_ORDER}
+    assert len(qss_set) == len(THEME_ORDER)
+
+    # 3. Robot3DWidget wink & mini mode
+    robot = Robot3DWidget(compact=True, mini=True)
+    assert robot._wink_frames == 0
+    robot.trigger_wink()
+    assert robot._wink_frames > 0
+
+    # 4. FloatingMiniAssistant has 3D robot & theme sync
+    mini = FloatingMiniAssistant()
+    assert isinstance(mini._pill_robot, Robot3DWidget)
+    assert isinstance(mini._hdr_robot, Robot3DWidget)
+    mini.apply_theme("light")
+    mini.apply_theme("black")
+    mini.close()
+
+    # 5. ChatSectionWidget message actions: Copy, Reply, Edit
+    chat = ChatSectionWidget()
+    chat.add_message("user", "Hello")
+    chat.add_message("assistant", "Hi there!")
+    btns = [b.text() for b in chat.findChildren(QPushButton)]
+    assert "📋 Copy" in btns
+    assert "↩ Reply" in btns
+    assert "✏ Edit" in btns
+
+    chat._reply_to_message("Hi there!")
+    assert chat.input_box.text().startswith('Reply to "Hi there!": ')
+    chat._edit_message("Hello edited")
+    assert chat.input_box.text() == "Hello edited"
+    chat.close()

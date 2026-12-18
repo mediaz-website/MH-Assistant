@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -20,16 +20,56 @@ from PySide6.QtWidgets import QWidget
 class Robot3DWidget(QWidget):
     """Smooth 3D-shaded animated MH Assistant robot with orbital rings & live status pill."""
 
-    def __init__(self, compact: bool = False, parent: QWidget | None = None) -> None:
+    clicked = Signal()
+    double_clicked = Signal()
+
+    def __init__(self, compact: bool = False, mini: bool = False, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._compact = compact
+        self._mini = mini
         self._state = "idle"
         self._phase = 0.0
-        self.setMinimumSize(170, 170) if compact else self.setMinimumSize(250, 260)
+        self._wink_frames = 0
+        self._bounce_frames = 0
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip("Click: Wink & Animate  •  Double-click: Switch Theme")
+        if mini:
+            self.setMinimumSize(36, 36)
+        elif compact:
+            self.setMinimumSize(170, 170)
+        else:
+            self.setMinimumSize(250, 260)
+
+        self._click_timer = QTimer(self)
+        self._click_timer.setSingleShot(True)
+        self._click_timer.setInterval(210)
+        self._click_timer.timeout.connect(self._on_single_click_confirmed)
 
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
         self._timer.start(33)
+
+    def trigger_wink(self) -> None:
+        """Animate a cheerful wink + bounce."""
+        self._wink_frames = 20
+        self._bounce_frames = 18
+        self.update()
+
+    def _on_single_click_confirmed(self) -> None:
+        self.trigger_wink()
+        self.clicked.emit()
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._click_timer.start()
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._click_timer.stop()
+            self._bounce_frames = 14
+            self.double_clicked.emit()
+        super().mouseDoubleClickEvent(event)
 
     def set_state(self, state: str) -> None:
         norm = (state or "idle").strip().lower()
@@ -48,6 +88,10 @@ class Robot3DWidget(QWidget):
             "error": 0.08,
         }.get(self._state, 0.05)
         self._phase = (self._phase + speed) % (math.tau * 100)
+        if self._wink_frames > 0:
+            self._wink_frames -= 1
+        if self._bounce_frames > 0:
+            self._bounce_frames -= 1
         self.update()
 
     def _accent_color(self) -> QColor:
@@ -74,9 +118,15 @@ class Robot3DWidget(QWidget):
 
         w, h = float(self.width()), float(self.height())
         cx = w / 2.0
-        cy = h * (0.46 if not self._compact else 0.48)
-        scale = min(w, h) / (270.0 if not self._compact else 190.0)
-        bob = math.sin(self._phase) * 4.5 * scale
+        cy = h * (0.50 if self._mini else (0.48 if self._compact else 0.46))
+        denom = 152.0 if self._mini else (190.0 if self._compact else 270.0)
+        scale = min(w, h) / denom
+        extra_bounce = (
+            math.sin((18 - self._bounce_frames) * 0.45) * 6.5 * scale
+            if self._bounce_frames > 0
+            else 0.0
+        )
+        bob = math.sin(self._phase) * 4.5 * scale - abs(extra_bounce)
         accent = self._accent_color()
 
         # 1. Ambient radial glow behind robot
@@ -199,11 +249,20 @@ class Robot3DWidget(QWidget):
         p.setBrush(QBrush(visor_grad))
         p.drawRoundedRect(visor_rect, 22 * scale, 22 * scale)
 
-        # 9. Glowing Cyan Eyes
+        # 9. Glowing Cyan Eyes (with single-click wink support)
         blink = 0.25 if (int(self._phase * 2) % 97 == 0) else 1.0
+        winking = self._wink_frames > 0
         for side in (-1, 1):
             ex = cx + side * 16 * scale
             ey = rcy - 10 * scale
+            if winking and side == 1:
+                # Cute glowing wink arc on right eye
+                wink_pen = QPen(QColor("#E0F2FE"), max(1.8, 3.0 * scale), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+                p.setPen(wink_pen)
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                wink_rect = QRectF(ex - 9 * scale, ey - 3 * scale, 18 * scale, 10 * scale)
+                p.drawArc(wink_rect, 20 * 16, 140 * 16)
+                continue
             eg = QRadialGradient(QPointF(ex, ey), 14 * scale)
             eg.setColorAt(0.0, QColor("#E0F2FE"))
             eg.setColorAt(0.4, accent)
@@ -229,7 +288,7 @@ class Robot3DWidget(QWidget):
             p.drawRoundedRect(QRectF(bx, by, bar_w, bh), 1.3 * scale, 1.3 * scale)
 
         # 11. Floating Status Pill at bottom (full mode only)
-        if not self._compact:
+        if not self._compact and not self._mini:
             pill_w = min(w - 20, 212 * scale)
             pill_h = 36 * scale
             pill_rect = QRectF(cx - pill_w / 2.0, h - pill_h - 6, pill_w, pill_h)

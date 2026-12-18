@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from PySide6.QtCore import QMimeData, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QMimeData, QRect, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QApplication,
@@ -64,6 +64,8 @@ class _ChatMessageRow(QWidget):
         ts: str = "",
         on_speak: Callable[[str], None] | None = None,
         on_regenerate: Callable[[], None] | None = None,
+        on_reply: Callable[[str], None] | None = None,
+        on_edit: Callable[[str], None] | None = None,
         is_processing: bool = False,
         parent: QWidget | None = None,
     ) -> None:
@@ -154,6 +156,10 @@ class _ChatMessageRow(QWidget):
         msg_lbl.setStyleSheet(
             "color: #F8FAFC; font-size: 13px; line-height: 1.45; background: transparent; border: none;"
         )
+        msg_lbl.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Minimum)
+        fm = msg_lbl.fontMetrics()
+        text_rect = fm.boundingRect(QRect(0, 0, 560, 20000), Qt.TextFlag.TextWordWrap, display_text or " ")
+        msg_lbl.setMaximumWidth(min(580, max(24, text_rect.width() + 10)))
         bl.addWidget(msg_lbl)
 
         # Optional Task Execution Card inside AI response
@@ -183,15 +189,21 @@ class _ChatMessageRow(QWidget):
                 tl.addWidget(b_lbl)
                 bl.addWidget(tcard)
 
-            # Action icons row: Copy, Speak, Regenerate
+        col.addWidget(bubble, alignment=Qt.AlignmentFlag.AlignRight if is_user else Qt.AlignmentFlag.AlignLeft)
+
+        # Action bar BELOW the message bubble: Copy, Reply, Edit (+ Speak/Regenerate on AI)
+        if not is_processing:
             act_row = QHBoxLayout()
-            act_row.setContentsMargins(0, 2, 0, 0)
+            act_row.setContentsMargins(2, 2, 2, 0)
             act_row.setSpacing(6)
             act_style = (
-                "QPushButton { background: rgba(255,255,255,0.04); color: #94A3B8; "
-                "border: 1px solid rgba(255,255,255,0.08); border-radius: 7px; padding: 3px 8px; font-size: 10px; font-weight: 600; }"
-                "QPushButton:hover { background: rgba(56,189,248,0.16); color: #F8FAFC; border-color: rgba(56,189,248,0.4); }"
+                "QPushButton { background: rgba(148,163,184,0.10); color: #94A3B8; "
+                "border: 1px solid rgba(148,163,184,0.18); border-radius: 7px; padding: 2px 8px; font-size: 10px; font-weight: 600; }"
+                "QPushButton:hover { background: rgba(56,189,248,0.18); color: #F8FAFC; border-color: rgba(56,189,248,0.45); }"
             )
+
+            if is_user:
+                act_row.addStretch(1)
 
             copy_btn = QPushButton("📋 Copy")
             copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -204,24 +216,38 @@ class _ChatMessageRow(QWidget):
             copy_btn.clicked.connect(_do_copy)
             act_row.addWidget(copy_btn)
 
-            if on_speak is not None:
+            reply_btn = QPushButton("↩ Reply")
+            reply_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            reply_btn.setStyleSheet(act_style)
+            if on_reply is not None:
+                reply_btn.clicked.connect(lambda: on_reply(display_text))
+            act_row.addWidget(reply_btn)
+
+            edit_btn = QPushButton("✏ Edit")
+            edit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            edit_btn.setStyleSheet(act_style)
+            if on_edit is not None:
+                edit_btn.clicked.connect(lambda: on_edit(display_text))
+            act_row.addWidget(edit_btn)
+
+            if not is_user and on_speak is not None:
                 spk_btn = QPushButton("🔊 Speak")
                 spk_btn.setCursor(Qt.CursorShape.PointingHandCursor)
                 spk_btn.setStyleSheet(act_style)
                 spk_btn.clicked.connect(lambda: on_speak(display_text))
                 act_row.addWidget(spk_btn)
 
-            if on_regenerate is not None:
+            if not is_user and on_regenerate is not None:
                 reg_btn = QPushButton("↻ Regenerate")
                 reg_btn.setCursor(Qt.CursorShape.PointingHandCursor)
                 reg_btn.setStyleSheet(act_style)
                 reg_btn.clicked.connect(on_regenerate)
                 act_row.addWidget(reg_btn)
 
-            act_row.addStretch(1)
-            bl.addLayout(act_row)
+            if not is_user:
+                act_row.addStretch(1)
 
-        col.addWidget(bubble, alignment=Qt.AlignmentFlag.AlignRight if is_user else Qt.AlignmentFlag.AlignLeft)
+            col.addLayout(act_row)
 
         if is_user:
             outer.addLayout(col)
@@ -974,6 +1000,19 @@ class ChatSectionWidget(QWidget):
         self._msg_layout.insertWidget(self._msg_layout.count() - 1, row)
         self.scroll_to_bottom()
 
+    def _reply_to_message(self, msg_text: str) -> None:
+        snippet = " ".join((msg_text or "").split())
+        if len(snippet) > 60:
+            snippet = snippet[:57] + "..."
+        self.input_box.setText(f'Reply to "{snippet}": ')
+        self.input_box.setFocus()
+        self.input_box.setCursorPosition(len(self.input_box.text()))
+
+    def _edit_message(self, msg_text: str) -> None:
+        self.input_box.setText(msg_text or "")
+        self.input_box.setFocus()
+        self.input_box.setCursorPosition(len(self.input_box.text()))
+
     def add_message(self, role: str, text: str, ts: str = "") -> None:
         if role != "user":
             self._clear_processing()
@@ -983,6 +1022,8 @@ class ChatSectionWidget(QWidget):
             ts=ts,
             on_speak=(lambda t: self.speak_requested.emit(t)) if role != "user" else None,
             on_regenerate=(lambda: self.regenerate_requested.emit()) if role != "user" else None,
+            on_reply=self._reply_to_message,
+            on_edit=self._edit_message,
             parent=self._container,
         )
         self._msg_layout.insertWidget(self._msg_layout.count() - 1, row)

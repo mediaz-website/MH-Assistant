@@ -20,9 +20,13 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizeGrip,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
+
+from .figma_theme import get_short_agent_name
+from .robot_widget import Robot3DWidget
 
 
 def default_mini_prefs_path() -> Path:
@@ -115,7 +119,8 @@ class AgentSelectorWidget(QComboBox):
         if self._registry is not None and hasattr(self._registry, "list_agents"):
             for idx, ag in enumerate(self._registry.list_agents(), start=1):
                 aid = str(ag.get("agent_id") or "")
-                name = str(ag.get("agent_name") or aid)
+                raw_name = str(ag.get("agent_name") or aid)
+                name = get_short_agent_name(aid, raw_name)
                 avail = bool(ag.get("availability", True))
                 caps = ", ".join(ag.get("capabilities") or [])
                 label = f"● {name}" if avail else f"○ {name} (Unavailable)"
@@ -129,17 +134,17 @@ class AgentSelectorWidget(QComboBox):
                         item.setEnabled(False)
         else:
             fallback_agents = [
-                ("BrowserResearchAgent", "Browser & Web Research Agent"),
-                ("ComputerOperatorAgent", "Windows Computer Operator Agent"),
-                ("FilesDocumentsAgent", "Files & Documents Agent"),
-                ("DataExcelAgent", "Excel & Data Agent"),
-                ("MediaAgent", "Media Agent"),
-                ("CodingAgent", "Coding Agent"),
-                ("SystemAgent", "System Agent"),
-                ("KnowledgeManagementAgent", "Knowledge Management Agent"),
-                ("QAAgent", "QA Agent"),
-                ("RecoveryAgent", "Recovery Agent"),
-                ("APIIntegrationAgent", "API Integration Agent"),
+                ("BrowserResearchAgent", "Browser"),
+                ("ComputerOperatorAgent", "Operator"),
+                ("FilesDocumentsAgent", "Files & Docs"),
+                ("DataExcelAgent", "Data & Excel"),
+                ("MediaAgent", "Media"),
+                ("CodingAgent", "Coding"),
+                ("SystemAgent", "System"),
+                ("KnowledgeManagementAgent", "Knowledge"),
+                ("QAAgent", "QA Check"),
+                ("RecoveryAgent", "Recovery"),
+                ("APIIntegrationAgent", "API Tools"),
             ]
             for aid, label in fallback_agents:
                 self.addItem(f"● {label}", aid)
@@ -167,6 +172,7 @@ class FloatingMiniAssistant(QWidget):
     expand_main_requested = Signal()
     mic_requested = Signal()
     visibility_changed = Signal(bool)
+    theme_cycle_requested = Signal()
 
     def __init__(
         self,
@@ -195,18 +201,21 @@ class FloatingMiniAssistant(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
-        # --- COLLAPSED PILL ---
+        # --- COLLAPSED 3D ROBOT PILL ---
         self._pill = QFrame(self)
         self._pill.setStyleSheet(
             "QFrame { background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #111622, stop:1 #1B2436); "
-            "border: 1px solid rgba(59,130,246,0.55); border-bottom: 3px solid #1E3A8A; border-radius: 22px; }"
+            "border: 1px solid rgba(59,130,246,0.55); border-bottom: 3px solid #1E3A8A; border-radius: 26px; }"
         )
         pill_l = QHBoxLayout(self._pill)
-        pill_l.setContentsMargins(12, 6, 10, 6)
-        pill_l.setSpacing(8)
+        pill_l.setContentsMargins(6, 3, 8, 3)
+        pill_l.setSpacing(6)
+        self._pill_robot = Robot3DWidget(compact=True, mini=True, parent=self._pill)
+        self._pill_robot.setFixedSize(44, 44)
+        self._pill_robot.double_clicked.connect(self.theme_cycle_requested.emit)
         self._pill_dot = QLabel("●")
-        self._pill_dot.setStyleSheet("color: #10B981; font-size: 11px; border: none; background: transparent;")
-        self._pill_lbl = QLabel("MH Assistant")
+        self._pill_dot.setStyleSheet("color: #10B981; font-size: 10px; border: none; background: transparent;")
+        self._pill_lbl = QLabel("MH AI")
         self._pill_lbl.setStyleSheet("color: #F3F4F6; font-weight: 700; font-size: 12px; border: none; background: transparent;")
         self._pill_open_btn = QPushButton("▲")
         self._pill_open_btn.setFixedSize(26, 26)
@@ -217,6 +226,7 @@ class FloatingMiniAssistant(QWidget):
             "QPushButton:hover { background: #3B82F6; }"
         )
         self._pill_open_btn.clicked.connect(lambda: self.set_collapsed(False))
+        pill_l.addWidget(self._pill_robot)
         pill_l.addWidget(self._pill_dot)
         pill_l.addWidget(self._pill_lbl)
         pill_l.addWidget(self._pill_open_btn)
@@ -234,13 +244,17 @@ class FloatingMiniAssistant(QWidget):
         # Header
         hdr = QHBoxLayout()
         hdr.setSpacing(6)
-        self._hdr_title = QLabel("🤖 MH Assistant")
+        self._hdr_robot = Robot3DWidget(compact=True, mini=True, parent=self._panel)
+        self._hdr_robot.setFixedSize(32, 32)
+        self._hdr_robot.double_clicked.connect(self.theme_cycle_requested.emit)
+        self._hdr_title = QLabel("MH Assistant")
         self._hdr_title.setStyleSheet("color: #F3F4F6; font-weight: 700; font-size: 12px; border: none;")
         self._status_badge = QLabel("Ready")
         self._status_badge.setStyleSheet(
             "background: rgba(16,185,129,0.16); color: #6EE7B7; border: 1px solid rgba(16,185,129,0.4); "
             "border-radius: 8px; padding: 2px 7px; font-size: 10px; font-weight: 700;"
         )
+        hdr.addWidget(self._hdr_robot)
         hdr.addWidget(self._hdr_title)
         hdr.addWidget(self._status_badge)
         hdr.addStretch(1)
@@ -379,15 +393,42 @@ class FloatingMiniAssistant(QWidget):
     def add_message(self, role: str, text: str) -> None:
         lbl = QLabel(text)
         lbl.setWordWrap(True)
+        lbl.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Minimum)
+        lbl.setMaximumWidth(320)
         is_user = role == "user"
         lbl.setStyleSheet(
             f"background: {'#1E3A8A' if is_user else '#151B26'}; color: #F3F4F6; "
             f"border: 1px solid {'rgba(96,165,250,0.4)' if is_user else 'rgba(255,255,255,0.08)'}; "
-            "border-radius: 9px; padding: 6px 8px; font-size: 11px;"
+            "border-radius: 9px; padding: 6px 10px; font-size: 11px;"
         )
-        self._feed_l.insertWidget(self._feed_l.count() - 1, lbl)
+        self._feed_l.insertWidget(
+            self._feed_l.count() - 1,
+            lbl,
+            0,
+            Qt.AlignmentFlag.AlignRight if is_user else Qt.AlignmentFlag.AlignLeft,
+        )
         sb = self._scroll.verticalScrollBar()
         sb.setValue(sb.maximum())
+
+    def apply_theme(self, theme_id: str) -> None:
+        """Synchronize mini assistant colors with the active desktop theme."""
+        tid = str(theme_id or "dark").strip().lower()
+        palette = {
+            "dark": ("#111622", "#1B2436", "#0D1119", "#F3F4F6", "#3B82F6", "#090C12"),
+            "black": ("#050608", "#0D111A", "#040507", "#F8FAFC", "#38BDF8", "#000000"),
+            "light": ("#FFFFFF", "#E2E8F0", "#F8FAFC", "#0F172A", "#2563EB", "#FFFFFF"),
+            "midnight": ("#111836", "#1D264D", "#0D1229", "#EEF2FF", "#818CF8", "#090D1F"),
+            "emerald": ("#0A1A15", "#122922", "#091713", "#ECFDF5", "#10B981", "#06110E"),
+        }.get(tid, ("#111622", "#1B2436", "#0D1119", "#F3F4F6", "#3B82F6", "#090C12"))
+        p0, p1, panel_bg, fg, accent, feed_bg = palette
+        self._pill.setStyleSheet(
+            f"QFrame {{ background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 {p0}, stop:1 {p1}); "
+            f"border: 1px solid {accent}; border-bottom: 3px solid {accent}; border-radius: 26px; }}"
+        )
+        self._pill_lbl.setStyleSheet(f"color: {fg}; font-weight: 700; font-size: 12px; border: none; background: transparent;")
+        self._panel.setStyleSheet(f"QFrame {{ background: {panel_bg}; border: 1px solid {accent}; border-radius: 14px; }}")
+        self._hdr_title.setStyleSheet(f"color: {fg}; font-weight: 700; font-size: 12px; border: none;")
+        self._scroll.setStyleSheet(f"QScrollArea {{ border: 1px solid rgba(128,128,128,0.18); border-radius: 8px; background: {feed_bg}; }}")
 
     def clear_messages(self) -> None:
         while self._feed_l.count() > 1:
@@ -401,24 +442,30 @@ class FloatingMiniAssistant(QWidget):
         self._live_lbl.setText(message or stage or "Working...")
         self._status_badge.setText(stage.title()[:18] if stage else "Ready")
         if st_low in {"failed", "blocked"}:
-            self._pill_dot.setStyleSheet("color: #EF4444; font-size: 11px; border: none; background: transparent;")
+            self._pill_dot.setStyleSheet("color: #EF4444; font-size: 10px; border: none; background: transparent;")
+            self._pill_robot.set_state("error")
+            self._hdr_robot.set_state("error")
         elif st_low in {"executing", "planning", "understanding", "researching", "verifying"}:
-            self._pill_dot.setStyleSheet("color: #38BDF8; font-size: 11px; border: none; background: transparent;")
+            self._pill_dot.setStyleSheet("color: #38BDF8; font-size: 10px; border: none; background: transparent;")
+            self._pill_robot.set_state("thinking")
+            self._hdr_robot.set_state("thinking")
         else:
-            self._pill_dot.setStyleSheet("color: #10B981; font-size: 11px; border: none; background: transparent;")
+            self._pill_dot.setStyleSheet("color: #10B981; font-size: 10px; border: none; background: transparent;")
+            self._pill_robot.set_state("idle")
+            self._hdr_robot.set_state("idle")
 
     def set_collapsed(self, collapsed: bool, *, save: bool = True) -> None:
         self._collapsed = bool(collapsed)
         self._pill.setVisible(self._collapsed)
         self._panel.setVisible(not self._collapsed)
         if self._collapsed:
-            self.setMinimumSize(145, 42)
-            self.setMaximumSize(220, 48)
+            self.setMinimumSize(156, 50)
+            self.setMaximumSize(240, 58)
             rect = WindowPositionManager.clamp_to_work_area(
                 int(self.pos_manager.data.get("x", -1)),
                 int(self.pos_manager.data.get("y", -1)),
-                165,
-                44,
+                172,
+                52,
             )
             self.setGeometry(rect)
         else:

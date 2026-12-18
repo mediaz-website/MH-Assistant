@@ -77,7 +77,13 @@ from .win_service import (
     uninstall_prelogin_service,
 )
 from .chat_widget import ChatSectionWidget
-from .figma_theme import FIGMA_DARK_QSS
+from .figma_theme import (
+    FIGMA_DARK_QSS,
+    THEME_LABELS,
+    THEME_ORDER,
+    get_short_agent_name,
+    get_theme_qss,
+)
 from .pc_remote_dialog import RemotePcControlDialog
 from .robot_widget import Robot3DWidget
 from .dashboard_widgets import (
@@ -666,6 +672,7 @@ class MHDesktopWindow(QMainWindow):
             self.start_bridge()
 
     def _setup_styles(self) -> None:
+        self._current_theme = "dark"
         self.setStyleSheet(FIGMA_DARK_QSS)
 
     def _build_ui(self) -> None:
@@ -1015,6 +1022,7 @@ class MHDesktopWindow(QMainWindow):
         hero_l.addLayout(hero_left, 3)
 
         self.hero_robot = Robot3DWidget(compact=False, parent=hero_card)
+        self.hero_robot.double_clicked.connect(self.cycle_theme)
         hero_l.addWidget(self.hero_robot, 2)
         row1.addWidget(hero_card, 2)
 
@@ -1140,7 +1148,7 @@ class MHDesktopWindow(QMainWindow):
 
         for idx, ag in enumerate(_home_agents):
             aid = str(ag.get("agent_id") or "")
-            aname = str(ag.get("agent_name") or aid or "Agent")
+            aname = get_short_agent_name(aid, str(ag.get("agent_name") or aid or "Agent"))
             adesc = str(ag.get("description") or "").strip()
             avail = str(ag.get("availability") or "ready").lower()
             is_ready = avail in {"ready", "online", "available", "active", "idle"}
@@ -1293,6 +1301,7 @@ class MHDesktopWindow(QMainWindow):
 
         bot_row = QHBoxLayout()
         self.ai_robot = Robot3DWidget(compact=True, parent=ai_side)
+        self.ai_robot.double_clicked.connect(self.cycle_theme)
         self.ai_robot.setFixedSize(92, 82)
         self.user_voice_orb = VoiceOrbWidget(self)
         self.user_voice_orb.setFixedSize(56, 56)
@@ -1653,6 +1662,7 @@ class MHDesktopWindow(QMainWindow):
         self.mini_assistant.command_submitted.connect(self._on_mini_command)
         self.mini_assistant.expand_main_requested.connect(self._expand_from_mini)
         self.mini_assistant.mic_requested.connect(self._voice_user_ai)
+        self.mini_assistant.theme_cycle_requested.connect(self.cycle_theme)
         self.mini_assistant.visibility_changed.connect(
             lambda vis: hasattr(self, "top_mini_btn") and self.top_mini_btn.setText("✨ Mini: On" if vis else "✨ Mini: Off")
         )
@@ -4094,6 +4104,29 @@ class MHDesktopWindow(QMainWindow):
             self.user_ai_chat.set_selected_agent(aid)
         if hasattr(self, "mini_assistant"):
             self.mini_assistant.agent_selector.set_selected_agent_id(aid)
+
+    def apply_theme(self, theme_id: str) -> str:
+        tid = str(theme_id or "dark").strip().lower()
+        if tid not in THEME_ORDER:
+            tid = "dark"
+        self._current_theme = tid
+        self.setStyleSheet(get_theme_qss(tid))
+        if hasattr(self, "mini_assistant") and hasattr(self.mini_assistant, "apply_theme"):
+            self.mini_assistant.apply_theme(tid)
+        label = THEME_LABELS.get(tid, tid.title())
+        if hasattr(self, "hero_robot"):
+            self.hero_robot.setToolTip(f"Theme: {label}  •  Click: Wink  •  Double-click: Switch Theme")
+        if hasattr(self, "ai_robot"):
+            self.ai_robot.setToolTip(f"Theme: {label}  •  Click: Wink  •  Double-click: Switch Theme")
+        return tid
+
+    def cycle_theme(self) -> str:
+        try:
+            idx = THEME_ORDER.index(getattr(self, "_current_theme", "dark"))
+        except ValueError:
+            idx = 0
+        nxt = THEME_ORDER[(idx + 1) % len(THEME_ORDER)]
+        return self.apply_theme(nxt)
         if hasattr(self, "top_agent_pill"):
             lbl = "Agentic AI Manager" if aid == "auto" else aid
             self.top_agent_pill.setText(f"Agent: {lbl}")

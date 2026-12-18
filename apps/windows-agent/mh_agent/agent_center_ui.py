@@ -22,6 +22,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .figma_theme import get_short_agent_name
+
 
 class AgentCenterView(QWidget):
     """Displays all registered specialist agents, live capabilities, measured metrics & detail inspector."""
@@ -103,7 +105,8 @@ class AgentCenterView(QWidget):
             cl.setContentsMargins(12, 10, 12, 10)
             cl.setSpacing(5)
 
-            name_lbl = QLabel(f"🤖 {ag.get('agent_name', aid)}")
+            short_name = get_short_agent_name(aid, str(ag.get("agent_name") or aid))
+            name_lbl = QLabel(f"🤖 {short_name}")
             name_lbl.setStyleSheet("font-weight: 700; font-size: 13px; color: #F3F4F6;")
             desc_lbl = QLabel(str(ag.get("description") or ""))
             desc_lbl.setWordWrap(True)
