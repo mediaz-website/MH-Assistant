@@ -186,11 +186,6 @@ class FloatingMiniAssistant(QWidget):
         self._drag_offset: QPoint | None = None
         self._collapsed = bool(self.pos_manager.data.get("collapsed", True))
         self._attachment_path: str = ""
-        self._hover_expanded: bool = False
-        self._hover_collapse_timer = QTimer(self)
-        self._hover_collapse_timer.setSingleShot(True)
-        self._hover_collapse_timer.setInterval(380)
-        self._hover_collapse_timer.timeout.connect(self._on_hover_collapse_timeout)
 
         self.setObjectName("FloatingMiniRoot")
         self.setWindowFlags(
@@ -215,7 +210,7 @@ class FloatingMiniAssistant(QWidget):
         pill_l.setSpacing(0)
         self._pill_robot = Robot3DWidget(compact=True, mini=True, parent=self._pill)
         self._pill_robot.setFixedSize(60, 60)
-        self._pill_robot.clicked.connect(lambda: (setattr(self, "_hover_expanded", False), self.set_collapsed(False)))
+        self._pill_robot.clicked.connect(lambda: self.set_collapsed(False))
         self._pill_robot.double_clicked.connect(self.theme_cycle_requested.emit)
         self._pill_dot = QLabel("●", self._pill)
         self._pill_dot.hide()
@@ -488,29 +483,6 @@ class FloatingMiniAssistant(QWidget):
             self.hide_mini()
         else:
             self.show_mini()
-
-    def _on_hover_collapse_timeout(self) -> None:
-        if (
-            self._hover_expanded
-            and not self.underMouse()
-            and not self.input_box.hasFocus()
-            and not self.input_box.text().strip()
-            and not self._attachment_path
-        ):
-            self._hover_expanded = False
-            self.set_collapsed(True, save=False)
-
-    def enterEvent(self, event) -> None:  # type: ignore[override]
-        self._hover_collapse_timer.stop()
-        if self._collapsed:
-            self._hover_expanded = True
-            self.set_collapsed(False, save=False)
-        super().enterEvent(event)
-
-    def leaveEvent(self, event) -> None:  # type: ignore[override]
-        if self._hover_expanded:
-            self._hover_collapse_timer.start()
-        super().leaveEvent(event)
 
     def mousePressEvent(self, event) -> None:  # type: ignore[override]
         if event.button() == Qt.MouseButton.LeftButton:
