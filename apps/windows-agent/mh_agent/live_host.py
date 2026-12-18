@@ -2217,14 +2217,14 @@ async def cloudflare_outbound_loop(app: FastAPI, relay_url: str) -> None:
                     async def _send_frames_loop() -> None:
                         while True:
                             t0 = time.perf_counter()
-                            fps = max(1, min(24, session.capture.profile.fps))
+                            fps = max(1, min(18, session.capture.profile.fps))
                             if remote_peers:
                                 for peer_id in list(remote_peers):
                                     try:
                                         env = await asyncio.to_thread(session.build_frame_envelope, peer_id)
                                         if env is not None:
                                             env.sender_id = pairing.host_id
-                                            await asyncio.wait_for(ws.send(env.model_dump_json()), timeout=2.0)
+                                            await asyncio.wait_for(ws.send(env.model_dump_json()), timeout=1.0)
                                     except Exception as exc:  # noqa: BLE001
                                         service.audit.log("cf_frame_error", error=str(exc))
                             elapsed = time.perf_counter() - t0

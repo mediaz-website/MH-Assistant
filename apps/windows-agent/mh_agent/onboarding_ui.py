@@ -294,7 +294,7 @@ class FullScreen3DRobotSplash(QDialog):
 
         from .robot_widget import Robot3DWidget
 
-        self.canvas = Robot3DWidget(compact=False, dance=True, parent=self)
+        self.canvas = Robot3DWidget(compact=False, dance=False, splash_blink=True, parent=self)
         root.addWidget(self.canvas, 1)
 
         title = QLabel("MH ASSISTANT")

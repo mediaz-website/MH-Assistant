@@ -134,7 +134,7 @@ async def test_preferred_agent_routing_and_unavailable_block(
 
 def test_desktop_ui_default_chat_landing_and_mini_wiring() -> None:
     src = Path("apps/windows-agent/mh_agent/desktop_ui.py").read_text(encoding="utf-8")
-    assert "self._switch_page(1)  # Primary landing screen is AI Chat Workspace" in src
+    assert "self._switch_page(0)  # Open Dashboard after splash screen" in src
     assert "self.mini_assistant = FloatingMiniAssistant(" in src
     assert "self.agent_center_view = AgentCenterView(" in src
     assert "self.task_monitor_view = TaskMonitorView(" in src
@@ -208,7 +208,8 @@ def test_robot_wink_themes_short_names_and_chat_actions() -> None:
 
     splash = FullScreen3DRobotSplash(duration_ms=200)
     assert isinstance(splash.canvas, Robot3DWidget)
-    assert splash.canvas._always_dance is True
+    assert splash.canvas._always_dance is False
+    assert splash.canvas._splash_blink is True
     splash.canvas.stop()
     splash.close()
 

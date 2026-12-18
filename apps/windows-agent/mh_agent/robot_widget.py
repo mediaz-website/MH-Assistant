@@ -28,13 +28,17 @@ class Robot3DWidget(QWidget):
         compact: bool = False,
         mini: bool = False,
         dance: bool = False,
+        splash_blink: bool = False,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._compact = compact
         self._mini = mini
         self._always_dance = dance
+        self._splash_blink = splash_blink
         self._hovering = False
+        self._press_pos = None
+        self._dragged = False
         self._state = "idle"
         self._phase = 0.0
         self._wink_frames = 0
@@ -92,9 +96,22 @@ class Robot3DWidget(QWidget):
         self.update()
         super().leaveEvent(event)
 
-    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+    def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
+            self._press_pos = event.globalPosition().toPoint()
+            self._dragged = False
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self._press_pos is not None and (event.buttons() & Qt.MouseButton.LeftButton):
+            if (event.globalPosition().toPoint() - self._press_pos).manhattanLength() > 5:
+                self._dragged = True
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton and not self._dragged:
             self._click_timer.start()
+        self._press_pos = None
         super().mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
@@ -175,21 +192,21 @@ class Robot3DWidget(QWidget):
         violet = QColor("#A855F7")
         copper = QColor("#F97316")
 
-        # 1. Ambient futuristic dual-tone glow (cyan + subtle violet)
-        glow = QRadialGradient(cx + dance_sway * 0.3, cy + bob * 0.4, 130 * scale)
-        glow.setColorAt(0.0, QColor(accent.red(), accent.green(), accent.blue(), 75))
-        glow.setColorAt(0.5, QColor(139, 92, 246, 36))
-        glow.setColorAt(1.0, QColor(8, 11, 18, 0))
-        p.fillRect(self.rect(), glow)
+        # 1 & 2. Ambient glow + orbital rings (skip in mini mode so floating robot has zero background)
+        if not self._mini:
+            glow = QRadialGradient(cx + dance_sway * 0.3, cy + bob * 0.4, 130 * scale)
+            glow.setColorAt(0.0, QColor(accent.red(), accent.green(), accent.blue(), 75))
+            glow.setColorAt(0.5, QColor(139, 92, 246, 36))
+            glow.setColorAt(1.0, QColor(8, 11, 18, 0))
+            p.fillRect(self.rect(), glow)
 
-        # 2. Concentric orbital rings
-        for idx, radius in enumerate((84 * scale, 110 * scale)):
-            pulse = math.sin(self._phase * 0.7 - idx * 0.9) * 14
-            alpha = max(16, min(85, int(44 - idx * 12 + pulse)))
-            pen = QPen(QColor(accent.red(), accent.green(), accent.blue(), alpha), 1.1)
-            p.setPen(pen)
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawEllipse(QPointF(cx, cy), radius, radius)
+            for idx, radius in enumerate((84 * scale, 110 * scale)):
+                pulse = math.sin(self._phase * 0.7 - idx * 0.9) * 14
+                alpha = max(16, min(85, int(44 - idx * 12 + pulse)))
+                pen = QPen(QColor(accent.red(), accent.green(), accent.blue(), alpha), 1.1)
+                p.setPen(pen)
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawEllipse(QPointF(cx, cy), radius, radius)
 
         rcx = cx + dance_sway * 0.5
         rcy = cy + bob
@@ -360,9 +377,15 @@ class Robot3DWidget(QWidget):
         p.setBrush(QBrush(visor_grad))
         p.drawRoundedRect(visor_rect, 21 * scale, 21 * scale)
 
-        # 11. Glowing Cyan Ring Eyes (ref image 1 & 2) + Single-Click/Hover Wink
-        blink = 0.25 if (int(self._phase * 2) % 97 == 0) else 1.0
-        winking = self._wink_frames > 0
+        # 11. Glowing Eyes (Warm White blink on splash, Cyan ring + wink otherwise)
+        if self._splash_blink:
+            blink_cycle = int(self._phase * 8) % 28
+            blink = 0.14 if blink_cycle in (0, 1, 2) else 1.0
+        else:
+            blink = 0.25 if (int(self._phase * 2) % 97 == 0) else 1.0
+        winking = (not self._splash_blink) and (self._wink_frames > 0)
+        eye_ring_color = QColor("#FEF3C7") if self._splash_blink else QColor("#38BDF8")
+        eye_glow_color = QColor("#FFF7E6") if self._splash_blink else accent
         for side in (-1, 1):
             ex = rcx + side * 16 * scale
             ey = rcy - 12 * scale
@@ -375,20 +398,20 @@ class Robot3DWidget(QWidget):
                 continue
 
             eg = QRadialGradient(QPointF(ex, ey), 14 * scale)
-            eg.setColorAt(0.0, QColor(accent.red(), accent.green(), accent.blue(), 140))
-            eg.setColorAt(1.0, QColor(accent.red(), accent.green(), accent.blue(), 0))
+            eg.setColorAt(0.0, QColor(eye_glow_color.red(), eye_glow_color.green(), eye_glow_color.blue(), 160))
+            eg.setColorAt(1.0, QColor(eye_glow_color.red(), eye_glow_color.green(), eye_glow_color.blue(), 0))
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(eg)
             p.drawEllipse(QPointF(ex, ey), 13 * scale, 13 * scale * blink)
 
-            # Outer glowing cyan ring
-            p.setPen(QPen(QColor("#38BDF8"), max(1.6, 2.8 * scale)))
-            p.setBrush(QColor("#060D1A"))
+            # Outer glowing ring
+            p.setPen(QPen(eye_ring_color, max(1.6, 2.8 * scale)))
+            p.setBrush(QColor("#1F1A12") if self._splash_blink else QColor("#060D1A"))
             p.drawEllipse(QPointF(ex, ey), 8.2 * scale, 8.2 * scale * blink)
 
             # Specular highlight dot
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor("#E0F2FE"))
+            p.setBrush(QColor("#FFFBEB") if self._splash_blink else QColor("#E0F2FE"))
             p.drawEllipse(QPointF(ex - 2.4 * scale, ey - 2.4 * scale * blink), 2.1 * scale, 2.1 * scale * blink)
 
         # 12. Visor Voice Waveform / Smile Mouth

@@ -1615,7 +1615,7 @@ class MHDesktopWindow(QMainWindow):
         self._refresh_bt_devices()
         self._apply_role_ui()
         self._new_user_ai_chat()
-        self._switch_page(1)  # Primary landing screen is AI Chat Workspace
+        self._switch_page(0)  # Open Dashboard after splash screen
         if self._mini_pos_mgr.data.get("enabled_on_startup", True):
             self.mini_assistant.show_mini()
         self.setCentralWidget(root)

@@ -19,6 +19,7 @@ import 'services/secure_store.dart';
 import 'services/update_service.dart';
 import 'services/wake_service.dart';
 import 'theme/mh_theme.dart';
+import 'widgets/mobile_mini_assistant.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -686,21 +687,23 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
                             ),
                           ),
                         ),
-                  body: TweenAnimationBuilder<double>(
-                    key: ValueKey(_tabIndex),
-                    tween: Tween(begin: 0.0, end: 1.0),
-                    duration: const Duration(milliseconds: 220),
-                    curve: Curves.easeOutCubic,
-                    builder: (context, t, child) {
-                      return Opacity(
-                        opacity: t,
-                        child: Transform.translate(
-                          offset: Offset(0, (1 - t) * 8),
-                          child: child,
-                        ),
-                      );
-                    },
-                    child: IndexedStack(
+                  body: Stack(
+                    children: [
+                      TweenAnimationBuilder<double>(
+                        key: ValueKey(_tabIndex),
+                        tween: Tween(begin: 0.0, end: 1.0),
+                        duration: const Duration(milliseconds: 220),
+                        curve: Curves.easeOutCubic,
+                        builder: (context, t, child) {
+                          return Opacity(
+                            opacity: t,
+                            child: Transform.translate(
+                              offset: Offset(0, (1 - t) * 8),
+                              child: child,
+                            ),
+                          );
+                        },
+                        child: IndexedStack(
                       index: _tabIndex,
                       children: [
                       HomeDashboardScreen(
@@ -1046,6 +1049,21 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
                       ),
                     ],
                   ),
+                  ),
+                      if (!isRemoteLandscape)
+                        MobileMiniAssistant(
+                          darkMode: _darkMode,
+                          isConnected: _connState == RelayConnectionState.connected,
+                          aiReplies: _relay.voiceResponseStream.map((r) => r.text),
+                          onSendCommand: (cmd) {
+                            _relay.sendLifecyclePaused(false);
+                            _relay.sendVoiceCommand(cmd, preferredLanguage: 'Hinglish');
+                          },
+                          onToggleTheme: () => setState(
+                            () => _prefs = _prefs.copyWith(darkMode: !_prefs.darkMode),
+                          ),
+                        ),
+                    ],
                   ),
                   bottomNavigationBar: isRemoteLandscape
                       ? null

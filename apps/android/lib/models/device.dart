@@ -155,13 +155,15 @@ class PairingPayload {
     }
     try {
       final map = jsonDecode(trimmed) as Map<String, dynamic>;
-      if (!map.containsKey('host_id') || !map.containsKey('pairing_code')) {
+      final hostId = (map['host_id'] as String?) ?? '';
+      final code = ((map['pairing_code'] ?? map['code']) as String?) ?? '';
+      if (hostId.isEmpty || code.isEmpty) {
         return null;
       }
       return PairingPayload(
-        hostId: map['host_id'] as String,
+        hostId: hostId,
         hostName: (map['host_name'] as String?) ?? 'Windows PC',
-        pairingCode: map['pairing_code'] as String,
+        pairingCode: code,
         relayUrl: (map['relay_url'] as String?) ?? 'ws://10.0.2.2:8765',
         expiresAt: map['expires_at'] != null
             ? DateTime.parse(map['expires_at'] as String)

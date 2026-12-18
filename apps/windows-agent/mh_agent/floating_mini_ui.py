@@ -291,6 +291,7 @@ class FloatingMiniAssistant(QWidget):
         # Synchronized Chat Feed
         self._scroll = QScrollArea(self)
         self._scroll.setWidgetResizable(True)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._scroll.setStyleSheet("QScrollArea { border: 1px solid rgba(255,255,255,0.06); border-radius: 8px; background: #090C12; }")
         self._feed = QWidget()
         self._feed_l = QVBoxLayout(self._feed)
@@ -381,15 +382,22 @@ class FloatingMiniAssistant(QWidget):
 
     def add_message(self, role: str, text: str) -> None:
         lbl = QLabel(text)
+        lbl.setTextFormat(Qt.TextFormat.PlainText)
         lbl.setWordWrap(True)
-        lbl.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Minimum)
-        lbl.setMaximumWidth(320)
+        lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        lbl.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
+        max_w = max(220, self._scroll.viewport().width() - 28) if self._scroll.viewport().width() > 60 else 300
+        lbl.setMaximumWidth(max_w)
         is_user = role == "user"
+        is_light = getattr(self, "_theme_id", "dark") == "light"
+        fg = "#FFFFFF" if is_user else ("#0F172A" if is_light else "#F8FAFC")
+        bg = "#1D4ED8" if is_user else ("#E2E8F0" if is_light else "#182132")
+        bd = "rgba(96,165,250,0.45)" if is_user else ("rgba(15,23,42,0.16)" if is_light else "rgba(56,189,248,0.24)")
         lbl.setStyleSheet(
-            f"background: {'#1E3A8A' if is_user else '#151B26'}; color: #F3F4F6; "
-            f"border: 1px solid {'rgba(96,165,250,0.4)' if is_user else 'rgba(255,255,255,0.08)'}; "
-            "border-radius: 9px; padding: 6px 10px; font-size: 11px;"
+            f"QLabel {{ background-color: {bg}; color: {fg}; border: 1px solid {bd}; "
+            "border-radius: 10px; padding: 8px 10px; font-size: 12px; }}"
         )
+        lbl.adjustSize()
         self._feed_l.insertWidget(
             self._feed_l.count() - 1,
             lbl,
@@ -402,6 +410,7 @@ class FloatingMiniAssistant(QWidget):
     def apply_theme(self, theme_id: str) -> None:
         """Synchronize mini assistant colors with the active desktop theme."""
         tid = str(theme_id or "dark").strip().lower()
+        self._theme_id = tid
         palette = {
             "dark": ("#111622", "#1B2436", "#0D1119", "#F3F4F6", "#3B82F6", "#090C12"),
             "black": ("#050608", "#0D111A", "#040507", "#F8FAFC", "#38BDF8", "#000000"),

@@ -207,18 +207,18 @@ class ScreenCaptureManager:
         if rtt_ms > 400 or packet_loss > 0.08:
             self.profile.width = 854
             self.profile.height = 480
-            self.profile.fps = 10
-            self.profile.jpeg_quality = 45
+            self.profile.fps = 12
+            self.profile.jpeg_quality = 40
         elif rtt_ms > 200 or packet_loss > 0.03:
+            self.profile.width = 1024
+            self.profile.height = 576
+            self.profile.fps = 16
+            self.profile.jpeg_quality = 48
+        else:
             self.profile.width = 1280
             self.profile.height = 720
-            self.profile.fps = 15
-            self.profile.jpeg_quality = 60
-        else:
-            self.profile.width = 1920
-            self.profile.height = 1080
-            self.profile.fps = 30
-            self.profile.jpeg_quality = 75
+            self.profile.fps = 20
+            self.profile.jpeg_quality = 55
         return self.profile
 
     def capture_frame(self) -> tuple[ScreenFrameMeta, bytes] | None:

@@ -64,6 +64,7 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen>
   final TransformationController _transformCtrl = TransformationController();
   final SpeechToText _stt = SpeechToText();
   DateTime _lastFrameAt = DateTime.now();
+  DateTime _lastMoveSentAt = DateTime.fromMillisecondsSinceEpoch(0);
   Timer? _streamWatchdog;
 
   @override
@@ -221,9 +222,13 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen>
     final nx = (_cursorPos.dx + delta.dx / 320.0).clamp(0.0, 1.0);
     final ny = (_cursorPos.dy + delta.dy / 200.0).clamp(0.0, 1.0);
     setState(() => _cursorPos = Offset(nx, ny));
-    widget.onSendInput(
-      RemoteInputEvent(eventType: 'pointer_move', x: nx, y: ny),
-    );
+    final now = DateTime.now();
+    if (now.difference(_lastMoveSentAt).inMilliseconds >= 25) {
+      _lastMoveSentAt = now;
+      widget.onSendInput(
+        RemoteInputEvent(eventType: 'pointer_move', x: nx, y: ny),
+      );
+    }
   }
 
   void _clickTouchpad({String button = 'left'}) {
@@ -593,6 +598,7 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen>
                                     Image.memory(
                                       widget.latestFrame!.jpegBytes,
                                       gaplessPlayback: true,
+                                      filterQuality: FilterQuality.low,
                                       fit: BoxFit.contain,
                                     ),
                                     if (widget.showOnScreenCursor &&

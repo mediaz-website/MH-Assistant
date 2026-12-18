@@ -109,7 +109,14 @@ class _PairingScreenState extends State<PairingScreen> {
 
   void _parseQrJson(String raw, {bool autoSave = false}) {
     final parsed = PairingPayload.tryParseQrJson(raw.trim());
-    if (parsed == null) return;
+    if (parsed == null) {
+      if (autoSave && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Invalid QR code — scan QR from MH Assistant PC')),
+        );
+      }
+      return;
+    }
     setState(() {
       _hostIdController.text = parsed.hostId;
       _hostNameController.text = parsed.hostName;
@@ -117,7 +124,19 @@ class _PairingScreenState extends State<PairingScreen> {
       _codeController.text = parsed.pairingCode;
     });
     if (autoSave) {
-      _completePairing();
+      final code = parsed.pairingCode.trim().toUpperCase();
+      final device = PairedDevice(
+        hostId: parsed.hostId.trim(),
+        hostName: parsed.hostName.trim().isNotEmpty ? parsed.hostName.trim() : 'Windows PC',
+        relayUrl: parsed.relayUrl.trim(),
+        deviceId: 'android-${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}',
+        token: 'paired-$code',
+        pairedAt: DateTime.now().toUtc(),
+      );
+      widget.onPaired(device);
+      if (mounted) {
+        Navigator.of(context).pop();
+      }
       return;
     }
     ScaffoldMessenger.of(context).showSnackBar(
