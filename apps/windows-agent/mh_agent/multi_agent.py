@@ -326,6 +326,23 @@ class MainAgentCoordinator:
             skills = {str((s.params or {}).get("skill") or "") for s in subtasks if s.action == "run_skill"}
             if "create_pdf" not in skills and not any(str((s.params or {}).get("path") or "").lower().endswith(".pdf") for s in subtasks):
                 errors.append("Goal requested PDF output, but no PDF generation subtask is in the plan.")
+
+        from .task_lifecycle import extract_goal_requirements
+
+        req_all = extract_goal_requirements(goal)
+        if req_all.get("expects_exact_content"):
+            for s in subtasks:
+                if s.action == "file_write" and "MH Assistant Live Execution" in str((s.params or {}).get("content") or ""):
+                    errors.append("Plan substituted generic placeholder instead of user's exact requested content.")
+
+        req_apps = req_all.get("open_apps") or []
+        for ra in req_apps:
+            app_n = str(ra.get("app") or "").lower()
+            if not any(
+                s.action == "launch_app" and str((s.params or {}).get("app") or "").lower() == app_n
+                for s in subtasks
+            ):
+                errors.append(f"Goal requested opening file in '{app_n}', but no launch_app subtask was planned.")
         return errors
 
     def decompose_goal(self, goal: str) -> list[SubtaskSpec]:
@@ -604,6 +621,33 @@ class MainAgentCoordinator:
                 write_sids.append(wsid)
 
             last_deps = list(write_sids)
+            open_sids: list[str] = []
+            for idx, oa in enumerate(req.get("open_apps") or [], 1):
+                app_n = str(oa.get("app") or "").lower()
+                raw_target = str(oa.get("file") or "")
+                matched_fp = next(
+                    (fp for fp in target_file_paths if Path(fp).name.lower() == Path(raw_target).name.lower()),
+                    raw_target or (target_file_paths[-1] if target_file_paths else ""),
+                )
+                dep_w = next(
+                    (wsid for wsid, fp in zip(write_sids, target_file_paths) if fp == matched_fp),
+                    write_sids[-1] if write_sids else "",
+                )
+                osid = f"sub-open-{idx}"
+                subtasks.append(
+                    SubtaskSpec(
+                        subtask_id=osid,
+                        specialist="ComputerOperatorAgent",
+                        action="launch_app",
+                        params={"app": app_n, "file_path": matched_fp},
+                        dependencies=[dep_w] if dep_w else [],
+                        resource_keys=[f"app:{app_n}:{matched_fp}"],
+                    )
+                )
+                open_sids.append(osid)
+            if open_sids:
+                last_deps = [*last_deps, *open_sids]
+
             wants_read = any(k in low_clean for k in ("read", "padho", "dobara", "verify"))
             if wants_read:
                 read_sids: list[str] = []
@@ -1378,6 +1422,17 @@ class MainAgentCoordinator:
                 if p.resolve() not in pre_desktop_snapshot and str(p) not in task_created_paths:
                     task_created_paths.append(str(p))
 
+        app_launch_evidence: list[dict[str, Any]] = []
+        for h in handoffs:
+            st_match = next((s for s in subtasks if s.subtask_id == h.subtask_id), None)
+            if st_match and st_match.action == "launch_app" and isinstance(h.data, dict):
+                app_launch_evidence.append({
+                    "app": h.data.get("app") or (st_match.params or {}).get("app"),
+                    "file_path": h.data.get("file_path") or (st_match.params or {}).get("file_path") or "",
+                    "pid": h.data.get("pid"),
+                    "status": h.status,
+                })
+
         ver = verify_task_completion(
             expected_folders=exp_folders,
             expected_files=exp_files,
@@ -1392,6 +1447,7 @@ class MainAgentCoordinator:
             original_goal=brief.goal,
             path_resolver=(router._resolve_user_path if router is not None else None),
             task_created_paths=task_created_paths,
+            app_launch_evidence=app_launch_evidence,
         )
         if not ver["verified"]:
             parts_note: list[str] = []
@@ -1402,6 +1458,8 @@ class MainAgentCoordinator:
                 parts_note.append(f"Content mismatch: {', '.join(ver['content_mismatches'])}")
             if ver.get("unexpected_items"):
                 parts_note.append(f"Unexpected items: {', '.join(ver['unexpected_items'])}")
+            if ver.get("missing_app_launches"):
+                parts_note.append(f"Missing app launch: {', '.join(ver['missing_app_launches'])}")
             missing_note = "; ".join(parts_note) or "Verification failed."
             self._emit(
                 tid,

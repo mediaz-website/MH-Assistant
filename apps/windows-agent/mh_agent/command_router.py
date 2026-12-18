@@ -347,13 +347,24 @@ class CommandRouter:
             raise PermissionError(f"Launching shell '{app_key}' via launch_app is blocked; use run_terminal with approval.")
         cmd = self.config.allowed_apps.get(low)
         if cmd:
-            proc = subprocess.Popen(cmd, shell=False)  # noqa: S603
+            raw_fp = str(params.get("file_path") or params.get("path") or "").strip()
+            launch_cmd = list(cmd)
+            resolved_fp: Path | None = None
+            if raw_fp:
+                resolved_fp = self._resolve_user_path(raw_fp)
+                if not resolved_fp.exists() or not resolved_fp.is_file():
+                    raise FileNotFoundError(f"Target file for '{low}' does not exist: {resolved_fp}")
+                launch_cmd.append(str(resolved_fp))
+            proc = subprocess.Popen(launch_cmd, shell=False)  # noqa: S603
             self._bring_to_foreground(pid=proc.pid, title_hint=low)
             if proc.poll() is not None and proc.returncode != 0:
                 raise RuntimeError(f"Application '{low}' exited immediately with code {proc.returncode}.")
             from .computer_operator import observe_after_action
             obs = observe_after_action("launch_app", target=low)
-            return {"app": low, "pid": proc.pid, "verified": True, "observation": obs}
+            res_payload: dict[str, Any] = {"app": low, "pid": proc.pid, "verified": True, "observation": obs}
+            if resolved_fp is not None:
+                res_payload["file_path"] = str(resolved_fp)
+            return res_payload
 
         # Dynamic discovery of installed Windows applications (cached for fast launch)
         from .apps_discovery import discover_installed_apps, launch_discovered_app

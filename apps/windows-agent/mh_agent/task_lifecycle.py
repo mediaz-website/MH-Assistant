@@ -304,6 +304,35 @@ def extract_goal_requirements(goal: str) -> dict[str, Any]:
     in_tree_block = False
     files: list[str] = []
     contents: dict[str, str] = {}
+    open_apps: list[dict[str, str]] = []
+
+    # Pre-scan multiline exact content blocks on raw text (preserving blank lines) before stripping blank lines
+    raw_for_ml = raw.replace("`", "").replace("**", "")
+    expects_exact_content = bool(
+        re.search(
+            r"(?:exactly\s+ye\s+(?:\d+\s+)?(?:lines?|text|content)|write\s+exactly\s+this|neeche\s+diya\s+gaya\s+(?:text|content)\s+exactly|is\s+(?:text|content)\s+ko\s+file\s+mein)",
+            raw_for_ml,
+            flags=re.IGNORECASE,
+        )
+    )
+    multiline_contents: list[str] = []
+    for m_ml in re.finditer(
+        r"(?:(?:file\s+mein|in\s+file|file\s+in)\s+)?(?:"
+        r"exactly\s+ye\s+(?:\d+\s+)?(?:lines?|text|content)\s+(?:likho|likhna|write|save\s+karo)"
+        r"|ye\s+(?:\d+\s+)?(?:lines?|text|content)\s+(?:likho|likhna|write|save\s+karo)"
+        r"|exact\s+(?:text|content)\s+(?:likho|likhna|write)"
+        r"|write\s+(?:this\s+)?exact(?:ly)?\s+(?:this\s+)?(?:text|content)"
+        r"|is\s+(?:text|content)\s+ko\s+file\s+mein\s+(?:save\s+karo|likho|likhna)"
+        r"|neeche\s+diya\s+gaya\s+(?:text|content)\s+exactly\s+(?:likhna|likho)"
+        r"|(?:exactly\s+)?(?:this\s+)?(?:text|content)\s+write"
+        r"|(?:text|content)\s+likho"
+        r")\s*:\s*\r?\n+(.+?)(?=\r?\n\s*(?:\r?\n\s*)?(?:Important\s*:|Ab\s*:|Now\s*:|\d+\.\s|\bNotepad\b|\bVerify\b|\bConfirm\b|\bKoi\s+extra\b|\bTask\s+complete\b)|$)",
+        raw_for_ml,
+        flags=re.IGNORECASE | re.DOTALL,
+    ):
+        blk = m_ml.group(1).strip("\r\n")
+        if blk and not (blk.startswith('"') and blk.endswith('"')):
+            multiline_contents.append(blk)
 
     for clause in clauses:
         quoted = [q1 or q2 for q1, q2 in re.findall(r'"([^"]+)"|\'([^\']+)\'', clause) if (q1 or q2)]
@@ -507,6 +536,32 @@ def extract_goal_requirements(goal: str) -> dict[str, Any]:
                     contents[matched] = txt_val
 
     unquoted_all = re.sub(r'"[^"]*"|\'[^\']*\'', " ", cleaned).lower()
+    if multiline_contents and files:
+        # Attach multiline exact content to the primary target file (prefer .txt/.md if multiple)
+        txt_target = next((f for f in files if Path(f).suffix.lower() in {".txt", ".md"}), files[-1])
+        contents.setdefault(txt_target, multiline_contents[0])
+
+    # Extract explicit & contextual app-open requests:
+    # e.g., "Notepad mein Test.txt open karo", "File ko Windows Notepad mein open karo", "open this file in Notepad"
+    for app_name in ("notepad",):
+        for pat_app in (
+            rf"\b{app_name}\s+(?:mein|me|in)\s+([A-Za-z0-9_.-]+\.[A-Za-z0-9]+)\s+(?:open|kholo)\b",
+            rf"\b(?:open|kholo)\s+([A-Za-z0-9_.-]+\.[A-Za-z0-9]+)\s+(?:in|mein|me)\s+{app_name}\b",
+            rf"\b(?:isi\s+file|this\s+file|that\s+file|file)\s+ko\s+(?:windows\s+)?{app_name}\s+(?:mein|me|in)\s+(?:open|kholo)\b",
+            rf"\b(?:open|kholo)\s+(?:this\s+file|that\s+file|the\s+file|file)\s+(?:in|mein|me)\s+(?:windows\s+)?{app_name}\b",
+            rf"\b(?:windows\s+)?{app_name}\s+(?:mein|me|in)\s+(?:isi\s+file|this\s+file|file)\s+(?:ko\s+)?(?:open|kholo)\b",
+        ):
+            for m_app in re.finditer(pat_app, cleaned, flags=re.IGNORECASE):
+                if m_app.lastindex:
+                    fn = m_app.group(1).strip()
+                    matched_f = next((f for f in files if Path(f).name.lower() == fn.lower()), fn)
+                else:
+                    matched_f = next((f for f in files if Path(f).suffix.lower() in {".txt", ".md"}), files[-1] if files else "")
+                if matched_f:
+                    entry = {"app": app_name, "file": matched_f}
+                    if entry not in open_apps:
+                        open_apps.append(entry)
+
     strict_no_extras = any(
         k in unquoted_all
         for k in (
@@ -521,7 +576,14 @@ def extract_goal_requirements(goal: str) -> dict[str, Any]:
             "sirf requested",
         )
     )
-    return {"folders": folders, "files": files, "contents": contents, "strict_no_extras": strict_no_extras}
+    return {
+        "folders": folders,
+        "files": files,
+        "contents": contents,
+        "open_apps": open_apps,
+        "expects_exact_content": expects_exact_content,
+        "strict_no_extras": strict_no_extras,
+    }
 
 
 def verify_task_completion(
@@ -531,6 +593,7 @@ def verify_task_completion(
     original_goal: str | None = None,
     path_resolver: Any = None,
     task_created_paths: list[str] | None = None,
+    app_launch_evidence: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Verify all expected folders, files, and optional content substrings actually exist on disk."""
     merged_folders = list(expected_folders or [])
@@ -629,7 +692,71 @@ def verify_task_completion(
             if cp.exists() and cp.resolve() not in allowed_resolved and str(cp) not in unexpected_items:
                 unexpected_items.append(str(cp))
 
-    has_missing = bool(missing_folders or missing_files or content_mismatches or unexpected_items)
+    missing_app_launches: list[str] = []
+    requirement_evidence: list[dict[str, str]] = []
+
+    for folder in merged_folders:
+        ok_f = str(folder) not in missing_folders
+        requirement_evidence.append({
+            "requirement": f"Create folder {Path(folder).name}",
+            "evidence": str(folder),
+            "result": "PASS" if ok_f else "FAIL",
+        })
+    for fpath in merged_files:
+        ok_fi = str(fpath) not in missing_files
+        requirement_evidence.append({
+            "requirement": f"Create file {Path(fpath).name}",
+            "evidence": str(fpath),
+            "result": "PASS" if ok_fi else "FAIL",
+        })
+    for fpath, expected_sub in merged_contents.items():
+        ok_c = str(fpath) not in content_mismatches and str(fpath) not in missing_files
+        requirement_evidence.append({
+            "requirement": f"Exact content in {Path(fpath).name}",
+            "evidence": f"{len(expected_sub)} chars matched" if ok_c else f"Mismatch or missing in {fpath}",
+            "result": "PASS" if ok_c else "FAIL",
+        })
+
+    if original_goal:
+        req_apps = extract_goal_requirements(original_goal).get("open_apps") or []
+        ev_list = list(app_launch_evidence or [])
+        for ra in req_apps:
+            app_n = str(ra.get("app") or "").lower()
+            req_file = str(ra.get("file") or "")
+            req_name = Path(req_file).name.lower() if req_file else ""
+            matched_ev = next(
+                (
+                    e
+                    for e in ev_list
+                    if str(e.get("app") or "").lower() == app_n
+                    and str(e.get("status") or "").lower() in {"completed", "verified", "true"}
+                    and (not req_name or Path(str(e.get("file_path") or "")).name.lower() == req_name)
+                ),
+                None,
+            )
+            if matched_ev is None:
+                lbl = f"{app_n}:{req_file or 'app'}"
+                missing_app_launches.append(lbl)
+                requirement_evidence.append({
+                    "requirement": f"Open {req_file or app_n} in {app_n}",
+                    "evidence": "No verified launch_app evidence",
+                    "result": "FAIL",
+                })
+            else:
+                requirement_evidence.append({
+                    "requirement": f"Open {req_file or app_n} in {app_n}",
+                    "evidence": f"pid={matched_ev.get('pid')} file={matched_ev.get('file_path', '')}",
+                    "result": "PASS",
+                })
+
+    if strict_no_extras:
+        requirement_evidence.append({
+            "requirement": "No extra files or folders",
+            "evidence": "Clean tree" if not unexpected_items else f"Unexpected: {', '.join(unexpected_items)}",
+            "result": "PASS" if not unexpected_items else "FAIL",
+        })
+
+    has_missing = bool(missing_folders or missing_files or content_mismatches or unexpected_items or missing_app_launches)
     if not has_missing:
         status = "verified"
     elif verified_files or (merged_folders and len(missing_folders) < len(merged_folders)):
@@ -643,5 +770,7 @@ def verify_task_completion(
         "missing_files": missing_files,
         "content_mismatches": content_mismatches,
         "unexpected_items": unexpected_items,
+        "missing_app_launches": missing_app_launches,
         "verified_files": verified_files,
+        "requirement_evidence": requirement_evidence,
     }

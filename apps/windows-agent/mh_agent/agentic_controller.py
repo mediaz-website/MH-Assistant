@@ -133,7 +133,8 @@ class CentralAgenticController:
         model_spec = self.model_router.select_model(q_exec, preferred_provider=preferred_provider)
 
         # 1. Deterministic simple local command first (no unnecessary multi-agent or AI research)
-        planned = self.coordinator.decompose_goal(q_exec)
+        # Prefer original user_text for structured decomposition so exact multiline content is never altered by translation.
+        planned = self.coordinator.decompose_goal(user_text) or self.coordinator.decompose_goal(q_exec)
         decision = self.hybrid_engine.router.classify(q_exec, language_mode=eff_lang)
         has_structured_deliverables = any(
             s.action in {"create_folder", "file_write", "run_skill"} for s in planned
@@ -188,7 +189,7 @@ class CentralAgenticController:
         # 2. Structured multi-step decomposition (only when real deliverables/research steps exist)
         if planned and has_structured_deliverables:
             deliv: CoordinatorDeliverable = await self.coordinator.execute_objective(
-                q_exec,
+                user_text,
                 task_id=tid,
                 context={**(context or {}), "allow_web_research": allow_web_research},
                 subtasks=planned,

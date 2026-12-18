@@ -2968,7 +2968,7 @@ class MHDesktopWindow(QMainWindow):
                         self._active_coord_task_id = ctrl_tid
                         try:
                             ag_res = await self._agentic_controller.handle_objective(
-                                q_exec,
+                                q,
                                 task_id=ctrl_tid,
                                 source="desktop_ui",
                                 allow_web_research=True,
