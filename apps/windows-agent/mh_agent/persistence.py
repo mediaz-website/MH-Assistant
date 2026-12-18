@@ -201,10 +201,51 @@ class OperatorDatabase:
                     verification_status TEXT NOT NULL DEFAULT 'pending',
                     created_at REAL NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS agent_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id TEXT NOT NULL,
+                    sender_agent TEXT NOT NULL,
+                    receiver_agent TEXT NOT NULL,
+                    message_type TEXT NOT NULL,
+                    input_json TEXT NOT NULL DEFAULT '{}',
+                    output_json TEXT NOT NULL DEFAULT '{}',
+                    evidence_json TEXT NOT NULL DEFAULT '[]',
+                    status TEXT NOT NULL DEFAULT 'sent',
+                    error TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_agent_messages_task ON agent_messages(task_id, created_at);
+
+                CREATE TABLE IF NOT EXISTS agent_performance (
+                    agent_id TEXT PRIMARY KEY,
+                    runs INTEGER NOT NULL DEFAULT 0,
+                    successes INTEGER NOT NULL DEFAULT 0,
+                    failures INTEGER NOT NULL DEFAULT 0,
+                    avg_duration_ms REAL NOT NULL DEFAULT 0.0,
+                    last_error TEXT NOT NULL DEFAULT '',
+                    updated_at REAL NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS skill_evaluations (
+                    skill_id TEXT PRIMARY KEY,
+                    agent_id TEXT NOT NULL,
+                    runs INTEGER NOT NULL DEFAULT 0,
+                    successes INTEGER NOT NULL DEFAULT 0,
+                    failures INTEGER NOT NULL DEFAULT 0,
+                    avg_duration_ms REAL NOT NULL DEFAULT 0.0,
+                    production_ready INTEGER NOT NULL DEFAULT 1,
+                    last_failure_type TEXT NOT NULL DEFAULT '',
+                    updated_at REAL NOT NULL
+                );
                 """
             )
             conn.execute(
                 "INSERT OR IGNORE INTO schema_migrations (version, name, applied_at) VALUES (1, 'ultimate_agentic_v1', ?)",
+                (time.time(),),
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, name, applied_at) VALUES (2, 'modular_multi_agent_v2', ?)",
                 (time.time(),),
             )
 
@@ -791,6 +832,110 @@ class OperatorDatabase:
             d["assigned_agents"] = json.loads(d.pop("assigned_agents_json", "[]") or "[]")
             out.append(d)
         return out
+
+    def record_agent_message(
+        self,
+        *,
+        task_id: str,
+        sender_agent: str,
+        receiver_agent: str,
+        message_type: str,
+        input_data: dict[str, Any] | None = None,
+        output_data: dict[str, Any] | None = None,
+        evidence_refs: list[str] | None = None,
+        status: str = "sent",
+        error: str = "",
+        created_at: float | None = None,
+    ) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO agent_messages (task_id, sender_agent, receiver_agent, message_type, input_json, output_json, evidence_json, status, error, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(task_id),
+                    str(sender_agent),
+                    str(receiver_agent),
+                    str(message_type),
+                    json.dumps(input_data or {}, default=str),
+                    json.dumps(output_data or {}, default=str),
+                    json.dumps(evidence_refs or [], default=str),
+                    str(status),
+                    str(error),
+                    float(created_at or time.time()),
+                ),
+            )
+
+    def list_agent_messages(self, task_id: str) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM agent_messages WHERE task_id = ? ORDER BY created_at ASC, id ASC",
+                (str(task_id),),
+            ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["input_data"] = json.loads(d.pop("input_json", "{}") or "{}")
+            d["output_data"] = json.loads(d.pop("output_json", "{}") or "{}")
+            d["evidence_refs"] = json.loads(d.pop("evidence_json", "[]") or "[]")
+            out.append(d)
+        return out
+
+    def record_agent_performance(
+        self,
+        *,
+        agent_id: str,
+        success: bool,
+        duration_ms: float = 0.0,
+        last_error: str = "",
+    ) -> None:
+        now = time.time()
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("SELECT runs, successes, failures, avg_duration_ms FROM agent_performance WHERE agent_id = ?", (agent_id,)).fetchone()
+            runs = (cur["runs"] if cur else 0) + 1
+            succ = (cur["successes"] if cur else 0) + (1 if success else 0)
+            fail = (cur["failures"] if cur else 0) + (0 if success else 1)
+            prev_avg = float(cur["avg_duration_ms"] if cur else 0.0)
+            avg_ms = round(((prev_avg * (runs - 1)) + max(0.0, duration_ms)) / runs, 2)
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO agent_performance (agent_id, runs, successes, failures, avg_duration_ms, last_error, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (agent_id, runs, succ, fail, avg_ms, str(last_error)[:300], now),
+            )
+
+    def list_agent_performance(self) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT * FROM agent_performance ORDER BY agent_id ASC").fetchall()
+        return [dict(r) for r in rows]
+
+    def record_skill_evaluation(
+        self,
+        *,
+        skill_id: str,
+        agent_id: str,
+        runs: int,
+        successes: int,
+        failures: int,
+        avg_duration_ms: float,
+        production_ready: bool,
+        last_failure_type: str = "",
+    ) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO skill_evaluations (skill_id, agent_id, runs, successes, failures, avg_duration_ms, production_ready, last_failure_type, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (skill_id, agent_id, runs, successes, failures, avg_duration_ms, 1 if production_ready else 0, last_failure_type, time.time()),
+            )
+
+    def list_skill_evaluations(self) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT * FROM skill_evaluations ORDER BY skill_id ASC").fetchall()
+        return [{**dict(r), "production_ready": bool(r["production_ready"])} for r in rows]
 
 
 _SHARED_DB: OperatorDatabase | None = None

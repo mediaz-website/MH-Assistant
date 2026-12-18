@@ -1675,6 +1675,74 @@ def build_live_host_app(
             raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
         return main_coordinator.capability_registry.discover()
 
+    @app.get("/api/agents")
+    async def list_agents(
+        x_device_id: str | None = Header(default=None),
+        x_device_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if not verify_or_enroll(x_device_id or "", x_device_token or ""):
+            raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
+        return {
+            "agents": main_coordinator.agent_registry.list_agents(),
+            "performance": memory_engine_perf_list(main_coordinator),
+        }
+
+    def memory_engine_perf_list(coord: Any) -> list[dict[str, Any]]:
+        db_ref = getattr(coord.message_bus, "db", None)
+        if db_ref is not None and hasattr(db_ref, "list_agent_performance"):
+            try:
+                return db_ref.list_agent_performance()
+            except Exception:
+                return []
+        return []
+
+    @app.get("/api/agents/{agent_id}/status")
+    async def get_agent_status(
+        agent_id: str,
+        x_device_id: str | None = Header(default=None),
+        x_device_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if not verify_or_enroll(x_device_id or "", x_device_token or ""):
+            raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
+        ag = main_coordinator.agent_registry.get(agent_id)
+        if ag is None:
+            raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' not found.")
+        return ag.get_status()
+
+    @app.get("/api/skills")
+    async def list_modular_skills(
+        agent_id: str | None = None,
+        x_device_id: str | None = Header(default=None),
+        x_device_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if not verify_or_enroll(x_device_id or "", x_device_token or ""):
+            raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
+        return {"skills": main_coordinator.skill_registry.list_skills(agent_id=agent_id)}
+
+    @app.get("/api/tasks/{task_id}/messages")
+    async def list_task_agent_messages(
+        task_id: str,
+        x_device_id: str | None = Header(default=None),
+        x_device_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if not verify_or_enroll(x_device_id or "", x_device_token or ""):
+            raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
+        return {"task_id": task_id, "messages": main_coordinator.message_bus.list_for_task(task_id)}
+
+    @app.get("/api/tasks/{task_id}/verification")
+    async def get_task_verification(
+        task_id: str,
+        x_device_id: str | None = Header(default=None),
+        x_device_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if not verify_or_enroll(x_device_id or "", x_device_token or ""):
+            raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
+        from .persistence import get_operator_db
+
+        rows = get_operator_db().list_chat_task_details(chat_id="", limit=200)
+        match = next((r for r in rows if r.get("task_id") == task_id), None)
+        return {"task_id": task_id, "found": match is not None, "detail": match or {}}
+
     @app.get("/api/models/usage")
     async def list_model_usage(
         limit: int = 50,

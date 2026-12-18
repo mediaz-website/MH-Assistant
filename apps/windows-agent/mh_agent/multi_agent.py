@@ -114,6 +114,11 @@ SPECIALIST_PROFILES: dict[str, SpecialistProfile] = {
         scope="Personal Knowledge Base search, indexing and reusable workflow capture",
         allowed_tools=("file_read", "file_list", "run_skill"),
     ),
+    "SystemAgent": SpecialistProfile(
+        name="SystemAgent",
+        scope="Windows system health, process inspection, installed apps and environment diagnostics",
+        allowed_tools=("system_status", "list_windows", "run_skill"),
+    ),
 }
 
 SPECIALIST_ALIASES: dict[str, str] = {
@@ -226,6 +231,9 @@ class MainAgentCoordinator:
         from .knowledge_base import PersonalKnowledgeBase
         from .model_router import MultiModelRouter
         from .research_engine import AutonomousResearchEngine
+        from .persistence import get_operator_db
+        from .agents import AgentMessageBus, AgentRegistry, ModularSkillRegistry
+
         self.recovery_engine = RecoveryAndVerificationEngine()
         self.capability_registry = CapabilityRegistry()
         self.knowledge_base = PersonalKnowledgeBase()
@@ -234,6 +242,16 @@ class MainAgentCoordinator:
             kb=self.knowledge_base,
             capability_registry=self.capability_registry,
         )
+        _coord_db = getattr(task_manager, "_db", None) or get_operator_db()
+        self.agent_registry = AgentRegistry.build_default(
+            local_engine,
+            kb=self.knowledge_base,
+            memory_engine=self.memory_engine,
+            model_router=self.model_router,
+            capability_registry=self.capability_registry,
+        )
+        self.skill_registry = ModularSkillRegistry(db=_coord_db)
+        self.message_bus = AgentMessageBus(db=_coord_db)
         self._cancel_ids: set[str] = set()
         self.workers: dict[str, SpecialistWorker] = {
             name: SpecialistWorker(prof, local_engine)
@@ -1337,6 +1355,36 @@ class MainAgentCoordinator:
                 tokens_used += res.tokens_used
                 if res.specialist not in used_specialists:
                     used_specialists.append(res.specialist)
+                try:
+                    from .agents import AgentMessage
+
+                    self.message_bus.post(
+                        AgentMessage(
+                            task_id=tid,
+                            sender_agent=res.specialist,
+                            receiver_agent="MainAgentCoordinator",
+                            message_type="result_delivery" if res.status == "completed" else "failure_notification",
+                            input_data={"subtask_id": sub.subtask_id, "action": sub.action},
+                            output_data=dict(res.data) if isinstance(res.data, dict) else {},
+                            evidence_refs=[str(res.data.get("path"))] if isinstance(res.data, dict) and res.data.get("path") else [],
+                            status=res.status,
+                            error=res.error,
+                        )
+                    )
+                    if sub.action == "run_skill" and (sub.params or {}).get("skill"):
+                        self.skill_registry.record_evaluation(
+                            str(sub.params["skill"]),
+                            success=(res.status == "completed"),
+                            failure_type="" if res.status == "completed" else (res.error or "skill_error")[:120],
+                        )
+                    if getattr(self.message_bus, "db", None) is not None and hasattr(self.message_bus.db, "record_agent_performance"):
+                        self.message_bus.db.record_agent_performance(
+                            agent_id=res.specialist,
+                            success=(res.status == "completed"),
+                            last_error="" if res.status == "completed" else res.error,
+                        )
+                except Exception:
+                    pass
                 if res.status != "completed":
                     step_states[sub.subtask_id] = "failed"
                     if res.confidence < self.confidence_threshold and res.status == "rejected_tool":

@@ -56,6 +56,9 @@ class CentralAgenticController:
         self.hybrid_engine = hybrid_engine
         self.db = db or get_operator_db()
         self.capability_registry: CapabilityRegistry = coordinator.capability_registry
+        self.agent_registry = coordinator.agent_registry
+        self.skill_registry = coordinator.skill_registry
+        self.message_bus = coordinator.message_bus
         self.model_router = MultiModelRouter(db=self.db, allowed_providers=allowed_providers)
 
     def _emit_lifecycle(
