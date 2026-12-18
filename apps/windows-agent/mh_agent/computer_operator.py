@@ -402,6 +402,87 @@ class ComputerOperator:
             "stderr": proc.stderr[-1000:],
         }
 
+    async def execute_with_observation(
+        self,
+        action: str,
+        params: dict[str, Any],
+        *,
+        expected_window: str = "",
+        verify_path: str = "",
+        source: str = "computer_operator",
+    ) -> dict[str, Any]:
+        """Run Understand -> Prepare -> Execute -> Observe -> Verify -> Recover -> Complete."""
+        from mh_protocol import ActionRequest, ActionStatus
+
+        method_info = ExecutionMethodSelector.select_method(action)
+        req = ActionRequest(request_id=f"co-{uuid.uuid4().hex[:8]}", action=action, params=params, approved=True)
+        res = await self.router.execute(req)
+        obs = observe_after_action(action, target=expected_window or str(params.get("app") or params.get("path") or ""))
+
+        verified = res.status == ActionStatus.COMPLETED
+        recovery_note = ""
+        if verified and verify_path:
+            p = self.router._resolve_user_path(verify_path)
+            if not p.exists():
+                verified = False
+                recovery_note = f"Expected output missing after action: {p}"
+        if verified and expected_window and obs.get("active_window"):
+            if expected_window.lower() not in str(obs["active_window"]).lower():
+                try:
+                    await self.router.execute(
+                        ActionRequest(
+                            request_id=f"co-rec-{uuid.uuid4().hex[:6]}",
+                            action="focus_window",
+                            params={"title": expected_window},
+                            approved=True,
+                        )
+                    )
+                    obs = observe_after_action(action, target=expected_window)
+                    recovery_note = f"Re-focused expected window '{expected_window}'"
+                except Exception as exc:  # noqa: BLE001
+                    verified = False
+                    recovery_note = f"Window focus mismatch: {exc}"
+
+        return {
+            "action": action,
+            "method": method_info["method"],
+            "status": "verified" if verified else "failed",
+            "verified": verified,
+            "data": res.data,
+            "error": res.error or recovery_note,
+            "observation": obs,
+            "recovery_note": recovery_note,
+        }
+
+
+class ExecutionMethodSelector:
+    """Selects the most reliable execution method for a given computer operation."""
+
+    _METHOD_TABLE: dict[str, tuple[str, str, str]] = {
+        "create_folder": ("direct_filesystem", "powershell_mkdir", "OS filesystem API is atomic and fastest"),
+        "file_write": ("direct_filesystem", "ui_save_dialog", "Direct file write avoids dialog focus races"),
+        "file_read": ("direct_filesystem", "ocr_read", "Direct read preserves exact bytes/UTF-8"),
+        "create_xlsx": ("openpyxl", "excel_com_or_ui", "openpyxl writes real OOXML workbooks & formulas"),
+        "create_docx": ("python_docx", "word_com_or_ui", "python-docx creates real Word tables & paragraphs"),
+        "create_pdf": ("reportlab_pypdf", "print_to_pdf", "ReportLab + pypdf ensures verifiable text & tables"),
+        "launch_app": ("win32_process_control", "start_menu_shell", "Direct process launch + foreground verification"),
+        "focus_window": ("win32_window_api", "alt_tab_ui", "SetForegroundWindow/ShowWindow API"),
+        "gui_input": ("ui_automation", "win32_mouse_keyboard", "UIA preferred over raw coordinates"),
+        "browser_open": ("browser_process_or_playwright", "default_shell_open", "Visible browser launch + URL verification"),
+        "browser_automate": ("playwright_dom", "ui_automation", "DOM selectors adapt better than fixed coordinates"),
+        "windows_settings": ("win_settings_uri_or_uia", "control_panel", "ms-settings URI + UIA verification"),
+    }
+
+    @classmethod
+    def select_method(cls, task_kind: str, *, require_visible: bool = False) -> dict[str, Any]:
+        key = (task_kind or "").strip().lower()
+        method, fallback, reason = cls._METHOD_TABLE.get(
+            key, ("local_action_router", "ui_automation", "Standard allowlisted router dispatch")
+        )
+        if require_visible and method in {"openpyxl", "python_docx"}:
+            return {"task_kind": key, "method": method, "fallback": fallback, "visible_post_open": True, "reason": reason}
+        return {"task_kind": key, "method": method, "fallback": fallback, "visible_post_open": False, "reason": reason}
+
 
 def register_phase3_skills(skills_registry: Any, operator: ComputerOperator) -> None:
     """Register reusable Phase 03 connector skills into Phase 02 SkillRegistry."""
@@ -514,16 +595,49 @@ def register_phase3_skills(skills_registry: Any, operator: ComputerOperator) -> 
 
 
 def observe_after_action(action: str, *, target: str = "") -> dict[str, Any]:
-    """Observe active foreground UI/window state after a GUI or application action."""
-    obs: dict[str, Any] = {"action": action, "target": target, "observed": False, "active_window": "", "elements_count": 0}
+    """Observe active foreground UI/window state, responsiveness, and popup dialogs after an action."""
+    obs: dict[str, Any] = {
+        "action": action,
+        "target": target,
+        "observed": False,
+        "active_window": "",
+        "elements_count": 0,
+        "responding": True,
+        "dialog_detected": False,
+        "dialog_safe_auto": True,
+        "dialog_reason": "",
+    }
+    try:
+        import ctypes
+
+        if os.name == "nt":
+            u32 = ctypes.windll.user32
+            hwnd = u32.GetForegroundWindow()
+            if hwnd:
+                length = u32.GetWindowTextLengthW(hwnd)
+                if length > 0:
+                    buf = ctypes.create_unicode_buffer(length + 1)
+                    u32.GetWindowTextW(hwnd, buf, length + 1)
+                    obs["active_window"] = buf.value.strip()
+                obs["responding"] = not bool(u32.IsHungAppWindow(hwnd))
+    except Exception:
+        pass
     try:
         from .ui_automation import inspect_foreground_ui
 
         ui = inspect_foreground_ui(max_elements=25)
         if isinstance(ui, dict):
-            obs["active_window"] = str(ui.get("window_title") or ui.get("title") or "")
+            if not obs["active_window"]:
+                obs["active_window"] = str(ui.get("window_title") or ui.get("title") or "")
             obs["elements_count"] = len(ui.get("elements") or [])
             obs["observed"] = bool(obs["active_window"] or obs["elements_count"] > 0)
     except Exception:
         pass
+    if obs["active_window"]:
+        obs["observed"] = True
+        dec = DialogGuard().inspect_text(obs["active_window"])
+        if dec.detected:
+            obs["dialog_detected"] = True
+            obs["dialog_safe_auto"] = dec.action != "ask_user"
+            obs["dialog_reason"] = dec.message
     return obs

@@ -349,7 +349,11 @@ class CommandRouter:
         if cmd:
             proc = subprocess.Popen(cmd, shell=False)  # noqa: S603
             self._bring_to_foreground(pid=proc.pid, title_hint=low)
-            return {"app": low, "pid": proc.pid, "verified": True}
+            if proc.poll() is not None and proc.returncode != 0:
+                raise RuntimeError(f"Application '{low}' exited immediately with code {proc.returncode}.")
+            from .computer_operator import observe_after_action
+            obs = observe_after_action("launch_app", target=low)
+            return {"app": low, "pid": proc.pid, "verified": True, "observation": obs}
 
         # Dynamic discovery of installed Windows applications (cached for fast launch)
         from .apps_discovery import discover_installed_apps, launch_discovered_app
@@ -539,10 +543,17 @@ class CommandRouter:
         return res
 
     def _handle_gui_input(self, params: dict[str, Any]) -> dict[str, Any]:
+        from .computer_operator import observe_after_action
+
+        target_win = str(params.get("target_window") or "").strip()
+        if target_win:
+            self._handle_focus_window({"title": target_win})
         if params.get("ui_element"):
             from .ui_automation import invoke_ui_element
 
-            return invoke_ui_element(str(params["ui_element"]))
+            res = invoke_ui_element(str(params["ui_element"]))
+            res["observation"] = observe_after_action("gui_input", target=str(params["ui_element"]))
+            return res
         from .input_controller import WindowsInputBackend
 
         backend = WindowsInputBackend()
@@ -560,7 +571,8 @@ class CommandRouter:
 
         ctrl = InputController(backend)
         ctrl.apply_event(ev)
-        return {"applied": etype.value, "verified": True}
+        obs = observe_after_action("gui_input", target=target_win)
+        return {"applied": etype.value, "verified": True, "observation": obs}
 
     def _handle_run_terminal(self, params: dict[str, Any]) -> dict[str, Any]:
         shell_kind = str(params.get("shell", "powershell")).strip().lower()
