@@ -287,7 +287,9 @@ def extract_goal_requirements(goal: str) -> dict[str, Any]:
 
     stop_names = {
         "a", "an", "ek", "new", "the", "create", "make", "banao", "banaye", "naam", "ka",
-        "ke", "ki", "isko", "iske", "uske", "andar", "mein", "me", "par", "on", "in",
+        "ke", "ki", "isko", "iske", "uske", "us", "uss", "is", "iss", "this", "that", "it",
+        "their", "its", "these", "those", "specified",
+        "andar", "mein", "me", "par", "on", "in",
         "desktop", "folder", "subfolder", "folders", "subfolders", "named", "main",
         "requested", "existing", "correct", "extra", "extras", "unnecessary",
         "actual", "target", "same", "given", "mentioned", "previous", "parent",
@@ -363,37 +365,64 @@ def extract_goal_requirements(goal: str) -> dict[str, Any]:
             for neg in ("nahi banana", "nahi banao", "mat banana", "mat banao", "do not create", "don't create", "no extra")
         )
         has_folder_verb = any(v in low_c for v in ("create", "make", "banao", "banaye", "naam ka"))
+        clause_files = re.findall(
+            r"\b((?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_-]+\.(?:txt|md|json|csv|py|log|docx|xlsx|pptx|pdf))\b",
+            clause_unquoted,
+        )
+        is_file_location_clause = (
+            bool(clause_files)
+            and bool(re.search(r"\b(?:sub)?folder\s+(?:mein|me|in|ke\s+andar)\b", low_c))
+            and not re.search(
+                r"\b(?:sub)?folders?\s+(?:banao|create|make|named)\b|\bnaam\s+k[ae]\s+(?:\d+\s+)?(?:sub)?folders?\b",
+                low_c,
+            )
+        )
         is_folder_clause = (
             ("folder" in low_c or "subfolder" in low_c)
             and has_folder_verb
             and not is_negative_clause
+            and not is_file_location_clause
             and "folder structure" not in low_c
         )
         if is_folder_clause:
             is_nested = any(k in low_c for k in ("iske andar", "uske andar", "inside ", "ke andar", "subfolder"))
             parent = None
-            m_par = re.search(r"\b(?:inside|in)\s+([A-Za-z0-9_.-]+)\b", clause_unquoted, flags=re.IGNORECASE) or re.search(
-                r"\b([A-Za-z0-9_.-]+)\s+ke\s+andar\b", clause_unquoted, flags=re.IGNORECASE
+            m_par = (
+                re.search(r"\b([A-Za-z0-9_.-]+)\s+(?:sub)?folder\s+(?:ke\s+andar|inside|in)\b", clause_unquoted, flags=re.IGNORECASE)
+                or re.search(r"\b(?:inside|in)\s+([A-Za-z0-9_.-]+)\b", clause_unquoted, flags=re.IGNORECASE)
+                or re.search(r"\b([A-Za-z0-9_.-]+)\s+ke\s+andar\b", clause_unquoted, flags=re.IGNORECASE)
             )
             if m_par:
-                par_tok = m_par.group(1).strip().lower()
-                if par_tok in folder_map:
-                    parent = folder_map[par_tok]
-                elif par_tok in {"iske", "uske", "main", "it", "this", "that"}:
+                par_tok = m_par.group(1).strip()
+                par_low = par_tok.lower()
+                if par_low in folder_map:
+                    parent = folder_map[par_low]
+                elif par_low in {"iske", "uske", "us", "is", "main", "it", "this", "that"}:
                     parent = last_folder or root_folder
+                elif par_low not in stop_names:
+                    parent = f"{base_dir}/{par_tok}"
+                    if parent not in folders:
+                        folders.append(parent)
+                    folder_map[par_low] = parent
+                    if root_folder is None:
+                        root_folder = parent
+                    last_folder = parent
             elif is_nested:
                 parent = last_folder or root_folder
 
             # Extract single or comma/aur-separated folder names (ONLY from unquoted text)
             extracted_names: list[str] = []
-            m_multi = re.search(
-                r"(?:sub)?folders?\s*(?:banao|create|make)?\s*[:\-]\s*([A-Za-z0-9_.-]+(?:\s*(?:,|aur|and)\s*[A-Za-z0-9_.-]+)*)",
-                clause_unquoted,
-                flags=re.IGNORECASE,
-            ) or re.search(
-                r"(?:andar|inside|create|make)\s+([A-Za-z0-9_.-]+(?:\s*(?:,|aur|and)\s*[A-Za-z0-9_.-]+)+)\s+(?:sub)?folders?\b",
-                clause_unquoted,
-                flags=re.IGNORECASE,
+            m_multi = (
+                re.search(
+                    r"(?:sub)?folders?\s*(?:banao|create|make)?\s*[:\-]\s*([A-Za-z0-9_.-]+(?:\s*(?:,|aur|and)\s*[A-Za-z0-9_.-]+)*)",
+                    clause_unquoted,
+                    flags=re.IGNORECASE,
+                )
+                or re.search(
+                    r"(?:ke\s+andar|inside|create|make)\s+([A-Za-z0-9_.-]+(?:\s*(?:,|aur|and)\s*[A-Za-z0-9_.-]+)+)\s+(?:naam\s+ke\s+)?(?:\d+\s+)?(?:sub)?folders?\b",
+                    clause_unquoted,
+                    flags=re.IGNORECASE,
+                )
             )
             if m_multi:
                 raw_list = re.split(r"\s*(?:,|aur|and)\s*", m_multi.group(1), flags=re.IGNORECASE)
@@ -434,8 +463,10 @@ def extract_goal_requirements(goal: str) -> dict[str, Any]:
         )
         if clause_files and has_write_intent:
             file_parent = section_folder or last_folder or root_folder or base_dir
-            m_fpar = re.search(r"\b([A-Za-z0-9_.-]+)\s+ke\s+andar\b", clause_unquoted, flags=re.IGNORECASE) or re.search(
-                r"\b(?:inside|in)\s+([A-Za-z0-9_.-]+)\b", clause_unquoted, flags=re.IGNORECASE
+            m_fpar = (
+                re.search(r"\b([A-Za-z0-9_.-]+)\s+(?:sub)?folder\s+(?:mein|me|in|ke\s+andar)\b", clause_unquoted, flags=re.IGNORECASE)
+                or re.search(r"\b([A-Za-z0-9_.-]+)\s+ke\s+andar\b", clause_unquoted, flags=re.IGNORECASE)
+                or re.search(r"\b(?:inside|in)\s+([A-Za-z0-9_.-]+)\b", clause_unquoted, flags=re.IGNORECASE)
             )
             if m_fpar:
                 ptok = m_fpar.group(1).strip().lower()
@@ -466,6 +497,14 @@ def extract_goal_requirements(goal: str) -> dict[str, Any]:
                 # Re-use exact matched path in files list if present
                 matched = next((f for f in files if f.endswith(f"/{Path(target_for_quote).name}")), target_for_quote)
                 contents[matched] = quoted[0]
+        elif not quoted and any(k in low_c for k in ("likho", "write", "content")):
+            m_colon = re.search(r"(?:exact\s+text\s+likho|likho|write|content)\s*:\s*(.+)$", clause_unquoted, flags=re.IGNORECASE)
+            if m_colon:
+                txt_val = m_colon.group(1).strip()
+                target_for_txt = f"{(last_folder or root_folder or base_dir)}/{clause_files[-1]}" if clause_files else (files[-1] if files else "")
+                if target_for_txt and txt_val:
+                    matched = next((f for f in files if f.endswith(f"/{Path(target_for_txt).name}")), target_for_txt)
+                    contents[matched] = txt_val
 
     unquoted_all = re.sub(r'"[^"]*"|\'[^\']*\'', " ", cleaned).lower()
     strict_no_extras = any(

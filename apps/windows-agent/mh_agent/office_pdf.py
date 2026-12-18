@@ -61,6 +61,8 @@ class StructuredReportData:
                 amounts.append(amt)
             elif len(cells) >= 5 and isinstance(cells[4], (int, float)):
                 amounts.append(float(cells[4]))
+            elif len(cells) == 2 and isinstance(cells[1], (int, float)):
+                amounts.append(float(cells[1]))
             parsed_records.append(cells)
 
         if not amounts:
@@ -125,6 +127,15 @@ class StructuredReportData:
     def to_xlsx_rows(self) -> list[list[Any]]:
         rows: list[list[Any]] = [list(self.headers)]
         data_start = 2
+        if len(self.headers) == 2:
+            for rec in self.records:
+                rows.append([rec[0], rec[1]])
+            data_end = len(rows)
+            rows.append(["Total Sales", f"=SUM(B{data_start}:B{data_end})"])
+            rows.append(["Average Sales", f"=AVERAGE(B{data_start}:B{data_end})"])
+            rows.append(["Highest Sale", f"=MAX(B{data_start}:B{data_end})"])
+            rows.append(["Lowest Sale", f"=MIN(B{data_start}:B{data_end})"])
+            return rows
         for r_idx, rec in enumerate(self.records, data_start):
             row = list(rec[:4])
             row.append(f"=C{r_idx}*D{r_idx}")

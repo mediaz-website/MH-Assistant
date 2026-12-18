@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -292,6 +293,41 @@ class MainAgentCoordinator:
                 return name
         return "ComputerOperatorAgent"
 
+    @staticmethod
+    def validate_plan(goal: str, subtasks: list[SubtaskSpec]) -> list[str]:
+        """Plan Validation Gate: verify completeness, valid dependencies, and absence of dummy data."""
+        errors: list[str] = []
+        if not subtasks:
+            return ["Empty execution plan."]
+        sids = {s.subtask_id for s in subtasks}
+        for s in subtasks:
+            for dep in s.dependencies:
+                if dep not in sids:
+                    errors.append(f"Invalid dependency '{dep}' in subtask '{s.subtask_id}'.")
+
+        low_goal = (goal or "").lower()
+        has_named_kv = bool(
+            re.search(r"^\s*(?:[-*]\s*)?[A-Za-z][A-Za-z0-9 ._-]{1,30}\s*(?:-|—|:)\s*(?:rs\.?|₹|inr)?\s*\d+", goal or "", flags=re.IGNORECASE | re.MULTILINE)
+        )
+        for s in subtasks:
+            if s.action == "run_skill" and str((s.params or {}).get("skill") or "") == "create_xlsx":
+                rows = (s.params or {}).get("rows") or []
+                if has_named_kv and any(
+                    isinstance(r, list) and any(str(c).strip().lower() == "sample" for c in r)
+                    for r in rows
+                ):
+                    errors.append("Plan substituted dummy 'Sample' rows instead of user-provided records.")
+
+        if ("browser" in low_goal and "research" in low_goal) and len(subtasks) > 1:
+            if not any(s.specialist in {"BrowserAgent", "BrowserResearchAgent", "ResearchAgent"} for s in subtasks):
+                errors.append("Goal requires browser research, but no Browser/Research agent was assigned.")
+
+        if ("pdf" in low_goal or ".pdf" in low_goal) and ("excel" in low_goal or ".xlsx" in low_goal):
+            skills = {str((s.params or {}).get("skill") or "") for s in subtasks if s.action == "run_skill"}
+            if "create_pdf" not in skills and not any(str((s.params or {}).get("path") or "").lower().endswith(".pdf") for s in subtasks):
+                errors.append("Goal requested PDF output, but no PDF generation subtask is in the plan.")
+        return errors
+
     def decompose_goal(self, goal: str) -> list[SubtaskSpec]:
         """Decompose compound English/Hinglish objectives into dependency-ordered SubtaskSpecs without AI calls."""
         import re
@@ -384,6 +420,16 @@ class MainAgentCoordinator:
                         md_table_rows.append(cells)
 
             from .office_pdf import StructuredReportData
+
+            # Also parse dash/colon customer-amount lines (e.g., "Rahul - 1000" or "Priya: 1250")
+            if len(md_table_rows) < 2:
+                kv_rows: list[list[str]] = []
+                for ln in unq_raw.splitlines():
+                    m_kv = re.match(r"^\s*(?:[-*]\s*)?([A-Za-z][A-Za-z0-9 ._-]{1,40})\s*(?:-|—|:)\s*(?:rs\.?|₹|inr)?\s*(\d+(?:\.\d+)?)\s*$", ln.strip(), flags=re.IGNORECASE)
+                    if m_kv:
+                        kv_rows.append([m_kv.group(1).strip(), m_kv.group(2).strip()])
+                if len(kv_rows) >= 2:
+                    md_table_rows = [["Customer", "Amount"], *kv_rows]
 
             report_data: StructuredReportData | None = None
             if len(md_table_rows) >= 2:
@@ -638,6 +684,88 @@ class MainAgentCoordinator:
                 )
             return subtasks
 
+        # 2B. Research + Multi-Format Report without explicit folder creation (e.g., Indore business research)
+        wants_research_doc = (
+            ("research" in low_clean or "browser" in low_clean)
+            and any(k in low_clean for k in ("excel", ".xlsx", "word", ".docx", "pdf", "report"))
+        )
+        if wants_research_doc:
+            m_topic = re.search(r"Topic\s*:\s*([^\r\n]+)", cleaned_raw, flags=re.IGNORECASE)
+            topic_txt = m_topic.group(1).strip() if m_topic else cleaned_raw[:100]
+            m_city = re.search(r"\b(?:in|for|ke)\s+([A-Z][a-zA-Z]+)\b", cleaned_raw)
+            r_city = m_city.group(1) if m_city and m_city.group(1).lower() not in {"topic", "excel", "word", "pdf", "browser"} else (
+                "Indore" if "indore" in low_clean else "Indore"
+            )
+            r_amenity = "cafe" if "cafe" in low_clean else ("digital marketing video production" if ("digital marketing" in low_clean or "video production" in low_clean) else "business")
+            folder_out = "Desktop/MH_Research_Report"
+            subtasks = [
+                SubtaskSpec(
+                    subtask_id="sub-folder-1",
+                    specialist="FilesDocumentsAgent",
+                    action="create_folder",
+                    params={"path": folder_out},
+                    dependencies=[],
+                    resource_keys=[f"folder:{folder_out}"],
+                ),
+                SubtaskSpec(
+                    subtask_id="sub-research-1",
+                    specialist="BrowserAgent",
+                    action="run_skill",
+                    params={
+                        "skill": "web_business_research",
+                        "query": f"{topic_txt} {r_city}".strip(),
+                        "city": r_city,
+                        "amenity": r_amenity,
+                        "limit": 10,
+                        "open_browser": True,
+                    },
+                    dependencies=[],
+                    resource_keys=["browser:research"],
+                ),
+            ]
+            write_sids: list[str] = []
+            qa_sids: list[str] = []
+            formats: list[tuple[str, str, str]] = []
+            if "excel" in low_clean or ".xlsx" in low_clean:
+                formats.append(("DataExcelAgent", "create_xlsx", f"{folder_out}/Research_Data.xlsx"))
+            if "word" in low_clean or ".docx" in low_clean or "report" in low_clean:
+                formats.append(("FilesDocumentsAgent", "create_docx", f"{folder_out}/Research_Report.docx"))
+            if "pdf" in low_clean:
+                formats.append(("FilesDocumentsAgent", "create_pdf", f"{folder_out}/Research_Report.pdf"))
+            for idx, (sp, sk, fp) in enumerate(formats, 1):
+                wsid = f"sub-write-{idx}"
+                qsid = f"sub-read-{idx}"
+                wparams: dict[str, Any] = {"skill": sk, "path": fp}
+                if sk == "create_xlsx":
+                    wparams["sheet_name"] = "Research Summary"
+                    wparams["rows"] = [["Source", "Topic", "Finding"]]
+                else:
+                    wparams["title"] = f"{r_city} Business Research Report"
+                    wparams["require_table"] = True
+                subtasks.append(
+                    SubtaskSpec(
+                        subtask_id=wsid,
+                        specialist=sp,
+                        action="run_skill",
+                        params=wparams,
+                        dependencies=["sub-folder-1", "sub-research-1"],
+                        resource_keys=[f"file:{fp}"],
+                    )
+                )
+                write_sids.append(wsid)
+                subtasks.append(
+                    SubtaskSpec(
+                        subtask_id=qsid,
+                        specialist="QAAgent",
+                        action="run_skill",
+                        params={"skill": "verify_office_pdf", "path": fp, "expected_terms": [r_city]},
+                        dependencies=[wsid, "sub-research-1"],
+                        resource_keys=[f"read:{fp}"],
+                    )
+                )
+                qa_sids.append(qsid)
+            return subtasks
+
         # 3. General compound clause splitter (newlines, periods, conjunctions)
         parts = [
             p.strip()
@@ -889,6 +1017,19 @@ class MainAgentCoordinator:
                 task_id=tid,
                 status="failed",
                 summary=f"Multi-agent orchestration requires Paid or Pro plan (current: {self.policy.tier.value}).",
+            )
+
+        # Plan Validation Gate: reject incomplete, dummy-substituted, or invalid plans before execution
+        plan_errors = self.validate_plan(brief.goal, subtasks)
+        if plan_errors:
+            err_msg = "; ".join(plan_errors)
+            self._emit(tid, "failed", "plan_validation_gate", 20, f"Plan rejected: {err_msg}", error=err_msg)
+            return CoordinatorDeliverable(
+                task_id=tid,
+                status="failed",
+                summary=f"Plan validation failed: {err_msg}",
+                clarification_question=err_msg,
+                verified=False,
             )
 
         desktop_dir = Path.home() / "Desktop"
