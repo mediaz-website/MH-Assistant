@@ -4106,39 +4106,8 @@ class MHDesktopWindow(QMainWindow):
         dlg.exec()
 
     def _install_mobile_app(self) -> None:
-        """Install latest Android APK via USB ADB if connected, or open Mobile Update / QR dialog."""
-        candidates = [
-            Path(r"C:\Antigravity projects\mh-computer-assistant\apps\android\build\outputs\flutter-apk\app-release.apk"),
-            Path(r"C:\Antigravity projects\mh-computer-assistant\release\MH-Computer-Assistant-v1.0.0\Android\MH-Computer-Assistant-Android.apk"),
-            Path(r"C:\Antigravity projects\mh-computer-assistant\apps\android\build\outputs\flutter-apk\app-debug.apk"),
-        ]
-        apk_path = next((p for p in candidates if p.exists()), None)
-        adb_msg = ""
-        if apk_path is not None:
-            try:
-                proc = subprocess.run(["adb", "devices"], capture_output=True, text=True, timeout=4)
-                lines = [ln.strip() for ln in proc.stdout.splitlines()[1:] if ln.strip() and "\tdevice" in ln]
-                if lines:
-                    inst = subprocess.run(["adb", "install", "-r", str(apk_path)], capture_output=True, text=True, timeout=45)
-                    if inst.returncode == 0:
-                        QMessageBox.information(
-                            self,
-                            "Mobile App Installed",
-                            f"Latest MH Assistant APK installed on connected Android device:\n{apk_path.name}",
-                        )
-                        return
-                    adb_msg = f"\nADB output: {inst.stderr.strip() or inst.stdout.strip()}"
-            except Exception:
-                pass
-        # Fallback: show MobileUpdateDialog (QR + LAN download link http://<ip>:8765/api/app-update.apk)
-        if apk_path is not None:
-            MobileUpdateDialog(self).exec()
-        else:
-            QMessageBox.information(
-                self,
-                "Install Mobile App",
-                f"Latest APK URL (open on your Android phone):\nhttp://{get_lan_ip()}:8765/api/app-update.apk{adb_msg}",
-            )
+        """Open QR & Link dialog to scan/download/install the latest Android APK."""
+        MobileInstallDialog(self).exec()
 
     def cycle_theme(self) -> str:
         try:
@@ -4210,6 +4179,147 @@ class MHDesktopWindow(QMainWindow):
                 "MH Assistant",
                 "Running in background tray. Double-click tray icon to reopen.",
             )
+
+
+class MobileInstallDialog(QDialog):
+    """QR Code + Copyable/Clickable Link dialog to install latest Mobile APK on phone or laptop."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Install MH Assistant Mobile App")
+        self.resize(440, 500)
+        self._apk_url = f"http://{get_lan_ip()}:8765/api/app-update.apk"
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(12)
+
+        hdr = QLabel("📱 Install Latest Mobile App")
+        hdr.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hdr.setStyleSheet("font-size: 16px; font-weight: 800;")
+        lay.addWidget(hdr)
+
+        sub = QLabel("Phone ke camera se QR scan karein — app download & install ho jayega:")
+        sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        sub.setWordWrap(True)
+        sub.setObjectName("MutedLabel")
+        lay.addWidget(sub)
+
+        # QR Code preview
+        qr_wrap = QFrame()
+        qr_wrap.setStyleSheet("background: #FFFFFF; border-radius: 14px; padding: 10px;")
+        qrl = QVBoxLayout(qr_wrap)
+        qrl.setContentsMargins(10, 10, 10, 10)
+        self.qr_lbl = QLabel()
+        self.qr_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.qr_lbl.setFixedSize(210, 210)
+        try:
+            import io
+            import qrcode
+
+            img = qrcode.make(self._apk_url)
+            buf = io.BytesIO()
+            img.save(buf, format="PNG")
+            pix = QPixmap()
+            pix.loadFromData(buf.getvalue())
+            self.qr_lbl.setPixmap(
+                pix.scaled(210, 210, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            )
+        except Exception as exc:
+            self.qr_lbl.setText(f"QR unavailable:\n{exc}")
+            self.qr_lbl.setStyleSheet("color: #0F172A; font-size: 11px;")
+        qrl.addWidget(self.qr_lbl, 0, Qt.AlignmentFlag.AlignCenter)
+        lay.addWidget(qr_wrap, 0, Qt.AlignmentFlag.AlignCenter)
+
+        # Clickable link below QR (downloads APK to laptop) + Copy Link button
+        link_row = QHBoxLayout()
+        link_row.setSpacing(8)
+        self.link_btn = QPushButton(self._apk_url)
+        self.link_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.link_btn.setToolTip("Click to download latest APK on this laptop")
+        self.link_btn.setStyleSheet(
+            "QPushButton { background: transparent; border: none; color: #38BDF8; "
+            "text-decoration: underline; font-size: 12px; font-weight: 600; text-align: left; }"
+            "QPushButton:hover { color: #60A5FA; }"
+        )
+        self.link_btn.clicked.connect(self._download_on_laptop)
+
+        self.copy_btn = QPushButton("📋 Copy")
+        self.copy_btn.setObjectName("SecondaryBtn")
+        self.copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.copy_btn.clicked.connect(self._copy_link)
+
+        link_row.addWidget(self.link_btn, 1)
+        link_row.addWidget(self.copy_btn)
+        lay.addLayout(link_row)
+
+        self._status_lbl = QLabel("Link par click karke APK laptop par bhi download kar sakte hain.")
+        self._status_lbl.setWordWrap(True)
+        self._status_lbl.setObjectName("MutedLabel")
+        self._status_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lay.addWidget(self._status_lbl)
+
+        btn_row = QHBoxLayout()
+        adb_btn = QPushButton("📲 Install via USB (ADB)")
+        adb_btn.setObjectName("SecondaryBtn")
+        adb_btn.clicked.connect(self._install_via_adb)
+        close_btn = QPushButton("Close")
+        close_btn.setObjectName("PrimaryBtn")
+        close_btn.clicked.connect(self.accept)
+        btn_row.addWidget(adb_btn)
+        btn_row.addWidget(close_btn)
+        lay.addLayout(btn_row)
+
+    @staticmethod
+    def _find_local_apk() -> Path | None:
+        candidates = [
+            Path(r"C:\Antigravity projects\mh-computer-assistant\apps\android\build\outputs\flutter-apk\app-release.apk"),
+            Path(r"C:\Antigravity projects\mh-computer-assistant\release\MH-Computer-Assistant-v1.0.0\Android\MH-Computer-Assistant-Android.apk"),
+            Path(r"C:\Antigravity projects\mh-computer-assistant\apps\android\build\outputs\flutter-apk\app-debug.apk"),
+        ]
+        return next((p for p in candidates if p.exists()), None)
+
+    def _copy_link(self) -> None:
+        QApplication.clipboard().setText(self._apk_url)
+        self.copy_btn.setText("✓ Copied")
+        self._status_lbl.setText("APK link clipboard me copy ho gaya!")
+
+    def _download_on_laptop(self) -> None:
+        import shutil
+        import urllib.request
+
+        downloads_dir = Path.home() / "Downloads"
+        downloads_dir.mkdir(parents=True, exist_ok=True)
+        dest = downloads_dir / "MH-Computer-Assistant-Android.apk"
+        local_apk = self._find_local_apk()
+        try:
+            if local_apk is not None:
+                shutil.copy2(local_apk, dest)
+            else:
+                urllib.request.urlretrieve(self._apk_url, str(dest))
+            self._status_lbl.setText(f"✓ Downloaded to: {dest}")
+            QMessageBox.information(self, "APK Downloaded", f"Latest APK laptop par download ho gaya:\n{dest}")
+        except Exception as exc:
+            self._status_lbl.setText(f"Download failed: {exc}")
+
+    def _install_via_adb(self) -> None:
+        apk_path = self._find_local_apk()
+        if apk_path is None:
+            self._status_lbl.setText("Local APK file not found for ADB install.")
+            return
+        try:
+            proc = subprocess.run(["adb", "devices"], capture_output=True, text=True, timeout=4)
+            lines = [ln.strip() for ln in proc.stdout.splitlines()[1:] if ln.strip() and "\tdevice" in ln]
+            if not lines:
+                self._status_lbl.setText("No USB-connected Android device detected. Scan QR or use link instead.")
+                return
+            inst = subprocess.run(["adb", "install", "-r", str(apk_path)], capture_output=True, text=True, timeout=45)
+            if inst.returncode == 0:
+                self._status_lbl.setText(f"✓ Installed {apk_path.name} via USB ADB!")
+            else:
+                self._status_lbl.setText(inst.stderr.strip() or inst.stdout.strip() or "ADB install failed.")
+        except Exception as exc:
+            self._status_lbl.setText(f"ADB unavailable: {exc}")
 
 
 class HelpChatbotDialog(QDialog):

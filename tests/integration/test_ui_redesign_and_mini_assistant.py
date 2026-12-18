@@ -146,7 +146,7 @@ def test_desktop_ui_default_chat_landing_and_mini_wiring() -> None:
 def test_robot_wink_themes_short_names_and_chat_actions() -> None:
     from PySide6.QtWidgets import QApplication, QPushButton
     from mh_agent.chat_widget import ChatSectionWidget
-    from mh_agent.desktop_ui import HelpChatbotDialog
+    from mh_agent.desktop_ui import HelpChatbotDialog, MobileInstallDialog
     from mh_agent.figma_theme import (
         THEME_ORDER,
         get_agent_icon,
@@ -216,3 +216,19 @@ def test_robot_wink_themes_short_names_and_chat_actions() -> None:
     help_dlg._ask("Theme kaise change karein?")
     assert "Double-Click" in help_dlg._feed.toPlainText()
     help_dlg.close()
+
+    # 7. MobileInstallDialog QR + Copyable/Clickable Link + Robot-only Mini Assistant hover
+    mob_dlg = MobileInstallDialog()
+    assert mob_dlg.qr_lbl.pixmap() is not None and not mob_dlg.qr_lbl.pixmap().isNull()
+    assert "/api/app-update.apk" in mob_dlg.link_btn.text()
+    mob_dlg._copy_link()
+    assert app.clipboard().text() == mob_dlg._apk_url
+    mob_dlg.close()
+
+    mini2 = FloatingMiniAssistant()
+    mini2.set_collapsed(True, save=False)
+    assert mini2.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground) is True
+    assert mini2._pill_lbl.isHidden() is True
+    assert mini2._pill_open_btn.isHidden() is True
+    assert mini2._pill_robot.isHidden() is False
+    mini2.close()

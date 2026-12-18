@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QPoint, QRect, Qt, Signal
+from PySide6.QtCore import QPoint, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -186,6 +186,11 @@ class FloatingMiniAssistant(QWidget):
         self._drag_offset: QPoint | None = None
         self._collapsed = bool(self.pos_manager.data.get("collapsed", True))
         self._attachment_path: str = ""
+        self._hover_expanded: bool = False
+        self._hover_collapse_timer = QTimer(self)
+        self._hover_collapse_timer.setSingleShot(True)
+        self._hover_collapse_timer.setInterval(380)
+        self._hover_collapse_timer.timeout.connect(self._on_hover_collapse_timeout)
 
         self.setObjectName("FloatingMiniRoot")
         self.setWindowFlags(
@@ -193,43 +198,32 @@ class FloatingMiniAssistant(QWidget):
             | Qt.WindowType.Tool
             | Qt.WindowType.WindowStaysOnTopHint
         )
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setStyleSheet("QWidget#FloatingMiniRoot { background: transparent; border: none; }")
         self.setWindowOpacity(float(self.pos_manager.data.get("opacity", 0.97)))
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
-        # --- COLLAPSED 3D ROBOT PILL ---
+        # --- COLLAPSED: ONLY 3D ROBOT (transparent, zero white border) ---
         self._pill = QFrame(self)
-        self._pill.setStyleSheet(
-            "QFrame { background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #111622, stop:1 #1B2436); "
-            "border: 1px solid rgba(59,130,246,0.55); border-bottom: 3px solid #1E3A8A; border-radius: 26px; }"
-        )
+        self._pill.setStyleSheet("QFrame { background: transparent; border: none; }")
         pill_l = QHBoxLayout(self._pill)
-        pill_l.setContentsMargins(6, 3, 8, 3)
-        pill_l.setSpacing(6)
+        pill_l.setContentsMargins(2, 2, 2, 2)
+        pill_l.setSpacing(0)
         self._pill_robot = Robot3DWidget(compact=True, mini=True, parent=self._pill)
-        self._pill_robot.setFixedSize(44, 44)
+        self._pill_robot.setFixedSize(60, 60)
+        self._pill_robot.clicked.connect(lambda: (setattr(self, "_hover_expanded", False), self.set_collapsed(False)))
         self._pill_robot.double_clicked.connect(self.theme_cycle_requested.emit)
-        self._pill_dot = QLabel("●")
-        self._pill_dot.setStyleSheet("color: #10B981; font-size: 10px; border: none; background: transparent;")
-        self._pill_lbl = QLabel("MH AI")
-        self._pill_lbl.setStyleSheet("color: #F3F4F6; font-weight: 700; font-size: 12px; border: none; background: transparent;")
-        self._pill_open_btn = QPushButton("▲")
-        self._pill_open_btn.setFixedSize(26, 26)
-        self._pill_open_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._pill_open_btn.setToolTip("Expand Mini Assistant")
-        self._pill_open_btn.setStyleSheet(
-            "QPushButton { background: #2563EB; color: #FFF; border-radius: 13px; font-weight: 700; border: none; }"
-            "QPushButton:hover { background: #3B82F6; }"
-        )
-        self._pill_open_btn.clicked.connect(lambda: self.set_collapsed(False))
+        self._pill_dot = QLabel("●", self._pill)
+        self._pill_dot.hide()
+        self._pill_lbl = QLabel("MH AI", self._pill)
+        self._pill_lbl.hide()
+        self._pill_open_btn = QPushButton("▲", self._pill)
+        self._pill_open_btn.hide()
         pill_l.addWidget(self._pill_robot)
-        pill_l.addWidget(self._pill_dot)
-        pill_l.addWidget(self._pill_lbl)
-        pill_l.addWidget(self._pill_open_btn)
         outer.addWidget(self._pill)
 
         # --- EXPANDED PANEL ---
@@ -421,11 +415,7 @@ class FloatingMiniAssistant(QWidget):
             "emerald": ("#0A1A15", "#122922", "#091713", "#ECFDF5", "#10B981", "#06110E"),
         }.get(tid, ("#111622", "#1B2436", "#0D1119", "#F3F4F6", "#3B82F6", "#090C12"))
         p0, p1, panel_bg, fg, accent, feed_bg = palette
-        self._pill.setStyleSheet(
-            f"QFrame {{ background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 {p0}, stop:1 {p1}); "
-            f"border: 1px solid {accent}; border-bottom: 3px solid {accent}; border-radius: 26px; }}"
-        )
-        self._pill_lbl.setStyleSheet(f"color: {fg}; font-weight: 700; font-size: 12px; border: none; background: transparent;")
+        self._pill.setStyleSheet("QFrame { background: transparent; border: none; }")
         self._panel.setStyleSheet(f"QFrame {{ background: {panel_bg}; border: 1px solid {accent}; border-radius: 14px; }}")
         self._hdr_title.setStyleSheet(f"color: {fg}; font-weight: 700; font-size: 12px; border: none;")
         self._scroll.setStyleSheet(f"QScrollArea {{ border: 1px solid rgba(128,128,128,0.18); border-radius: 8px; background: {feed_bg}; }}")
@@ -459,13 +449,13 @@ class FloatingMiniAssistant(QWidget):
         self._pill.setVisible(self._collapsed)
         self._panel.setVisible(not self._collapsed)
         if self._collapsed:
-            self.setMinimumSize(156, 50)
-            self.setMaximumSize(240, 58)
+            self.setMinimumSize(64, 64)
+            self.setMaximumSize(74, 74)
             rect = WindowPositionManager.clamp_to_work_area(
                 int(self.pos_manager.data.get("x", -1)),
                 int(self.pos_manager.data.get("y", -1)),
-                172,
-                52,
+                66,
+                66,
             )
             self.setGeometry(rect)
         else:
@@ -498,6 +488,29 @@ class FloatingMiniAssistant(QWidget):
             self.hide_mini()
         else:
             self.show_mini()
+
+    def _on_hover_collapse_timeout(self) -> None:
+        if (
+            self._hover_expanded
+            and not self.underMouse()
+            and not self.input_box.hasFocus()
+            and not self.input_box.text().strip()
+            and not self._attachment_path
+        ):
+            self._hover_expanded = False
+            self.set_collapsed(True, save=False)
+
+    def enterEvent(self, event) -> None:  # type: ignore[override]
+        self._hover_collapse_timer.stop()
+        if self._collapsed:
+            self._hover_expanded = True
+            self.set_collapsed(False, save=False)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # type: ignore[override]
+        if self._hover_expanded:
+            self._hover_collapse_timer.start()
+        super().leaveEvent(event)
 
     def mousePressEvent(self, event) -> None:  # type: ignore[override]
         if event.button() == Qt.MouseButton.LeftButton:
