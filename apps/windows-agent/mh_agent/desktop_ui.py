@@ -4104,7 +4104,21 @@ class MHDesktopWindow(QMainWindow):
                 if hasattr(card, "stop_animation"):
                     card.stop_animation()
         for timer in self.findChildren(QTimer):
-            timer.stop()
+            try:
+                timer.stop()
+            except RuntimeError:
+                pass
+        if getattr(self, "mini_assistant", None) is not None:
+            for timer in self.mini_assistant.findChildren(QTimer):
+                try:
+                    timer.stop()
+                except RuntimeError:
+                    pass
+            try:
+                self.mini_assistant.hide()
+                self.mini_assistant.close()
+            except RuntimeError:
+                pass
         if hasattr(self, "_activation_server"):
             self._activation_server.close()
         self.stop_bridge()

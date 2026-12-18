@@ -1,0 +1,20 @@
+-- Rollback for 0002_super_admin_full.sql
+BEGIN;
+
+DROP TABLE IF EXISTS notifications CASCADE;
+DROP TABLE IF EXISTS learning_proposals CASCADE;
+DROP TABLE IF EXISTS usage_records CASCADE;
+DROP TABLE IF EXISTS model_providers CASCADE;
+DROP TABLE IF EXISTS knowledge_chunks CASCADE;
+DROP TABLE IF EXISTS knowledge_documents CASCADE;
+DROP TABLE IF EXISTS knowledge_bases CASCADE;
+DROP TABLE IF EXISTS workflows CASCADE;
+DROP TABLE IF EXISTS tools CASCADE;
+DROP TABLE IF EXISTS skills CASCADE;
+DROP TABLE IF EXISTS training_runs CASCADE;
+DROP TABLE IF EXISTS evaluation_datasets CASCADE;
+DROP TABLE IF EXISTS agent_training_examples CASCADE;
+DROP TABLE IF EXISTS agent_instructions CASCADE;
+DROP TABLE IF EXISTS admin_sessions CASCADE;
+
+COMMIT;

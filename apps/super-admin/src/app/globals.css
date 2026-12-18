@@ -1,0 +1,51 @@
+:root {
+  --bg: #07090d;
+  --surface: #0e121a;
+  --surface-2: #151b26;
+  --border: rgba(255, 255, 255, 0.08);
+  --text: #f3f4f6;
+  --muted: #94a3b8;
+  --accent: #3b82f6;
+  --ok: #10b981;
+  --warn: #f59e0b;
+  --err: #ef4444;
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; padding: 0; background: var(--bg); color: var(--text);
+  font-family: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-size: 13px;
+}
+a { color: #60a5fa; text-decoration: none; }
+button, input, textarea, select { font-family: inherit; font-size: 13px; }
+.btn {
+  background: var(--accent); color: #fff; border: 1px solid rgba(255,255,255,0.16);
+  border-radius: 8px; padding: 7px 14px; font-weight: 600; cursor: pointer;
+}
+.btn-sec {
+  background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
+  border-radius: 8px; padding: 7px 12px; font-weight: 600; cursor: pointer;
+}
+.btn-danger {
+  background: rgba(239,68,68,0.18); color: #fca5a5; border: 1px solid rgba(239,68,68,0.4);
+  border-radius: 8px; padding: 6px 10px; font-weight: 600; cursor: pointer;
+}
+.card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 12px; padding: 16px;
+}
+.input {
+  width: 100%; background: #0a0e16; color: var(--text);
+  border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+}
+.table { width: 100%; border-collapse: collapse; }
+.table th, .table td {
+  text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border);
+}
+.table th { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
+.badge {
+  display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
+}
+.badge-ok { background: rgba(16,185,129,0.16); color: #6ee7b7; }
+.badge-warn { background: rgba(245,158,11,0.16); color: #fcd34d; }
+.badge-err { background: rgba(239,68,68,0.16); color: #fca5a5; }

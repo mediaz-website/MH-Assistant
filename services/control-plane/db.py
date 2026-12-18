@@ -1,0 +1,400 @@
+"""Persistent SQLite-backed repository for MH Assistant Super Admin Control Plane.
+
+Provides durable storage across restarts for all Super Admin entities while keeping
+a clean adapter boundary for Supabase PostgreSQL (`migrations/0002_super_admin_full.sql`).
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from auth_mfa import RBAC_ROLES
+
+DEFAULT_AGENTS: tuple[tuple[str, str, str, str, int], ...] = (
+    ("AgenticAIManager", "Agentic AI Manager", "Central orchestrator & objective planner", "orchestrator", 100),
+    ("BrowserResearchAgent", "Browser & Web Research Agent", "Web research, navigation & public data collection", "research", 90),
+    ("ComputerOperatorAgent", "Windows Computer Operator Agent", "Desktop apps, UI actions, keyboard & mouse control", "operator", 95),
+    ("FilesDocumentsAgent", "Files & Documents Agent", "Folders, TXT, DOCX & PDF creation and reading", "documents", 85),
+    ("DataExcelAgent", "Data & Excel Agent", "Excel workbooks, formulas & structured tables", "data", 85),
+    ("MediaAgent", "Media & Creative Workflow Agent", "Audio, video & image workflows", "media", 70),
+    ("CodingAgent", "Coding & Software Engineering Agent", "Code authoring, debugging & git workflows", "coding", 80),
+    ("SystemAgent", "Windows System & Diagnostics Agent", "System diagnostics, processes & environment health", "system", 75),
+    ("KnowledgeManagementAgent", "Knowledge & Memory Agent", "Local memory & knowledge base retrieval", "knowledge", 80),
+    ("QAAgent", "Independent Quality Assurance Agent", "Independent output & deliverable verification", "qa", 95),
+    ("RecoveryAgent", "Failure Diagnosis & Recovery Agent", "Error diagnosis, strategy switching & retries", "recovery", 90),
+    ("APIIntegrationAgent", "API & Model Provider Integration Agent", "External APIs & multi-model routing", "integration", 75),
+    ("ScreenObserverAgent", "Screen Observer & Visual Feedback Agent", "Read-only permission-gated visual screen observer", "observer", 88),
+)
+
+
+class ControlPlaneDB:
+    """Thread-safe persistent SQLite store for all Control Plane entities."""
+
+    def __init__(self, db_path: Path | str = ":memory:") -> None:
+        self.db_path = str(db_path)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA foreign_keys = ON")
+        self._init_schema()
+        self._seed_defaults()
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    def _init_schema(self) -> None:
+        with self._lock:
+            self._conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS admin_roles (
+                    role_id TEXT PRIMARY KEY,
+                    display_name TEXT NOT NULL,
+                    permissions_json TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS admin_users (
+                    admin_user_id TEXT PRIMARY KEY,
+                    email TEXT UNIQUE NOT NULL,
+                    password_hash TEXT NOT NULL,
+                    role_id TEXT NOT NULL REFERENCES admin_roles(role_id),
+                    totp_secret TEXT NOT NULL DEFAULT '',
+                    mfa_enabled INTEGER NOT NULL DEFAULT 0,
+                    active INTEGER NOT NULL DEFAULT 1,
+                    failed_attempts INTEGER NOT NULL DEFAULT 0,
+                    locked_until REAL NOT NULL DEFAULT 0,
+                    created_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS admin_sessions (
+                    jti TEXT PRIMARY KEY,
+                    admin_user_id TEXT NOT NULL REFERENCES admin_users(admin_user_id) ON DELETE CASCADE,
+                    role_id TEXT NOT NULL,
+                    expires_at REAL NOT NULL,
+                    revoked_at REAL,
+                    created_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS revoked_tokens (
+                    jti TEXT PRIMARY KEY,
+                    revoked_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS tenants (
+                    tenant_id TEXT PRIMARY KEY,
+                    slug TEXT UNIQUE NOT NULL,
+                    name TEXT NOT NULL,
+                    plan_tier TEXT NOT NULL DEFAULT 'free_trial',
+                    status TEXT NOT NULL DEFAULT 'active',
+                    max_devices INTEGER NOT NULL DEFAULT 1,
+                    usage_limit_daily INTEGER NOT NULL DEFAULT 100,
+                    billing_json TEXT NOT NULL DEFAULT '{}',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS installations (
+                    installation_id TEXT PRIMARY KEY,
+                    tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
+                    device_id TEXT NOT NULL,
+                    platform TEXT NOT NULL,
+                    app_version TEXT NOT NULL,
+                    os_version TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'active',
+                    active_bundle_version TEXT NOT NULL DEFAULT '',
+                    last_seen REAL NOT NULL,
+                    created_at REAL NOT NULL,
+                    UNIQUE (tenant_id, device_id)
+                );
+                CREATE TABLE IF NOT EXISTS agent_definitions (
+                    agent_id TEXT PRIMARY KEY,
+                    agent_name TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    category TEXT NOT NULL DEFAULT 'specialist',
+                    priority INTEGER NOT NULL DEFAULT 50,
+                    is_system INTEGER NOT NULL DEFAULT 0,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    archived INTEGER NOT NULL DEFAULT 0,
+                    current_version TEXT NOT NULL DEFAULT '1.0.0',
+                    config_json TEXT NOT NULL DEFAULT '{}',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS agent_versions (
+                    version_id TEXT PRIMARY KEY,
+                    agent_id TEXT NOT NULL REFERENCES agent_definitions(agent_id),
+                    version TEXT NOT NULL,
+                    system_instructions TEXT NOT NULL DEFAULT '',
+                    allowed_permissions_json TEXT NOT NULL DEFAULT '[]',
+                    model_routing_json TEXT NOT NULL DEFAULT '{}',
+                    skills_json TEXT NOT NULL DEFAULT '[]',
+                    kb_ids_json TEXT NOT NULL DEFAULT '[]',
+                    workflow_id TEXT NOT NULL DEFAULT '',
+                    verification_rules_json TEXT NOT NULL DEFAULT '[]',
+                    status TEXT NOT NULL DEFAULT 'draft',
+                    eval_score REAL,
+                    published_at REAL,
+                    created_by TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL,
+                    UNIQUE (agent_id, version)
+                );
+                CREATE TABLE IF NOT EXISTS agent_training_examples (
+                    example_id TEXT PRIMARY KEY,
+                    agent_id TEXT NOT NULL REFERENCES agent_definitions(agent_id),
+                    user_request TEXT NOT NULL,
+                    expected_intent TEXT NOT NULL DEFAULT '',
+                    expected_plan TEXT NOT NULL DEFAULT '',
+                    expected_tools_json TEXT NOT NULL DEFAULT '[]',
+                    expected_output TEXT NOT NULL DEFAULT '',
+                    verification_criteria TEXT NOT NULL DEFAULT '',
+                    is_negative INTEGER NOT NULL DEFAULT 0,
+                    created_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS training_runs (
+                    run_id TEXT PRIMARY KEY,
+                    agent_id TEXT NOT NULL REFERENCES agent_definitions(agent_id),
+                    version TEXT NOT NULL,
+                    total_cases INTEGER NOT NULL,
+                    passed_cases INTEGER NOT NULL,
+                    score REAL NOT NULL,
+                    regressions_json TEXT NOT NULL DEFAULT '[]',
+                    metrics_json TEXT NOT NULL DEFAULT '{}',
+                    status TEXT NOT NULL,
+                    created_by TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS manager_config (
+                    config_id TEXT PRIMARY KEY,
+                    version TEXT NOT NULL,
+                    config_json TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'published',
+                    updated_by TEXT NOT NULL DEFAULT '',
+                    updated_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS knowledge_bases (
+                    kb_id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    scope TEXT NOT NULL,
+                    tenant_id TEXT,
+                    agent_id TEXT,
+                    description TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS knowledge_documents (
+                    doc_id TEXT PRIMARY KEY,
+                    kb_id TEXT NOT NULL REFERENCES knowledge_bases(kb_id) ON DELETE CASCADE,
+                    title TEXT NOT NULL,
+                    source_ref TEXT NOT NULL DEFAULT '',
+                    content_hash TEXT NOT NULL,
+                    version INTEGER NOT NULL DEFAULT 1,
+                    chunk_count INTEGER NOT NULL DEFAULT 0,
+                    created_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS knowledge_chunks (
+                    chunk_id TEXT PRIMARY KEY,
+                    doc_id TEXT NOT NULL REFERENCES knowledge_documents(doc_id) ON DELETE CASCADE,
+                    kb_id TEXT NOT NULL REFERENCES knowledge_bases(kb_id) ON DELETE CASCADE,
+                    content TEXT NOT NULL,
+                    embedding_json TEXT NOT NULL,
+                    created_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS skills (
+                    skill_id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    version TEXT NOT NULL DEFAULT '1.0.0',
+                    description TEXT NOT NULL DEFAULT '',
+                    agent_id TEXT NOT NULL DEFAULT '',
+                    permissions_json TEXT NOT NULL DEFAULT '[]',
+                    schema_json TEXT NOT NULL DEFAULT '{}',
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    updated_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS tools (
+                    tool_id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    allowlisted INTEGER NOT NULL DEFAULT 1,
+                    requires_approval INTEGER NOT NULL DEFAULT 0,
+                    min_plan TEXT NOT NULL DEFAULT 'free_trial',
+                    schema_json TEXT NOT NULL DEFAULT '{}',
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    updated_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS workflows (
+                    workflow_id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    version TEXT NOT NULL DEFAULT '1.0.0',
+                    agent_id TEXT NOT NULL DEFAULT '',
+                    nodes_json TEXT NOT NULL DEFAULT '[]',
+                    edges_json TEXT NOT NULL DEFAULT '[]',
+                    status TEXT NOT NULL DEFAULT 'draft',
+                    updated_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS feature_flags (
+                    flag_id TEXT PRIMARY KEY,
+                    flag_key TEXT NOT NULL,
+                    tenant_id TEXT NOT NULL DEFAULT 'global',
+                    enabled INTEGER NOT NULL DEFAULT 0,
+                    rollout_percent INTEGER NOT NULL DEFAULT 100,
+                    feature_type TEXT NOT NULL DEFAULT 'dynamic_config',
+                    min_plan TEXT NOT NULL DEFAULT 'free_trial',
+                    config_json TEXT NOT NULL DEFAULT '{}',
+                    updated_at REAL NOT NULL,
+                    UNIQUE (flag_key, tenant_id)
+                );
+                CREATE TABLE IF NOT EXISTS model_providers (
+                    provider_id TEXT PRIMARY KEY,
+                    display_name TEXT NOT NULL,
+                    model_id TEXT NOT NULL,
+                    priority INTEGER NOT NULL DEFAULT 1,
+                    fallback_provider TEXT NOT NULL DEFAULT '',
+                    encrypted_key_ref TEXT NOT NULL DEFAULT '',
+                    masked_key TEXT NOT NULL DEFAULT '',
+                    cost_per_1k REAL NOT NULL DEFAULT 0.0,
+                    rate_limit_rpm INTEGER NOT NULL DEFAULT 60,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    health_status TEXT NOT NULL DEFAULT 'healthy',
+                    updated_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS usage_records (
+                    record_id TEXT PRIMARY KEY,
+                    tenant_id TEXT,
+                    agent_id TEXT NOT NULL DEFAULT '',
+                    provider_id TEXT NOT NULL DEFAULT '',
+                    tokens_used INTEGER NOT NULL DEFAULT 0,
+                    cost_usd REAL NOT NULL DEFAULT 0.0,
+                    duration_ms REAL NOT NULL DEFAULT 0.0,
+                    success INTEGER NOT NULL DEFAULT 1,
+                    created_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS releases (
+                    release_id TEXT PRIMARY KEY,
+                    release_type TEXT NOT NULL,
+                    version TEXT NOT NULL,
+                    min_app_version TEXT NOT NULL DEFAULT '2.0.0',
+                    sha256 TEXT NOT NULL,
+                    signature_alg TEXT NOT NULL DEFAULT 'Ed25519',
+                    signature TEXT NOT NULL,
+                    payload_json TEXT NOT NULL DEFAULT '{}',
+                    status TEXT NOT NULL DEFAULT 'draft',
+                    created_by TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL,
+                    UNIQUE (release_type, version)
+                );
+                CREATE TABLE IF NOT EXISTS deployment_jobs (
+                    job_id TEXT PRIMARY KEY,
+                    release_id TEXT NOT NULL REFERENCES releases(release_id),
+                    tenant_id TEXT,
+                    target_scope TEXT NOT NULL DEFAULT 'global',
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    details_json TEXT NOT NULL DEFAULT '{}',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS learning_proposals (
+                    proposal_id TEXT PRIMARY KEY,
+                    agent_id TEXT NOT NULL,
+                    source_pattern TEXT NOT NULL,
+                    proposed_change TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending_review',
+                    reviewed_by TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS notifications (
+                    notif_id TEXT PRIMARY KEY,
+                    severity TEXT NOT NULL DEFAULT 'info',
+                    title TEXT NOT NULL,
+                    message TEXT NOT NULL,
+                    read INTEGER NOT NULL DEFAULT 0,
+                    created_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS audit_logs (
+                    log_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    actor_type TEXT NOT NULL,
+                    actor_id TEXT NOT NULL,
+                    tenant_id TEXT,
+                    action TEXT NOT NULL,
+                    resource_type TEXT NOT NULL,
+                    resource_id TEXT NOT NULL DEFAULT '',
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
+                    created_at REAL NOT NULL
+                );
+                """
+            )
+            self._conn.commit()
+
+    def _seed_defaults(self) -> None:
+        now = time.time()
+        with self._lock:
+            for rid, (label, perms) in RBAC_ROLES.items():
+                self._conn.execute(
+                    "INSERT OR IGNORE INTO admin_roles (role_id, display_name, permissions_json) VALUES (?, ?, ?)",
+                    (rid, label, json.dumps(perms)),
+                )
+            for aid, name, desc, cat, prio in DEFAULT_AGENTS:
+                self._conn.execute(
+                    """INSERT OR IGNORE INTO agent_definitions
+                    (agent_id, agent_name, description, category, priority, is_system, enabled, archived, current_version, config_json, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, 1, 1, 0, '1.0.0', '{}', ?, ?)""",
+                    (aid, name, desc, cat, prio, now, now),
+                )
+                self._conn.execute(
+                    """INSERT OR IGNORE INTO agent_versions
+                    (version_id, agent_id, version, system_instructions, status, published_at, created_by, created_at)
+                    VALUES (?, ?, '1.0.0', ?, 'published', ?, 'system', ?)""",
+                    (f"{aid}:1.0.0", aid, desc, now, now),
+                )
+            self._conn.execute(
+                """INSERT OR IGNORE INTO manager_config (config_id, version, config_json, status, updated_by, updated_at)
+                VALUES ('default', '1.0.0', ?, 'published', 'system', ?)""",
+                (
+                    json.dumps(
+                        {
+                            "confidence_threshold": 0.72,
+                            "parallel_execution": True,
+                            "deterministic_fast_path": True,
+                            "max_retries": 2,
+                            "require_qa_gate": True,
+                        }
+                    ),
+                    now,
+                ),
+            )
+            self._conn.commit()
+
+    def log_audit(
+        self,
+        *,
+        actor_type: str,
+        actor_id: str,
+        action: str,
+        resource_type: str,
+        resource_id: str = "",
+        tenant_id: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                """INSERT INTO audit_logs
+                (actor_type, actor_id, tenant_id, action, resource_type, resource_id, metadata_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (actor_type, actor_id, tenant_id, action, resource_type, resource_id, json.dumps(metadata or {}), time.time()),
+            )
+            self._conn.commit()
+            return int(cur.lastrowid or 0)
+
+    def execute(self, sql: str, params: tuple[Any, ...] = ()) -> sqlite3.Cursor:
+        with self._lock:
+            cur = self._conn.execute(sql, params)
+            self._conn.commit()
+            return cur
+
+    def fetchall(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+        with self._lock:
+            return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
+
+    def fetchone(self, sql: str, params: tuple[Any, ...] = ()) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(sql, params).fetchone()
+            return dict(row) if row is not None else None

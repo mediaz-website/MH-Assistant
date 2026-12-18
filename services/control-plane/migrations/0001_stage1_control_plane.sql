@@ -108,7 +108,7 @@ CREATE TABLE IF NOT EXISTS feature_flags (
     rollout_percent INTEGER NOT NULL DEFAULT 0 CHECK (rollout_percent BETWEEN 0 AND 100),
     config JSONB NOT NULL DEFAULT '{}'::jsonb,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE (flag_key, tenant_id)
+    UNIQUE NULLS NOT DISTINCT (flag_key, tenant_id)
 );
 
 -- 6. Releases & Deployment Jobs (Signed OTA + Intelligence Bundles)
@@ -180,7 +180,7 @@ $$;
 -- Super Admin full-control policies on global tables
 CREATE POLICY admin_roles_super ON admin_roles FOR ALL USING (public.mh_is_super_admin()) WITH CHECK (public.mh_is_super_admin());
 CREATE POLICY admin_users_super ON admin_users FOR ALL USING (public.mh_is_super_admin()) WITH CHECK (public.mh_is_super_admin());
-CREATE POLICY agent_defs_read ON agent_definitions FOR SELECT USING (TRUE);
+CREATE POLICY agent_defs_read ON agent_definitions FOR SELECT USING (public.mh_is_super_admin() OR public.mh_current_tenant_id() IS NOT NULL);
 CREATE POLICY agent_defs_write ON agent_definitions FOR ALL USING (public.mh_is_super_admin()) WITH CHECK (public.mh_is_super_admin());
 CREATE POLICY agent_vers_read ON agent_versions FOR SELECT USING (status = 'published' OR public.mh_is_super_admin());
 CREATE POLICY agent_vers_write ON agent_versions FOR ALL USING (public.mh_is_super_admin()) WITH CHECK (public.mh_is_super_admin());
@@ -214,8 +214,8 @@ CREATE POLICY deployment_jobs_iso ON deployment_jobs FOR SELECT
 CREATE POLICY deployment_jobs_write ON deployment_jobs FOR ALL
   USING (public.mh_is_super_admin()) WITH CHECK (public.mh_is_super_admin());
 
--- Immutable audit logs (insert allowed; no update/delete even for regular users)
+-- Immutable audit logs (insert restricted to authenticated super admin or matching tenant; no update/delete)
 CREATE POLICY audit_logs_read ON audit_logs FOR SELECT USING (public.mh_is_super_admin());
-CREATE POLICY audit_logs_insert ON audit_logs FOR INSERT WITH CHECK (TRUE);
+CREATE POLICY audit_logs_insert ON audit_logs FOR INSERT WITH CHECK (public.mh_is_super_admin() OR tenant_id = public.mh_current_tenant_id());
 
 COMMIT;

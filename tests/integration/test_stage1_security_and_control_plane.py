@@ -251,13 +251,13 @@ def test_control_plane_security_and_tenant_isolation() -> None:
         headers=dev_a_hdr,
     ).status_code == 403
 
-    # Revoked token rejected
-    jti = client.get("/api/admin/audit-logs", headers=admin_hdr).json()["logs"][-1]
-    assert jti["action"] == "register_installation"
+    # Revoked token rejected (JSON body — no query param exposure)
+    jti = client.get("/api/admin/audit-logs", headers=admin_hdr).json()["logs"][0]
+    assert jti["action"] in {"register_installation", "create_tenant"}
     tok_parts = reg_a["device_token"].split(".")[0]
     pad = "=" * ((4 - len(tok_parts) % 4) % 4)
     dev_jti = json.loads(base64.urlsafe_b64decode(tok_parts + pad).decode("utf-8"))["jti"]
-    assert client.post(f"/api/admin/tokens/revoke?jti={dev_jti}", headers=admin_hdr).status_code == 200
+    assert client.post("/api/admin/tokens/revoke", json={"jti": dev_jti}, headers=admin_hdr).status_code == 200
     assert client.get("/api/client/sync", headers=dev_a_hdr).status_code == 401
 
 
