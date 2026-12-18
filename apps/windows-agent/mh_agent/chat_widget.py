@@ -629,19 +629,23 @@ class ChatSectionWidget(QWidget):
         self.refresh_providers()
 
         self._plan_toggle_btn = QPushButton("📋 Task Details")
+        self._plan_toggle_btn.setObjectName("Mh3DBtn")
         self._plan_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._plan_toggle_btn.setStyleSheet(
-            "QPushButton { background: rgba(255,255,255,0.05); color: #CBD5E1; border: 1px solid rgba(255,255,255,0.12); border-radius: 7px; padding: 3px 9px; font-size: 10px; font-weight: 600; }"
-            "QPushButton:hover { border-color: #38BDF8; color: #FFFFFF; }"
+            "QPushButton { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #202634, stop:1 #161B26); color: #E5E7EB; border: 1px solid rgba(255,255,255,0.13); border-bottom: 2px solid #0B0E14; border-radius: 8px; padding: 4px 10px; font-size: 10px; font-weight: 600; }"
+            "QPushButton:hover { border-color: #60A5FA; color: #FFFFFF; }"
+            "QPushButton:pressed { padding-top: 5px; border-bottom-width: 1px; }"
         )
         self._plan_toggle_btn.clicked.connect(self._toggle_plan_panel)
         ab_top.addWidget(self._plan_toggle_btn)
 
         self._memory_btn = QPushButton("🧠 Memory")
+        self._memory_btn.setObjectName("Mh3DBtn")
         self._memory_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._memory_btn.setStyleSheet(
-            "QPushButton { background: rgba(56,189,248,0.12); color: #7DD3FC; border: 1px solid rgba(56,189,248,0.32); border-radius: 7px; padding: 3px 9px; font-size: 10px; font-weight: 600; }"
-            "QPushButton:hover { border-color: #38BDF8; color: #FFFFFF; }"
+            "QPushButton { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #1B293E, stop:1 #131E2E); color: #93C5FD; border: 1px solid rgba(59,130,246,0.35); border-bottom: 2px solid #0F172A; border-radius: 8px; padding: 4px 10px; font-size: 10px; font-weight: 600; }"
+            "QPushButton:hover { border-color: #60A5FA; color: #FFFFFF; }"
+            "QPushButton:pressed { padding-top: 5px; border-bottom-width: 1px; }"
         )
         self._memory_btn.clicked.connect(self.memory_manage_requested.emit)
         ab_top.addWidget(self._memory_btn)
@@ -740,26 +744,31 @@ class ChatSectionWidget(QWidget):
         comp_l.addWidget(self.input_box, 1)
 
         self.mic_btn = QPushButton("🎤")
+        self.mic_btn.setObjectName("Mh3DBtn")
         self.mic_btn.setFixedSize(36, 36)
         self.mic_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.mic_btn.setToolTip("Start / Stop Voice Input")
         self.mic_btn.setStyleSheet(
-            "QPushButton { background: rgba(255,255,255,0.06); color: #E2E8F0; border: 1px solid rgba(255,255,255,0.14); border-radius: 18px; font-size: 15px; }"
-            "QPushButton:hover { background: rgba(56,189,248,0.20); border-color: #38BDF8; }"
+            "QPushButton { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #232A38, stop:1 #161B25); color: #E5E7EB; border: 1px solid rgba(255,255,255,0.15); border-bottom: 3px solid #0B0E14; border-radius: 18px; font-size: 15px; }"
+            "QPushButton:hover { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #2C3547, stop:1 #1D2432); border-color: #60A5FA; }"
+            "QPushButton:pressed { padding-top: 2px; border-bottom-width: 1px; }"
         )
         self.mic_btn.clicked.connect(self.mic_requested.emit)
         comp_l.addWidget(self.mic_btn)
 
         self.send_btn = QPushButton("Ask AI  →")
+        self.send_btn.setObjectName("PrimaryBtn")
         self.send_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.send_btn.setStyleSheet(
             "QPushButton {"
-            "  background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #0EA5E9, stop:0.5 #3B82F6, stop:1 #7C3AED);"
-            "  color: #FFFFFF; border: none; border-radius: 18px; padding: 8px 18px; font-weight: 700; font-size: 12px;"
+            "  background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #3B82F6, stop:1 #2563EB);"
+            "  color: #FFFFFF; border: 1px solid rgba(147,197,253,0.45); border-bottom: 3px solid #1E40AF; border-radius: 18px; padding: 8px 18px; font-weight: 700; font-size: 12px;"
             "}"
             "QPushButton:hover {"
-            "  background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #38BDF8, stop:0.5 #60A5FA, stop:1 #8B5CF6);"
+            "  background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #60A5FA, stop:1 #3B82F6);"
             "}"
+            "QPushButton:pressed { background: #1D4ED8; border-bottom-width: 1px; padding-top: 10px; }"
+            "QPushButton:disabled { background: #1E2430; color: #6B7280; border-bottom-width: 1px; }"
         )
         self.send_btn.clicked.connect(self._emit_send)
         comp_l.addWidget(self.send_btn)
@@ -976,8 +985,16 @@ class ChatSectionWidget(QWidget):
         btn_row = QHBoxLayout()
         btn_app = QPushButton("Approve", card)
         btn_den = QPushButton("Deny", card)
-        btn_app.setStyleSheet("background:#10B981; color:#0B0F17; font-weight:700; padding:6px 12px; border-radius:6px;")
-        btn_den.setStyleSheet("background:#EF4444; color:#FFF; font-weight:700; padding:6px 12px; border-radius:6px;")
+        btn_app.setStyleSheet(
+            "QPushButton { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #10B981, stop:1 #059669); color:#07130F; font-weight:700; padding:6px 14px; border:1px solid #34D399; border-bottom:3px solid #065F46; border-radius:8px; }"
+            "QPushButton:pressed { padding-top:8px; border-bottom-width:1px; }"
+            "QPushButton:disabled { background:#1F2937; color:#6B7280; border-color:#374151; border-bottom-width:1px; }"
+        )
+        btn_den.setStyleSheet(
+            "QPushButton { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #EF4444, stop:1 #DC2626); color:#FFF; font-weight:700; padding:6px 14px; border:1px solid #F87171; border-bottom:3px solid #7F1D1D; border-radius:8px; }"
+            "QPushButton:pressed { padding-top:8px; border-bottom-width:1px; }"
+            "QPushButton:disabled { background:#1F2937; color:#6B7280; border-color:#374151; border-bottom-width:1px; }"
+        )
         status_lbl = QLabel("", card)
         status_lbl.setStyleSheet("color:#9CA3AF; font-size:11px;")
 
@@ -1021,7 +1038,12 @@ class ChatSectionWidget(QWidget):
         body.setWordWrap(True)
         body.setStyleSheet("color:#E5E7EB; font-size:12px;")
         btn = QPushButton("Continue / Retry", card)
-        btn.setStyleSheet("background:#2563EB; color:#FFF; font-weight:700; padding:6px 14px; border-radius:6px;")
+        btn.setObjectName("PrimaryBtn")
+        btn.setStyleSheet(
+            "QPushButton { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #3B82F6, stop:1 #2563EB); color:#FFF; font-weight:700; padding:7px 14px; border:1px solid #60A5FA; border-bottom:3px solid #1E40AF; border-radius:8px; }"
+            "QPushButton:pressed { padding-top:9px; border-bottom-width:1px; }"
+            "QPushButton:disabled { background:#1F2937; color:#6B7280; border-bottom-width:1px; }"
+        )
         btn.clicked.connect(lambda: (btn.setEnabled(False), callable(on_continue) and on_continue()))
         lay.addWidget(hdr)
         lay.addWidget(body)
