@@ -186,6 +186,21 @@ class OperatorDatabase:
                     decided_by TEXT NOT NULL DEFAULT 'user',
                     created_at REAL NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS agentic_decisions (
+                    task_id TEXT PRIMARY KEY,
+                    command TEXT NOT NULL,
+                    intent_type TEXT NOT NULL,
+                    research_used INTEGER NOT NULL DEFAULT 0,
+                    research_sources_json TEXT NOT NULL DEFAULT '[]',
+                    model_provider TEXT NOT NULL DEFAULT '',
+                    model_id TEXT NOT NULL DEFAULT '',
+                    model_tier TEXT NOT NULL DEFAULT '',
+                    selected_tools_json TEXT NOT NULL DEFAULT '[]',
+                    assigned_agents_json TEXT NOT NULL DEFAULT '[]',
+                    verification_status TEXT NOT NULL DEFAULT 'pending',
+                    created_at REAL NOT NULL
+                );
                 """
             )
             conn.execute(
@@ -722,6 +737,60 @@ class OperatorDatabase:
                 """,
                 (approval_id, task_id, action, reason, risk_level, decision, decided_by, time.time()),
             )
+
+    def record_agentic_decision(
+        self,
+        *,
+        task_id: str,
+        command: str,
+        intent_type: str,
+        research_used: bool = False,
+        research_sources: list[str] | None = None,
+        model_provider: str = "",
+        model_id: str = "",
+        model_tier: str = "",
+        selected_tools: list[str] | None = None,
+        assigned_agents: list[str] | None = None,
+        verification_status: str = "pending",
+    ) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO agentic_decisions
+                    (task_id, command, intent_type, research_used, research_sources_json, model_provider, model_id, model_tier, selected_tools_json, assigned_agents_json, verification_status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(task_id),
+                    str(command)[:500],
+                    str(intent_type),
+                    1 if research_used else 0,
+                    json.dumps(research_sources or []),
+                    str(model_provider),
+                    str(model_id),
+                    str(model_tier),
+                    json.dumps(selected_tools or []),
+                    json.dumps(assigned_agents or []),
+                    str(verification_status),
+                    time.time(),
+                ),
+            )
+
+    def list_agentic_decisions(self, limit: int = 50) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM agentic_decisions ORDER BY created_at DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["research_used"] = bool(d.get("research_used"))
+            d["research_sources"] = json.loads(d.pop("research_sources_json", "[]") or "[]")
+            d["selected_tools"] = json.loads(d.pop("selected_tools_json", "[]") or "[]")
+            d["assigned_agents"] = json.loads(d.pop("assigned_agents_json", "[]") or "[]")
+            out.append(d)
+        return out
 
 
 _SHARED_DB: OperatorDatabase | None = None

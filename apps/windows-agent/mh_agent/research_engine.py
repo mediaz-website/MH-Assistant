@@ -114,3 +114,30 @@ class AutonomousResearchEngine:
         except Exception:
             pass
         return findings
+
+    def save_workflow_knowledge(self, *, title: str, summary: str, source_ref: str = "verified_workflow") -> bool:
+        """Persist verified reusable workflow findings to the SOP Knowledge Base."""
+        if self.kb is None or not hasattr(self.kb, "db"):
+            return False
+        try:
+            import uuid as _uuid
+
+            doc_id = f"doc-wf-{_uuid.uuid4().hex[:8]}"
+            clean_sum = sanitize_untrusted_text(summary, max_len=4000)
+            if not clean_sum:
+                return False
+            self.kb.db.upsert_kb_document(
+                doc_id=doc_id,
+                kb_id="kb-sops",
+                title=title[:120],
+                source_type="workflow",
+                source_ref=source_ref,
+                mime_type="text/plain",
+                size_bytes=len(clean_sum.encode("utf-8")),
+                status="indexed",
+                tags=["workflow", "verified"],
+            )
+            self.kb.db.replace_kb_chunks(doc_id, "kb-sops", [{"content": clean_sum, "source_ref": source_ref}])
+            return True
+        except Exception:
+            return False

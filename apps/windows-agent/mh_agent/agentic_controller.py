@@ -1,0 +1,249 @@
+"""Central Agentic Intelligence Controller unifying Desktop UI, Voice, and HTTP/WS execution."""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+from .capability_registry import CapabilityRegistry
+from .hybrid_engine import HybridExecutionEngine, HybridTaskState, RouteKind
+from .language_translator import format_human_reply, translate_and_normalize
+from .model_router import MultiModelRouter
+from .multi_agent import CoordinatorDeliverable, MainAgentCoordinator
+from .persistence import OperatorDatabase, get_operator_db
+
+
+@dataclass
+class AgenticResult:
+    task_id: str
+    status: str
+    verified: bool
+    human_reply: str
+    summary: str
+    intent_type: str
+    style: str
+    normalized_english: str
+    files_created: list[str] = field(default_factory=list)
+    specialists_used: list[str] = field(default_factory=list)
+    model_provider: str = ""
+    model_id: str = ""
+    model_tier: str = ""
+    research_used: bool = False
+    research_sources: list[str] = field(default_factory=list)
+    clarification_question: str = ""
+
+
+class CentralAgenticController:
+    """Single source of truth orchestrating UNDERSTAND -> RESEARCH -> PLAN -> EXECUTE -> VERIFY -> DELIVER."""
+
+    def __init__(
+        self,
+        *,
+        coordinator: MainAgentCoordinator,
+        hybrid_engine: HybridExecutionEngine,
+        db: OperatorDatabase | None = None,
+        allowed_providers: set[str] | None = None,
+    ) -> None:
+        self.coordinator = coordinator
+        self.hybrid_engine = hybrid_engine
+        self.db = db or get_operator_db()
+        self.capability_registry: CapabilityRegistry = coordinator.capability_registry
+        self.model_router = MultiModelRouter(db=self.db, allowed_providers=allowed_providers)
+
+    async def handle_objective(
+        self,
+        user_text: str,
+        *,
+        task_id: str | None = None,
+        source: str = "desktop_ui",
+        allow_web_research: bool = True,
+        preferred_provider: str | None = None,
+        context: dict[str, Any] | None = None,
+    ) -> AgenticResult:
+        tid = task_id or f"ag-{int(time.time() * 1000)}"
+        tr = translate_and_normalize(user_text)
+        q_exec = tr.normalized_english or user_text.strip()
+
+        selected_tools = self.capability_registry.select_tools_for_goal(q_exec)
+        model_spec = self.model_router.select_model(q_exec, preferred_provider=preferred_provider)
+
+        # 1. Deterministic simple local command first (no unnecessary multi-agent or AI research)
+        planned = self.coordinator.decompose_goal(q_exec)
+        decision = self.hybrid_engine.router.classify(q_exec, language_mode=tr.style.title())
+        has_structured_deliverables = any(
+            s.action in {"create_folder", "file_write", "run_skill"} for s in planned
+        )
+        if decision.route == RouteKind.DIRECT_LOCAL and not has_structured_deliverables:
+            ctx = await self.hybrid_engine.submit_and_run(q_exec)
+            ok = ctx.state == HybridTaskState.COMPLETED
+            reply = format_human_reply(
+                style=tr.style,
+                status="verified" if ok else ctx.state.value,
+                summary=ctx.error or "Done",
+                error=ctx.error,
+            )
+            self._persist_decision(
+                task_id=ctx.task_id,
+                command=user_text,
+                intent_type="direct_local",
+                model_provider="local_deterministic",
+                model_id="command_router",
+                model_tier="lightweight",
+                selected_tools=[getattr(decision, "action", None) or (decision.steps[0].action if getattr(decision, "steps", None) else "local")],
+                assigned_agents=["ComputerOperatorAgent"],
+                verification_status="verified" if ok else ctx.state.value,
+            )
+            return AgenticResult(
+                task_id=ctx.task_id,
+                status=ctx.state.value,
+                verified=ok,
+                human_reply=reply,
+                summary=ctx.error or ctx.state.value,
+                intent_type="direct_local",
+                style=tr.style,
+                normalized_english=q_exec,
+                specialists_used=["ComputerOperatorAgent"],
+                model_provider="local_deterministic",
+                model_id="command_router",
+                model_tier="lightweight",
+            )
+
+        # 2. Structured multi-step decomposition (only when real deliverables/research steps exist)
+        if planned and has_structured_deliverables:
+            deliv: CoordinatorDeliverable = await self.coordinator.execute_objective(
+                q_exec,
+                task_id=tid,
+                context={**(context or {}), "allow_web_research": allow_web_research},
+                subtasks=planned,
+            )
+            created_files = [
+                str(h.data.get("path") or h.data.get("created"))
+                for h in deliv.handoffs
+                if h.status == "completed" and isinstance(h.data, dict) and (h.data.get("path") or h.data.get("created"))
+            ]
+            reply = format_human_reply(
+                style=tr.style,
+                status="verified" if deliv.verified else deliv.status,
+                summary=deliv.summary,
+                files_created=created_files,
+                error="" if deliv.verified else deliv.summary,
+                clarification_question=deliv.clarification_question,
+            )
+            self._persist_decision(
+                task_id=deliv.task_id,
+                command=user_text,
+                intent_type="multi_agent_planned",
+                research_used=any(s.specialist == "BrowserAgent" for s in planned),
+                research_sources=[],
+                model_provider="local_deterministic",
+                model_id="smart_decomposer",
+                model_tier="lightweight",
+                selected_tools=selected_tools,
+                assigned_agents=deliv.specialists_used,
+                verification_status="verified" if deliv.verified else deliv.status,
+            )
+            return AgenticResult(
+                task_id=deliv.task_id,
+                status=deliv.status,
+                verified=deliv.verified,
+                human_reply=reply,
+                summary=deliv.summary,
+                intent_type="multi_agent_planned",
+                style=tr.style,
+                normalized_english=q_exec,
+                files_created=created_files,
+                specialists_used=deliv.specialists_used,
+                model_provider="local_deterministic",
+                model_id="smart_decomposer",
+                model_tier="lightweight",
+                research_used=any(s.specialist == "BrowserAgent" for s in planned),
+                clarification_question=deliv.clarification_question,
+            )
+
+        # 3. Unfamiliar / Research / Knowledge-Gap Task -> KB first, then public web
+        dossier = self.coordinator.research_engine.investigate(q_exec, allow_web=allow_web_research)
+        sources = [str(r.get("source") or "") for r in dossier.researched_facts if r.get("source")]
+        if dossier.known_facts or dossier.researched_facts:
+            deliv = await self.coordinator.execute_objective(
+                q_exec,
+                task_id=tid,
+                context={**(context or {}), "allow_web_research": allow_web_research},
+                subtasks=[],
+            )
+            reply = format_human_reply(
+                style=tr.style,
+                status="verified" if deliv.verified else deliv.status,
+                summary=deliv.summary,
+            )
+            self._persist_decision(
+                task_id=deliv.task_id,
+                command=user_text,
+                intent_type="research_resolved",
+                research_used=True,
+                research_sources=sources,
+                model_provider=model_spec.provider,
+                model_id=model_spec.model_id,
+                model_tier=model_spec.tier,
+                selected_tools=selected_tools or ["research_engine"],
+                assigned_agents=deliv.specialists_used,
+                verification_status="verified" if deliv.verified else deliv.status,
+            )
+            return AgenticResult(
+                task_id=deliv.task_id,
+                status=deliv.status,
+                verified=deliv.verified,
+                human_reply=reply,
+                summary=deliv.summary,
+                intent_type="research_resolved",
+                style=tr.style,
+                normalized_english=q_exec,
+                specialists_used=deliv.specialists_used,
+                model_provider=model_spec.provider,
+                model_id=model_spec.model_id,
+                model_tier=model_spec.tier,
+                research_used=True,
+                research_sources=sources,
+            )
+
+        # 4. Fallback to HybridExecutionEngine (AI planning + local execution)
+        ctx = await self.hybrid_engine.submit_and_run(q_exec)
+        ok = ctx.state == HybridTaskState.COMPLETED
+        reply = format_human_reply(
+            style=tr.style,
+            status="verified" if ok else ctx.state.value,
+            summary=ctx.error or "Done",
+            error=ctx.error,
+        )
+        self._persist_decision(
+            task_id=ctx.task_id,
+            command=user_text,
+            intent_type="hybrid_ai_fallback",
+            research_used=False,
+            model_provider=model_spec.provider,
+            model_id=model_spec.model_id,
+            model_tier=model_spec.tier,
+            selected_tools=selected_tools,
+            assigned_agents=["MainAgent"],
+            verification_status="verified" if ok else ctx.state.value,
+        )
+        return AgenticResult(
+            task_id=ctx.task_id,
+            status=ctx.state.value,
+            verified=ok,
+            human_reply=reply,
+            summary=ctx.error or ctx.state.value,
+            intent_type="hybrid_ai_fallback",
+            style=tr.style,
+            normalized_english=q_exec,
+            specialists_used=["MainAgent"],
+            model_provider=model_spec.provider,
+            model_id=model_spec.model_id,
+            model_tier=model_spec.tier,
+        )
+
+    def _persist_decision(self, **kwargs: Any) -> None:
+        try:
+            self.db.record_agentic_decision(**kwargs)
+        except Exception:
+            pass

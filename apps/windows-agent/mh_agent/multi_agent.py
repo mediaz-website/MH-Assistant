@@ -103,6 +103,16 @@ SPECIALIST_PROFILES: dict[str, SpecialistProfile] = {
         scope="Failed step diagnosis, safe retry and specialist reassignment",
         allowed_tools=("system_status", "list_windows", "file_list", "file_read", "run_skill"),
     ),
+    "APIIntegrationAgent": SpecialistProfile(
+        name="APIIntegrationAgent",
+        scope="External API discovery, schema validation and authenticated API execution",
+        allowed_tools=("web_fetch", "run_skill", "system_status"),
+    ),
+    "KnowledgeManagementAgent": SpecialistProfile(
+        name="KnowledgeManagementAgent",
+        scope="Personal Knowledge Base search, indexing and reusable workflow capture",
+        allowed_tools=("file_read", "file_list", "run_skill"),
+    ),
 }
 
 SPECIALIST_ALIASES: dict[str, str] = {
@@ -802,11 +812,18 @@ class MainAgentCoordinator:
         self._emit(tid, "pending", "receive_task", 5, f"Task received: {brief.goal}")
         if not subtasks:
             # Unknown-task research: check Personal Knowledge Base & public docs before asking user
-            dossier = self.research_engine.investigate(brief.goal, allow_web=False)
+            allow_web = bool((brief.context or {}).get("allow_web_research", True))
+            dossier = self.research_engine.investigate(brief.goal, allow_web=allow_web)
             if dossier.known_facts or dossier.researched_facts:
                 facts_txt = "\n".join(
                     dossier.known_facts[:3] + [f"{r['source']}: {r['summary']}" for r in dossier.researched_facts[:2]]
                 )
+                if dossier.researched_facts:
+                    self.research_engine.save_workflow_knowledge(
+                        title=f"Research: {brief.goal[:60]}",
+                        summary=facts_txt,
+                        source_ref=str(dossier.researched_facts[0].get("source") or "external_research"),
+                    )
                 self._emit(tid, "completed", "research_knowledge", 100, facts_txt)
                 return CoordinatorDeliverable(
                     task_id=tid,

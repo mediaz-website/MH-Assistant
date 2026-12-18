@@ -1368,6 +1368,12 @@ def build_live_host_app(
     app.state.hybrid_engine = hybrid_engine
     app.state.correction_engine = correction_engine
     app.state.main_coordinator = main_coordinator
+    from .agentic_controller import CentralAgenticController
+    agentic_controller = CentralAgenticController(
+        coordinator=main_coordinator,
+        hybrid_engine=hybrid_engine,
+    )
+    app.state.agentic_controller = agentic_controller
 
     def _build_artifact_from_ctx(ctx: Any) -> StructuredTaskResult:
         files_created: list[str] = []
@@ -1566,52 +1572,41 @@ def build_live_host_app(
         transcript = str(payload.get("transcript") or "").strip()
         if not transcript:
             raise HTTPException(status_code=400, detail="Missing transcript.")
-        from .language_translator import format_human_reply, translate_and_normalize
-        tr = translate_and_normalize(transcript)
         req_id = str(payload.get("request_id") or f"voice-{int(time.time() * 1000)}")
-        planned = main_coordinator.decompose_goal(tr.normalized_english)
-        if planned:
-            deliv = await main_coordinator.execute_objective(
-                tr.normalized_english,
-                task_id=req_id,
-                subtasks=planned,
-            )
-            created_files = [
-                str(h.data.get("path") or h.data.get("created"))
-                for h in deliv.handoffs
-                if h.status == "completed" and isinstance(h.data, dict) and (h.data.get("path") or h.data.get("created"))
-            ]
-            spoken = format_human_reply(
-                style=tr.style,
-                status="verified" if deliv.verified else deliv.status,
-                files_created=created_files,
-                error="" if deliv.verified else deliv.summary,
-            )
-            return {
-                "task_id": deliv.task_id,
-                "status": deliv.status,
-                "verified": deliv.verified,
-                "spoken_response": spoken,
-                "reply_lang": "hi-IN" if tr.style == "hindi" else "en-IN",
-                "style": tr.style,
-                "normalized_english": tr.normalized_english,
-                "files_created": created_files,
-            }
-        ctx = await hybrid_engine.execute(tr.normalized_english, source="voice_http")
-        spoken = format_human_reply(
-            style=tr.style,
-            status="verified" if ctx.state.value == "completed" else ctx.state.value,
-            error=ctx.error,
+        res = await agentic_controller.handle_objective(
+            transcript,
+            task_id=req_id,
+            source="voice_http",
+            allow_web_research=bool(payload.get("allow_web_research", True)),
+            preferred_provider=payload.get("preferred_provider"),
         )
         return {
-            "task_id": ctx.task_id,
-            "status": ctx.state.value,
-            "verified": ctx.state.value == "completed",
-            "spoken_response": spoken,
-            "reply_lang": "hi-IN" if tr.style == "hindi" else "en-IN",
-            "style": tr.style,
-            "normalized_english": tr.normalized_english,
-            "files_created": [],
+            "task_id": res.task_id,
+            "status": res.status,
+            "verified": res.verified,
+            "spoken_response": res.human_reply,
+            "reply_lang": "hi-IN" if res.style == "hindi" else "en-IN",
+            "style": res.style,
+            "normalized_english": res.normalized_english,
+            "files_created": res.files_created,
+            "intent_type": res.intent_type,
+            "model_provider": res.model_provider,
+            "model_id": res.model_id,
+            "research_used": res.research_used,
+        }
+
+    @app.get("/api/agentic/decisions")
+    async def list_agentic_decisions(
+        limit: int = 50,
+        x_device_id: str | None = Header(default=None),
+        x_device_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if not verify_or_enroll(x_device_id or "", x_device_token or ""):
+            raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
+        from .persistence import get_operator_db
+        return {
+            "decisions": get_operator_db().list_agentic_decisions(limit=limit),
+            "provider_health": agentic_controller.model_router.provider_health(),
         }
 
     @app.get("/api/remote/audit")

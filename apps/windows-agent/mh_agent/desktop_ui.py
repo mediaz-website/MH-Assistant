@@ -2956,6 +2956,13 @@ class MHDesktopWindow(QMainWindow):
                                 task_manager=task_mgr,
                                 memory_engine=mem_eng,
                             )
+                        from .agentic_controller import CentralAgenticController
+                        if not hasattr(self, "_agentic_controller") or self._agentic_controller is None:
+                            self._agentic_controller = CentralAgenticController(
+                                coordinator=self._main_coordinator,
+                                hybrid_engine=hybrid,
+                                db=op_db,
+                            )
 
                         decomposed = self._main_coordinator.decompose_goal(q_exec)
                         if len(decomposed) > 1:

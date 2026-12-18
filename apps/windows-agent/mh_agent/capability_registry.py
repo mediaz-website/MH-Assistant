@@ -12,12 +12,14 @@ from typing import Any
 @dataclass(frozen=True)
 class CapabilityEntry:
     name: str
-    category: str  # ai_provider | local_tool | browser | office | computer_control | integration
+    category: str  # ai_provider | local_tool | browser | office | computer_control | integration | shell | network
     available: bool
     description: str
     required_inputs: list[str] = field(default_factory=list)
     permission_scope: str = "safe"
     cost_tier: str = "free"
+    execution_method: str = "python_api"
+    health_status: str = "healthy"
     limitations: str = ""
 
 
@@ -158,6 +160,36 @@ class CapabilityRegistry:
                 permission_scope="desktop_screen",
                 cost_tier="free",
             ),
+            CapabilityEntry(
+                name="windows_shell",
+                category="shell",
+                available=shutil.which("powershell") is not None or shutil.which("cmd") is not None,
+                description="PowerShell, CMD, and Python deterministic execution",
+                required_inputs=["command"],
+                permission_scope="system_shell",
+                cost_tier="free",
+                execution_method="subprocess",
+            ),
+            CapabilityEntry(
+                name="installed_apps",
+                category="local_tool",
+                available=self._check_installed_apps_count() > 0,
+                description=f"Installed Windows applications discovery ({self._check_installed_apps_count()} detected)",
+                required_inputs=["app_name"],
+                permission_scope="desktop_app",
+                cost_tier="free",
+                execution_method="win_registry_startmenu",
+            ),
+            CapabilityEntry(
+                name="network_connectivity",
+                category="network",
+                available=self._check_network_reachable(),
+                description="Outbound internet/API connectivity",
+                required_inputs=[],
+                permission_scope="network",
+                cost_tier="free",
+                execution_method="tcp_socket",
+            ),
         ]
         return {
             "capabilities": [
@@ -169,6 +201,9 @@ class CapabilityRegistry:
                     "required_inputs": e.required_inputs,
                     "permission_scope": e.permission_scope,
                     "cost_tier": e.cost_tier,
+                    "execution_method": e.execution_method,
+                    "health_status": "healthy" if e.available else "unavailable",
+                    "limitations": e.limitations,
                 }
                 for e in entries
             ],
@@ -176,6 +211,25 @@ class CapabilityRegistry:
             "available_count": sum(1 for e in entries if e.available),
             "total_count": len(entries),
         }
+
+    @staticmethod
+    def _check_installed_apps_count() -> int:
+        try:
+            from .apps_discovery import discover_installed_apps
+
+            return len(discover_installed_apps())
+        except Exception:
+            return 0
+
+    @staticmethod
+    def _check_network_reachable() -> bool:
+        import socket
+
+        try:
+            with socket.create_connection(("1.1.1.1", 443), timeout=1.5):
+                return True
+        except Exception:
+            return False
 
     def select_tools_for_goal(self, goal: str) -> list[str]:
         low = (goal or "").lower()
