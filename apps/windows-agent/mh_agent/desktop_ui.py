@@ -1265,6 +1265,7 @@ class MHDesktopWindow(QMainWindow):
         self.user_stop_btn = QPushButton("⏹ Stop")
         self.user_stop_btn.setObjectName("DangerBtn")
         self.user_stop_btn.clicked.connect(self._stop_all_ai_activity)
+        self.user_stop_btn.hide()
         v_row.addWidget(self.user_mute_btn)
         v_row.addWidget(self.user_stop_btn)
         sr.addLayout(v_row)
@@ -2536,6 +2537,7 @@ class MHDesktopWindow(QMainWindow):
         if hasattr(self, "user_voice_orb"):
             self.user_voice_orb.set_state("idle")
             self.user_voice_state_lbl.setText("Stopped • Tap Voice Orb to talk again")
+        self._set_stop_button_visible(False)
 
     def _toggle_live_voice_mode(self) -> None:
         if self._user_mic_muted:
@@ -2570,6 +2572,7 @@ class MHDesktopWindow(QMainWindow):
         if hasattr(self, "user_voice_orb"):
             self.user_voice_orb.set_state("speaking")
             self.user_voice_state_lbl.setText("Speaking... (Tap Orb or Stop to interrupt)")
+        self._set_stop_button_visible(True)
         gender = self.user_ai_chat.selected_voice_gender() if hasattr(self, "user_ai_chat") else "female"
         from .neural_tts import spawn_neural_playback
 
@@ -2620,6 +2623,7 @@ class MHDesktopWindow(QMainWindow):
         if hasattr(self, "user_voice_orb"):
             self.user_voice_orb.set_state("listening")
             self.user_voice_state_lbl.setText("Listening... Speak naturally")
+        self._set_stop_button_visible(True)
 
         class _ListenWorker(QThread):
             heard = Signal(str)
@@ -2654,6 +2658,11 @@ class MHDesktopWindow(QMainWindow):
         self._listen_worker.heard.connect(_on_heard)
         self._listen_worker.start()
 
+    def _set_stop_button_visible(self, active: bool) -> None:
+        """Show the Stop button only while a task or voice process is actively running."""
+        if hasattr(self, "user_stop_btn"):
+            self.user_stop_btn.setVisible(bool(active))
+
     def _stop_all_ai_activity(self) -> None:
         """Stop voice/TTS, listening, and cancel any running AI task or coordinator."""
         self._stop_speaking()
@@ -2673,6 +2682,7 @@ class MHDesktopWindow(QMainWindow):
         self._cancel_active_ai_agent()
         if hasattr(self, "user_ai_chat"):
             self.user_ai_chat._clear_processing()
+        self._set_stop_button_visible(False)
 
     def _cancel_active_ai_agent(self) -> None:
         ag = getattr(self, "_active_desktop_agent", None)
@@ -2922,6 +2932,7 @@ class MHDesktopWindow(QMainWindow):
         if hasattr(self, "user_voice_orb"):
             self.user_voice_orb.set_state("thinking")
             self.user_voice_state_lbl.setText("Thinking...")
+        self._set_stop_button_visible(True)
 
         selected_provider = self.user_ai_chat.selected_provider() if hasattr(self, "user_ai_chat") else "auto"
         selected_model = self.user_ai_chat.selected_model() if hasattr(self, "user_ai_chat") else "openai/gpt-oss-120b"
@@ -3285,6 +3296,9 @@ class MHDesktopWindow(QMainWindow):
             elif hasattr(self, "user_voice_orb"):
                 self.user_voice_orb.set_state("idle")
                 self.user_voice_state_lbl.setText("Tap Voice Orb for Live Chat")
+                self._set_stop_button_visible(False)
+            else:
+                self._set_stop_button_visible(False)
 
         self._user_ai_worker.done.connect(_on_reply)
         self._user_ai_worker.start()
@@ -3932,14 +3946,17 @@ class MHDesktopWindow(QMainWindow):
                         self._append_user_chat_msg("user", f"[Mobile] {text}")
                         if hasattr(self, "user_voice_orb"):
                             self.user_voice_orb.set_state("thinking")
+                        self._set_stop_button_visible(True)
                     elif kind == "progress" and hasattr(self, "user_voice_state_lbl"):
                         self.user_voice_state_lbl.setText(stage or text)
+                        self._set_stop_button_visible(True)
                     elif kind == "ai_reply" and text:
                         self._append_user_chat_msg("ai", text)
                         if hasattr(self, "user_voice_orb"):
                             self.user_voice_orb.set_state("idle")
                         if hasattr(self, "user_voice_state_lbl"):
                             self.user_voice_state_lbl.setText(stage or "Completed")
+                        self._set_stop_button_visible(False)
                 break
             except Exception:
                 continue

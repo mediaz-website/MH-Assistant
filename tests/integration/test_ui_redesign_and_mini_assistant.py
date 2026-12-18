@@ -232,3 +232,17 @@ def test_robot_wink_themes_short_names_and_chat_actions() -> None:
     assert mini2._pill_open_btn.isHidden() is True
     assert mini2._pill_robot.isHidden() is False
     mini2.close()
+
+    # 8. Stop button hidden when idle, visible when active, hidden again on stop
+    from mh_agent.desktop_ui import MHDesktopWindow
+
+    win = MHDesktopWindow(start_bridge_on_init=False, skip_os_hooks=True)
+    try:
+        assert win.user_stop_btn.isHidden() is True
+        win._set_stop_button_visible(True)
+        assert win.user_stop_btn.isHidden() is False
+        win._stop_all_ai_activity()
+        assert win.user_stop_btn.isHidden() is True
+    finally:
+        win.shutdown()
+        win.close()
