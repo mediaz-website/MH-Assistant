@@ -217,6 +217,7 @@ SHORT_AGENT_NAMES: dict[str, str] = {
     "QAAgent": "QA Check",
     "RecoveryAgent": "Recovery",
     "APIIntegrationAgent": "API Tools",
+    "ScreenObserverAgent": "Observer",
 }
 
 AGENT_ICONS: dict[str, str] = {
@@ -231,6 +232,7 @@ AGENT_ICONS: dict[str, str] = {
     "QAAgent": "✅",
     "RecoveryAgent": "🔧",
     "APIIntegrationAgent": "🔌",
+    "ScreenObserverAgent": "👁",
 }
 
 

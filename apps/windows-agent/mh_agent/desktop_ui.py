@@ -1603,6 +1603,9 @@ class MHDesktopWindow(QMainWindow):
         self.mini_assistant.expand_main_requested.connect(self._expand_from_mini)
         self.mini_assistant.mic_requested.connect(self._voice_user_ai)
         self.mini_assistant.theme_cycle_requested.connect(self.cycle_theme)
+        self._screen_observer_agent = self._ui_agent_registry.get("ScreenObserverAgent")
+        self._last_observer_error_key = ""
+        self.mini_assistant.observer_toggled.connect(self._on_observer_toggled)
         self.mini_assistant.visibility_changed.connect(
             lambda vis: hasattr(self, "top_mini_btn") and self.top_mini_btn.setText("✨ Mini: On" if vis else "✨ Mini: Off")
         )
@@ -3961,8 +3964,46 @@ class MHDesktopWindow(QMainWindow):
             except Exception:
                 continue
 
+    def _on_observer_toggled(self, enabled: bool) -> None:
+        ag = getattr(self, "_screen_observer_agent", None)
+        if ag is not None and hasattr(ag, "set_permission"):
+            ag.set_permission(bool(enabled), reason="mini_assistant_toggle")
+        if hasattr(self, "mini_assistant"):
+            if enabled:
+                snap = ag.observer_engine.observe(force=True, run_ocr=False) if ag is not None else None
+                self.mini_assistant.update_observer_status(
+                    enabled=True,
+                    active_app=snap.active_window.app_name if snap else "",
+                    state=snap.screen_state if snap else "idle",
+                )
+                self.mini_assistant.add_message("ai", "👁 Screen Observer ON — active window & errors monitoring (in-memory only, no disk screenshots).")
+            else:
+                self._last_observer_error_key = ""
+                self.mini_assistant.update_observer_status(enabled=False)
+                self.mini_assistant.add_message("ai", "👁 Screen Observer OFF — observation stopped.")
+
     def _refresh_status(self) -> None:
         self._sync_operator_feed()
+        # Throttled ScreenObserverAgent status sync for Mini Assistant (only when permission ON)
+        ag = getattr(self, "_screen_observer_agent", None)
+        if ag is not None and ag.is_permitted() and hasattr(self, "mini_assistant"):
+            try:
+                snap = ag.observer_engine.observe(force=False, run_ocr=False)
+                err_txt = ""
+                if snap.detected_errors:
+                    err_txt = str(snap.detected_errors[0].get("title") or "Dialog detected")
+                    ekey = f"{snap.active_window.hwnd}:{err_txt}"
+                    if ekey != getattr(self, "_last_observer_error_key", ""):
+                        self._last_observer_error_key = ekey
+                        self.mini_assistant.add_message("ai", f"👁 Observer detected {snap.screen_state}: {err_txt}")
+                self.mini_assistant.update_observer_status(
+                    enabled=True,
+                    active_app=snap.active_window.app_name,
+                    state=snap.screen_state,
+                    error_text=err_txt,
+                )
+            except Exception:
+                pass
         if not self._bridge_thread or not self._bridge_thread.service:
             return
         st = self._bridge_thread.service.status()

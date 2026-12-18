@@ -56,6 +56,7 @@ def test_agent_registry_all_11_specialists_and_routing(tmp_path: Path, monkeypat
         "QAAgent",
         "RecoveryAgent",
         "APIIntegrationAgent",
+        "ScreenObserverAgent",
     }
     assert expected == ids
 
@@ -135,7 +136,7 @@ def test_live_host_modular_agent_apis(monkeypatch: pytest.MonkeyPatch) -> None:
     assert client.get("/api/agents").status_code == 401
     r_ag = client.get("/api/agents", headers=headers)
     assert r_ag.status_code == 200
-    assert len(r_ag.json()["agents"]) == 11
+    assert len(r_ag.json()["agents"]) == 12
 
     r_st = client.get("/api/agents/BrowserResearchAgent/status", headers=headers)
     assert r_st.status_code == 200 and r_st.json()["agent_id"] == "BrowserResearchAgent"

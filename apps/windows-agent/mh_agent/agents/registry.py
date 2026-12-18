@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from .base import AgentTaskRequest, BaseAgent
+from .screen_observer import ScreenObserverAgent
 from .specialists import (
     APIIntegrationAgent,
     BrowserResearchAgent,
@@ -102,6 +103,7 @@ class AgentRegistry:
             QAAgent(local_engine),
             RecoveryAgent(local_engine),
             APIIntegrationAgent(local_engine, model_router=model_router, capability_registry=capability_registry),
+            ScreenObserverAgent(local_engine),
         ):
             reg.register(ag)
         return reg

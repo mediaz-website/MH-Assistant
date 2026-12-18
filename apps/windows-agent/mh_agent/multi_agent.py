@@ -252,6 +252,7 @@ class MainAgentCoordinator:
         )
         self.skill_registry = ModularSkillRegistry(db=_coord_db)
         self.message_bus = AgentMessageBus(db=_coord_db)
+        self.observer_agent = self.agent_registry.get("ScreenObserverAgent")
         self._cancel_ids: set[str] = set()
         self.workers: dict[str, SpecialistWorker] = {
             name: SpecialistWorker(prof, local_engine)
@@ -260,6 +261,33 @@ class MainAgentCoordinator:
 
     def cancel(self, task_id: str) -> None:
         self._cancel_ids.add(task_id)
+
+    def observe_and_feedback(
+        self,
+        task_id: str,
+        *,
+        before_snapshot: Any = None,
+        expected_app: str = "",
+        expected_text: str = "",
+        run_ocr: bool = False,
+    ) -> dict[str, Any]:
+        """Run ScreenObserverAgent → ComputerOperatorAgent → QAAgent feedback over MessageBus."""
+        obs = getattr(self, "observer_agent", None)
+        if obs is None or not obs.is_permitted():
+            return {
+                "current_screen_state": "permission_denied",
+                "expected_vs_actual": {"verified": False},
+                "recommended_next_action": "Enable Screen Observer permission first.",
+                "error": "Screen observation permission is OFF.",
+            }
+        return obs.verify_after_action(
+            self.message_bus,
+            task_id,
+            before_snapshot,
+            expected_app=expected_app,
+            expected_text=expected_text,
+            run_ocr=run_ocr,
+        )
         self._emit(task_id, "cancelled", "cancel", 100, "Task cancelled by user.")
 
     def _emit(

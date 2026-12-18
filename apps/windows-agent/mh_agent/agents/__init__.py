@@ -3,6 +3,7 @@
 from .base import AgentMessage, AgentTaskRequest, AgentTaskResponse, BaseAgent
 from .message_bus import AgentMessageBus
 from .registry import AgentRegistry
+from .screen_observer import ScreenObserverAgent
 from .skill_registry import AgentSkillSpec, ModularSkillRegistry
 from .specialists import (
     APIIntegrationAgent,
@@ -37,5 +38,6 @@ __all__ = [
     "ModularSkillRegistry",
     "QAAgent",
     "RecoveryAgent",
+    "ScreenObserverAgent",
     "SystemAgent",
 ]

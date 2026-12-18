@@ -39,8 +39,8 @@ def test_agent_selector_and_unavailable_state(tmp_path: Path) -> None:
     reg.get("MediaAgent").availability = False  # type: ignore[union-attr]
 
     sel = AgentSelectorWidget(reg)
-    # 1 Manager (auto) + 11 specialists = 12
-    assert sel.count() == 12
+    # 1 Manager (auto) + 12 specialists = 13
+    assert sel.count() == 13
     assert sel.selected_agent_id() == "auto"
 
     idx_media = sel.findData("MediaAgent")
@@ -97,7 +97,7 @@ def test_agent_center_and_task_monitor_views(tmp_path: Path) -> None:
     })
 
     ac = AgentCenterView(reg, db)
-    assert ac._grid.count() == 11
+    assert ac._grid.count() == 12
 
     tmv = TaskMonitorView(db)
     assert tmv._list.count() == 1

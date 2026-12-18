@@ -145,6 +145,7 @@ class AgentSelectorWidget(QComboBox):
                 ("QAAgent", "QA Check"),
                 ("RecoveryAgent", "Recovery"),
                 ("APIIntegrationAgent", "API Tools"),
+                ("ScreenObserverAgent", "Observer"),
             ]
             for aid, label in fallback_agents:
                 self.addItem(f"● {label}", aid)
@@ -173,6 +174,7 @@ class FloatingMiniAssistant(QWidget):
     mic_requested = Signal()
     visibility_changed = Signal(bool)
     theme_cycle_requested = Signal()
+    observer_toggled = Signal(bool)
 
     def __init__(
         self,
@@ -278,6 +280,29 @@ class FloatingMiniAssistant(QWidget):
         ag_row.addWidget(self.agent_selector, 1)
         ag_row.addWidget(self.screen_ctx_chk)
         pv.addLayout(ag_row)
+
+        # Screen Observer Permission & Live Status Bar (OFF by default)
+        obs_row = QHBoxLayout()
+        obs_row.setSpacing(6)
+        self.observer_chk = QCheckBox("👁 Observer")
+        self.observer_chk.setChecked(False)
+        self.observer_chk.setToolTip(
+            "Explicit permission toggle: Allow ScreenObserverAgent to observe active window & errors "
+            "(read-only; no screenshots saved to disk; secure/UAC screens blocked)."
+        )
+        self.observer_chk.setStyleSheet("color: #93C5FD; font-size: 10px; font-weight: 700; border: none;")
+        self.observer_chk.toggled.connect(self.observer_toggled.emit)
+        self._observer_status_lbl = QLabel("Permission: OFF")
+        self._observer_status_lbl.setStyleSheet(
+            "background: rgba(148,163,184,0.14); color: #94A3B8; border-radius: 6px; "
+            "padding: 2px 6px; font-size: 10px; font-weight: 600; border: none;"
+        )
+        self._observer_app_lbl = QLabel("Active: —")
+        self._observer_app_lbl.setStyleSheet("color: #64748B; font-size: 10px; border: none;")
+        obs_row.addWidget(self.observer_chk)
+        obs_row.addWidget(self._observer_status_lbl)
+        obs_row.addWidget(self._observer_app_lbl, 1)
+        pv.addLayout(obs_row)
 
         # Live Progress Banner
         self._live_lbl = QLabel("Idle — Ready for command")
@@ -447,6 +472,47 @@ class FloatingMiniAssistant(QWidget):
             self._pill_dot.setStyleSheet("color: #10B981; font-size: 10px; border: none; background: transparent;")
             self._pill_robot.set_state("idle")
             self._hdr_robot.set_state("idle")
+
+    def update_observer_status(
+        self,
+        *,
+        enabled: bool,
+        active_app: str = "",
+        state: str = "",
+        error_text: str = "",
+    ) -> None:
+        """Update Screen Observer permission badge, active app & error state in Mini Assistant."""
+        if not enabled:
+            self._observer_status_lbl.setText("Permission: OFF")
+            self._observer_status_lbl.setStyleSheet(
+                "background: rgba(148,163,184,0.14); color: #94A3B8; border-radius: 6px; "
+                "padding: 2px 6px; font-size: 10px; font-weight: 600; border: none;"
+            )
+            self._observer_app_lbl.setText("Active: —")
+            return
+
+        if state == "secure_blocked":
+            self._observer_status_lbl.setText("UAC Blocked")
+            self._observer_status_lbl.setStyleSheet(
+                "background: rgba(245,158,11,0.18); color: #FCD34D; border-radius: 6px; "
+                "padding: 2px 6px; font-size: 10px; font-weight: 700; border: none;"
+            )
+        elif state == "error_dialog":
+            self._observer_status_lbl.setText("Error Detected")
+            self._observer_status_lbl.setStyleSheet(
+                "background: rgba(239,68,68,0.18); color: #FCA5A5; border-radius: 6px; "
+                "padding: 2px 6px; font-size: 10px; font-weight: 700; border: none;"
+            )
+        else:
+            self._observer_status_lbl.setText("● Observing")
+            self._observer_status_lbl.setStyleSheet(
+                "background: rgba(16,185,129,0.16); color: #6EE7B7; border-radius: 6px; "
+                "padding: 2px 6px; font-size: 10px; font-weight: 700; border: none;"
+            )
+        short_app = (active_app or "Desktop")[:22]
+        self._observer_app_lbl.setText(f"Active: {short_app}")
+        if error_text:
+            self._live_lbl.setText(f"👁 Observer: {error_text}")
 
     def set_collapsed(self, collapsed: bool, *, save: bool = True) -> None:
         self._collapsed = bool(collapsed)
