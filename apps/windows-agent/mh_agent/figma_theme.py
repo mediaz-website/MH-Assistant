@@ -219,6 +219,30 @@ SHORT_AGENT_NAMES: dict[str, str] = {
     "APIIntegrationAgent": "API Tools",
 }
 
+AGENT_ICONS: dict[str, str] = {
+    "BrowserResearchAgent": "🌐",
+    "ComputerOperatorAgent": "🖥️",
+    "FilesDocumentsAgent": "📄",
+    "DataExcelAgent": "📊",
+    "MediaAgent": "🎬",
+    "CodingAgent": "💻",
+    "SystemAgent": "⚙️",
+    "KnowledgeManagementAgent": "🧠",
+    "QAAgent": "✅",
+    "RecoveryAgent": "🔧",
+    "APIIntegrationAgent": "🔌",
+}
+
+
+def get_agent_icon(agent_id: str) -> str:
+    """Return a compact role icon for a specialist agent."""
+    return AGENT_ICONS.get(str(agent_id or "").strip(), "🤖")
+
+
+def is_light_theme(theme_id: str) -> bool:
+    """Return True when the active theme has a light background."""
+    return str(theme_id or "dark").strip().lower() == "light"
+
 
 def get_short_agent_name(agent_id: str, fallback: str = "") -> str:
     """Return a concise human-friendly agent label without altering agent_id."""

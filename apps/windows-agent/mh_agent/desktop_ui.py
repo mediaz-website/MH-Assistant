@@ -81,8 +81,10 @@ from .figma_theme import (
     FIGMA_DARK_QSS,
     THEME_LABELS,
     THEME_ORDER,
+    get_agent_icon,
     get_short_agent_name,
     get_theme_qss,
+    is_light_theme,
 )
 from .pc_remote_dialog import RemotePcControlDialog
 from .robot_widget import Robot3DWidget
@@ -697,30 +699,11 @@ class MHDesktopWindow(QMainWindow):
 
         brand_row = QHBoxLayout()
         brand_row.setSpacing(10)
-        logo_path = _resolve_logo_path()
-        if logo_path is not None and logo_path.suffix.lower() == ".png":
-            lbl_logo = QLabel()
-            lbl_logo.setFixedSize(36, 36)
-            lbl_logo.setPixmap(
-                QPixmap(str(logo_path)).scaled(
-                    36, 36, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
-                )
-            )
-            logo_widget: QWidget = lbl_logo
-        elif logo_path is not None:
-            logo_widget = QSvgWidget(str(logo_path))
-            logo_widget.setFixedSize(36, 36)
-        else:
-            badge = QLabel("MH")
-            badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            badge.setFixedSize(36, 36)
-            badge.setStyleSheet(
-                "background:#2563EB; color:#FFF; border-radius:10px; font-weight:800; font-size:14px;"
-            )
-            logo_widget = badge
-        logo_widget.setCursor(Qt.CursorShape.PointingHandCursor)
-        logo_widget.mousePressEvent = self._on_logo_clicked  # type: ignore[method-assign]
-        brand_row.addWidget(logo_widget)
+        self.sidebar_robot = Robot3DWidget(compact=True, mini=True, parent=sidebar)
+        self.sidebar_robot.setFixedSize(42, 42)
+        self.sidebar_robot.double_clicked.connect(self.cycle_theme)
+        self.sidebar_robot.clicked.connect(lambda: self._on_logo_clicked(None))
+        brand_row.addWidget(self.sidebar_robot)
 
         cms_cfg = {"app_title": "MH ASSISTANT"}
         brand_col = QVBoxLayout()
@@ -768,17 +751,23 @@ class MHDesktopWindow(QMainWindow):
             "QMenu::item:selected { background: rgba(56,189,248,0.22); }"
         )
         menu_items = [
+            ("🏠  Dashboard", lambda: self._switch_page(0)),
             ("🤖  AI Operator", lambda: self._switch_page(1)),
+            ("＋  New Chat", lambda: (self._new_user_ai_chat(), self._switch_page(1))),
+            ("💬  Toggle Chats Sidebar", self._toggle_left_sidebar),
+            ("🎛️  Toggle Operator Panel", self._toggle_operator_panel),
             ("🧠  Agent Center", lambda: self._switch_page(7)),
             ("📊  Tasks & Activity", lambda: self._switch_page(8)),
-            ("🏠  Dashboard", lambda: self._switch_page(0)),
             ("🖥️  Remote & Files", lambda: self._switch_page(2)),
             ("🧩  Tools & Automation", lambda: self._switch_page(3)),
             ("🛡️  Activity & Security", lambda: self._switch_page(4)),
             ("⚙️  Settings", lambda: self._switch_page(5)),
             ("📚  Learning & Knowledge", lambda: self._switch_page(6)),
             ("✨  Toggle Mini Assistant", self._toggle_mini_assistant),
+            ("🎨  Switch Theme", self.cycle_theme),
+            ("📱  Install Mobile App", self._install_mobile_app),
             ("🧬  Memory & Learning", self._open_memory_dialog),
+            ("💬  Help Chatbot", self._open_help_chatbot),
             ("❓  How to Use", self._open_how_to_use_dialog),
         ]
         self._menu_actions: dict[str, QAction] = {}
@@ -841,81 +830,42 @@ class MHDesktopWindow(QMainWindow):
         tb.setContentsMargins(16, 8, 16, 8)
         tb.setSpacing(8)
 
-        self.toggle_sidebar_btn = QPushButton("☰ Chats & Menu")
-        self.toggle_sidebar_btn.setObjectName("SecondaryBtn")
-        self.toggle_sidebar_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.toggle_sidebar_btn.clicked.connect(self._toggle_left_sidebar)
-        tb.addWidget(self.toggle_sidebar_btn)
-
-        self.toggle_operator_btn = QPushButton("🤖 Operator")
-        self.toggle_operator_btn.setObjectName("SecondaryBtn")
-        self.toggle_operator_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.toggle_operator_btn.clicked.connect(self._toggle_operator_panel)
-        tb.addWidget(self.toggle_operator_btn)
-
-        self.new_chat_top_btn = QPushButton("＋ New Chat")
-        self.new_chat_top_btn.setObjectName("SecondaryBtn")
-        self.new_chat_top_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.new_chat_top_btn.clicked.connect(lambda: (self._new_user_ai_chat(), self._switch_page(1)))
-        tb.addWidget(self.new_chat_top_btn)
-
+        # TopBar: keep ONLY Menu + Notifications visible; everything else lives inside Menu
         self.top_menu_btn = QPushButton("☰ Menu ▾")
         self.top_menu_btn.setObjectName("SecondaryBtn")
         self.top_menu_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.top_menu_btn.clicked.connect(lambda: self._menu_popup.exec(self.top_menu_btn.mapToGlobal(self.top_menu_btn.rect().bottomLeft())))
         tb.addWidget(self.top_menu_btn)
-
-        self.top_relay_pill = QLabel("● Relay connecting...")
-        self.top_relay_pill.setStyleSheet(
-            "background: rgba(16,185,129,0.14); color: #34D399; border: 1px solid rgba(16,185,129,0.35); "
-            "border-radius: 12px; padding: 4px 12px; font-size: 11px; font-weight: 700;"
-        )
-        tb.addWidget(self.top_relay_pill)
-
-        self.top_latency_lbl = QLabel("Cloudflare WSS")
-        self.top_latency_lbl.setStyleSheet("color: #64748B; font-size: 11px;")
-        tb.addWidget(self.top_latency_lbl)
-
-        self.top_agent_pill = QLabel("Agent: Agentic AI Manager")
-        self.top_agent_pill.setStyleSheet(
-            "background: rgba(59,130,246,0.16); color: #93C5FD; border: 1px solid rgba(59,130,246,0.35); "
-            "border-radius: 10px; padding: 4px 10px; font-size: 11px; font-weight: 600;"
-        )
-        tb.addWidget(self.top_agent_pill)
-
-        self.top_mini_btn = QPushButton("✨ Mini: On")
-        self.top_mini_btn.setObjectName("SecondaryBtn")
-        self.top_mini_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.top_mini_btn.clicked.connect(self._toggle_mini_assistant)
-        tb.addWidget(self.top_mini_btn)
-
-        self.top_settings_btn = QPushButton("⚙️")
-        self.top_settings_btn.setObjectName("SecondaryBtn")
-        self.top_settings_btn.setToolTip("Open Settings")
-        self.top_settings_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.top_settings_btn.clicked.connect(lambda: self._switch_page(5))
-        tb.addWidget(self.top_settings_btn)
         tb.addStretch(1)
 
+        self.toggle_sidebar_btn = QPushButton("☰ Chats & Menu")
+        self.toggle_sidebar_btn.clicked.connect(self._toggle_left_sidebar)
+        self.toggle_sidebar_btn.hide()
+        self.toggle_operator_btn = QPushButton("🤖 Operator")
+        self.toggle_operator_btn.clicked.connect(self._toggle_operator_panel)
+        self.toggle_operator_btn.hide()
+        self.new_chat_top_btn = QPushButton("＋ New Chat")
+        self.new_chat_top_btn.hide()
+        self.top_relay_pill = QLabel("● Relay connecting...")
+        self.top_relay_pill.hide()
+        self.top_latency_lbl = QLabel("Cloudflare WSS")
+        self.top_latency_lbl.hide()
+        self.top_agent_pill = QLabel("Agent: Agentic AI Manager")
+        self.top_agent_pill.hide()
+        self.top_mini_btn = QPushButton("✨ Mini: On")
+        self.top_mini_btn.hide()
+        self.top_settings_btn = QPushButton("⚙️")
+        self.top_settings_btn.hide()
         cur_mode = load_access_mode()
-        self.top_mode_pill = QLabel(f"🛡 Owner Access Mode: {cur_mode.value.upper()}")
-        self.top_mode_pill.setStyleSheet(
-            "background: #131C2E; color: #E2E8F0; border: 1px solid rgba(255,255,255,0.10); "
-            "border-radius: 10px; padding: 4px 10px; font-size: 11px; font-weight: 600;"
-        )
-        tb.addWidget(self.top_mode_pill)
-
+        self.top_mode_pill = QLabel(f"🛡 Owner Access Mode: {cur_mode.value.upper()}", topbar)
+        self.top_mode_pill.hide()
         _mode_tag = "PACKAGED EXE" if getattr(sys, "frozen", False) else "SOURCE DEV"
         self.installed_ver_lbl = QLabel(f"v{DESKTOP_VERSION} • {_mode_tag}")
-        self.installed_ver_lbl.setStyleSheet(
-            "background: rgba(59,130,246,0.16); color: #93C5FD; border: 1px solid rgba(59,130,246,0.35); "
-            "border-radius: 8px; padding: 4px 10px; font-size: 11px; font-weight: 700;"
-        )
-        tb.addWidget(self.installed_ver_lbl)
+        self.installed_ver_lbl.hide()
 
         self.bell_btn = QPushButton("🔔")
         self.bell_btn.setObjectName("SecondaryBtn")
-        self.bell_btn.setToolTip("Check for App Updates")
+        self.bell_btn.setToolTip("Notifications & App Updates")
         self.bell_btn.clicked.connect(self._on_bell_clicked)
         tb.addWidget(self.bell_btn)
 
@@ -994,28 +944,29 @@ class MHDesktopWindow(QMainWindow):
         hero_left.addWidget(ai_badge)
         hero_left.addStretch(1)
 
-        h_t1 = QLabel("Your computer.")
-        h_t1.setStyleSheet("font-size: 30px; font-weight: 800; color: #F8FAFC;")
-        h_t2 = QLabel("Intelligently operated.")
-        h_t2.setStyleSheet("font-size: 30px; font-weight: 800; color: #38BDF8;")
-        h_desc = QLabel("Speak naturally and let MH Assistant handle everyday work across your PC securely.")
-        h_desc.setWordWrap(True)
-        h_desc.setStyleSheet("font-size: 13px; color: #94A3B8;")
-        hero_left.addWidget(h_t1)
-        hero_left.addWidget(h_t2)
-        hero_left.addWidget(h_desc)
+        self.h_t1 = QLabel("Your computer.")
+        self.h_t1.setStyleSheet("font-size: 30px; font-weight: 800;")
+        self.h_t2 = QLabel("Intelligently operated.")
+        self.h_t2.setStyleSheet("font-size: 30px; font-weight: 800; color: #38BDF8;")
+        self.h_desc = QLabel("Speak naturally and let MH Assistant handle everyday work across your PC securely.")
+        self.h_desc.setObjectName("MutedLabel")
+        self.h_desc.setWordWrap(True)
+        hero_left.addWidget(self.h_t1)
+        hero_left.addWidget(self.h_t2)
+        hero_left.addWidget(self.h_desc)
         hero_left.addSpacing(8)
 
         hero_btns = QHBoxLayout()
         hero_btns.setSpacing(10)
-        start_ai_btn = QPushButton("✦  Start AI Assistant")
-        start_ai_btn.setObjectName("PrimaryBtn")
-        start_ai_btn.clicked.connect(lambda: self._switch_page(1))
         voice_cmd_btn = QPushButton("🎙  Voice command")
-        voice_cmd_btn.setObjectName("SecondaryBtn")
+        voice_cmd_btn.setObjectName("PrimaryBtn")
         voice_cmd_btn.clicked.connect(self._hero_start_voice)
-        hero_btns.addWidget(start_ai_btn)
+        install_mobile_btn = QPushButton("📱  Install Mobile App")
+        install_mobile_btn.setObjectName("SecondaryBtn")
+        install_mobile_btn.setToolTip("Install or download the latest MH Assistant Android APK")
+        install_mobile_btn.clicked.connect(self._install_mobile_app)
         hero_btns.addWidget(voice_cmd_btn)
+        hero_btns.addWidget(install_mobile_btn)
         hero_btns.addStretch(1)
         hero_left.addLayout(hero_btns)
         hero_left.addStretch(1)
@@ -1143,12 +1094,14 @@ class MHDesktopWindow(QMainWindow):
         agents_wrap.setStyleSheet("background: transparent;")
         ag_grid = QGridLayout(agents_wrap)
         ag_grid.setContentsMargins(0, 0, 4, 0)
-        ag_grid.setSpacing(8)
+        ag_grid.setSpacing(6)
         self.home_agent_cards: dict[str, QFrame] = {}
+        self._home_agent_labels: list[QLabel] = []
 
         for idx, ag in enumerate(_home_agents):
             aid = str(ag.get("agent_id") or "")
             aname = get_short_agent_name(aid, str(ag.get("agent_name") or aid or "Agent"))
+            aicon = get_agent_icon(aid)
             adesc = str(ag.get("description") or "").strip()
             avail = str(ag.get("availability") or "ready").lower()
             is_ready = avail in {"ready", "online", "available", "active", "idle"}
@@ -1156,47 +1109,31 @@ class MHDesktopWindow(QMainWindow):
             tile = QFrame()
             tile.setObjectName("SubTile")
             tile.setCursor(Qt.CursorShape.PointingHandCursor)
-            tl = QVBoxLayout(tile)
-            tl.setContentsMargins(10, 8, 10, 8)
-            tl.setSpacing(4)
+            tile.setToolTip(f"{aname}: {adesc}\nClick to use this agent")
+            tl = QHBoxLayout(tile)
+            tl.setContentsMargins(8, 6, 8, 6)
+            tl.setSpacing(6)
 
-            top_row = QHBoxLayout()
-            top_row.setSpacing(6)
+            ico_lbl = QLabel(aicon)
+            ico_lbl.setStyleSheet("font-size: 13px; background: transparent;")
             name_lbl = QLabel(aname)
-            name_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #F8FAFC; background: transparent;")
-            name_lbl.setWordWrap(False)
-            dot_lbl = QLabel("● Ready" if is_ready else f"● {avail.title()}")
+            name_lbl.setStyleSheet("font-size: 11px; font-weight: 700; background: transparent;")
+            dot_lbl = QLabel("●")
             dot_lbl.setStyleSheet(
-                f"font-size: 10px; font-weight: 700; color: {'#34D399' if is_ready else '#FBBF24'}; background: transparent;"
+                f"font-size: 9px; color: {'#34D399' if is_ready else '#FBBF24'}; background: transparent;"
             )
-            top_row.addWidget(name_lbl, 1)
-            top_row.addWidget(dot_lbl)
-            tl.addLayout(top_row)
+            tl.addWidget(ico_lbl)
+            tl.addWidget(name_lbl, 1)
+            tl.addWidget(dot_lbl)
 
-            short_desc = adesc if len(adesc) <= 58 else f"{adesc[:55]}..."
-            desc_lbl = QLabel(short_desc or "Specialist AI agent")
-            desc_lbl.setStyleSheet("font-size: 11px; color: #94A3B8; background: transparent;")
-            desc_lbl.setWordWrap(True)
-            tl.addWidget(desc_lbl)
-
-            open_btn = QPushButton("Use Agent ›")
-            open_btn.setStyleSheet(
-                "QPushButton { background: rgba(59,130,246,0.14); color: #60A5FA; border: 1px solid rgba(59,130,246,0.28); "
-                "border-radius: 6px; padding: 3px 8px; font-size: 11px; font-weight: 600; text-align: left; } "
-                "QPushButton:hover { background: rgba(59,130,246,0.24); }"
+            tile.mousePressEvent = (  # type: ignore[method-assign]
+                lambda _ev, _aid=aid: (self._sync_agent_selection(_aid), self._switch_page(1))
             )
-            open_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            open_btn.clicked.connect(
-                lambda _checked=False, _aid=aid: (
-                    self._sync_agent_selection(_aid),
-                    self._switch_page(1),
-                )
-            )
-            tl.addWidget(open_btn)
 
-            ag_grid.addWidget(tile, idx // 2, idx % 2)
+            ag_grid.addWidget(tile, idx // 3, idx % 3)
             if aid:
                 self.home_agent_cards[aid] = tile
+                self._home_agent_labels.append(name_lbl)
 
         agents_scroll.setWidget(agents_wrap)
         ac_l.addWidget(agents_scroll, 1)
@@ -1223,46 +1160,47 @@ class MHDesktopWindow(QMainWindow):
         dc_l.addWidget(self.home_devices_list, 1)
         row2.addWidget(dev_card, 1)
 
-        # Card 2C: Quick Actions
-        qa_card = MhCard()
-        qa_l = QVBoxLayout(qa_card)
+        # Card 2C: How to Use & Help Chatbot (replaces Quick Actions)
+        help_card = MhCard()
+        qa_l = QVBoxLayout(help_card)
         qa_l.setContentsMargins(18, 16, 18, 16)
-        qa_l.setSpacing(10)
-        qa_t = QLabel("Quick Actions")
+        qa_l.setSpacing(8)
+        qa_t = QLabel("How to Use & Help")
         qa_t.setStyleSheet("font-size: 15px; font-weight: 700;")
-        qa_s = QLabel("Frequently used commands")
-        qa_s.setStyleSheet("font-size: 11px; color: #64748B;")
+        qa_s = QLabel("Quick guide & interactive AI support")
+        qa_s.setObjectName("MutedLabel")
         qa_l.addWidget(qa_t)
         qa_l.addWidget(qa_s)
 
-        qg = QGridLayout()
-        qg.setSpacing(8)
-        qa_items = [
-            ("🎙  Start Voice AI", 0, 0, self._hero_start_voice),
-            ("🖥️  Open Remote Screen", 0, 1, lambda: self._switch_page(2)),
-            ("📤  Send File", 1, 0, self._user_send_file_dialog),
-            ("🛡️  Manage Approvals", 1, 1, lambda: self._switch_page(4)),
-        ]
-        for q_lbl, r, c, q_cb in qa_items:
-            qb = QPushButton(q_lbl)
-            qb.setObjectName("SecondaryBtn")
-            qb.setMinimumHeight(46)
-            qb.clicked.connect(q_cb)
-            qg.addWidget(qb, r, c)
-        qa_l.addLayout(qg)
-        row2.addWidget(qa_card, 1)
+        guide_lbl = QLabel(
+            "• Speak or type tasks in Hindi, Hinglish or English\n"
+            "• Click any Agent card to open it directly in Chat\n"
+            "• Hover/Click Robot to dance & wink • Double-click for Theme"
+        )
+        guide_lbl.setObjectName("MutedLabel")
+        guide_lbl.setWordWrap(True)
+        qa_l.addWidget(guide_lbl, 1)
+
+        help_chat_btn = QPushButton("💬  Ask Help Chatbot")
+        help_chat_btn.setObjectName("PrimaryBtn")
+        help_chat_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        help_chat_btn.clicked.connect(self._open_help_chatbot)
+        qa_l.addWidget(help_chat_btn)
+        row2.addWidget(help_card, 1)
 
         hp.addLayout(row2)
 
-        # Row 3: Recent Automation Tasks
+        # Row 3: Compact Recent Chats & Tasks (narrower width, auto-bullet summary)
+        row3 = QHBoxLayout()
         tasks_card = MhCard()
+        tasks_card.setMaximumWidth(520)
         tc_l = QVBoxLayout(tasks_card)
-        tc_l.setContentsMargins(18, 14, 18, 14)
-        tc_l.setSpacing(8)
+        tc_l.setContentsMargins(16, 12, 16, 12)
+        tc_l.setSpacing(6)
         tc_hdr = QHBoxLayout()
-        tc_t = QLabel("Recent Automation Tasks")
-        tc_t.setStyleSheet("font-size: 15px; font-weight: 700;")
-        tc_hist = QPushButton("View full history ›")
+        tc_t = QLabel("Recent Chats & Tasks")
+        tc_t.setStyleSheet("font-size: 14px; font-weight: 700;")
+        tc_hist = QPushButton("History ›")
         tc_hist.setStyleSheet("background:transparent; border:none; color:#3B82F6; font-weight:600; font-size:12px;")
         tc_hist.setCursor(Qt.CursorShape.PointingHandCursor)
         tc_hist.clicked.connect(lambda: self._switch_page(4))
@@ -1271,10 +1209,11 @@ class MHDesktopWindow(QMainWindow):
         tc_l.addLayout(tc_hdr)
 
         self.home_tasks_list = QListWidget()
-        self.home_tasks_list.setMaximumHeight(150)
-        self.home_tasks_list.setStyleSheet("background:#0B101B; border:1px solid rgba(255,255,255,0.06); border-radius:10px;")
+        self.home_tasks_list.setMaximumHeight(130)
         tc_l.addWidget(self.home_tasks_list)
-        hp.addWidget(tasks_card)
+        row3.addWidget(tasks_card, 1)
+        row3.addStretch(1)
+        hp.addLayout(row3)
 
         home_scroll.setWidget(home_page)
         self.nav_stack.addWidget(home_scroll)
@@ -1808,6 +1747,7 @@ class MHDesktopWindow(QMainWindow):
     def _toggle_left_sidebar(self) -> None:
         if hasattr(self, "left_sidebar"):
             show_now = self.left_sidebar.isHidden()
+            self._sidebar_user_hidden = not show_now
             self.left_sidebar.setVisible(show_now)
             if show_now:
                 self._refresh_recent_chats_sidebar()
@@ -1869,6 +1809,12 @@ class MHDesktopWindow(QMainWindow):
     def _switch_page(self, index: int) -> None:
         if hasattr(self, "nav_stack"):
             self.nav_stack.setCurrentIndex(index)
+        if hasattr(self, "left_sidebar"):
+            # Chat menu lives only beside the Chat Box, never on Dashboard
+            if index == 0:
+                self.left_sidebar.hide()
+            elif index == 1:
+                self.left_sidebar.setVisible(not getattr(self, "_sidebar_user_hidden", False))
         for i, btn in enumerate(getattr(self, "_nav_buttons", [])):
             btn.setProperty("active", i == index)
             btn.style().unpolish(btn)
@@ -4049,16 +3995,27 @@ class MHDesktopWindow(QMainWindow):
                 )
             if hasattr(self, "home_tasks_list"):
                 rt = self._get_operator_runtime()
-                tasks = rt["tasks"].list_tasks(limit=5)
                 self.home_tasks_list.clear()
-                for t in tasks:
-                    st_t = str(t.get("status") or "completed").upper()
-                    ico_t = "🟢" if "COMP" in st_t else ("🔴" if "FAIL" in st_t else "🔵")
-                    self.home_tasks_list.addItem(
-                        f"{ico_t}  {t.get('goal') or t.get('title') or t.get('action') or 'Task'}   [{st_t}]"
-                    )
-                if not tasks:
-                    self.home_tasks_list.addItem("🟢  Ready — No recent automation tasks yet")
+                sessions = []
+                try:
+                    sessions = rt["db"].list_chat_sessions(limit=5)
+                except Exception:
+                    sessions = []
+                if sessions:
+                    for s in sessions:
+                        title = " ".join(str(s.get("title") or s.get("last_message") or "Chat").split())
+                        if len(title) > 52:
+                            title = title[:49] + "..."
+                        self.home_tasks_list.addItem(f"• {title}")
+                else:
+                    tasks = rt["tasks"].list_tasks(limit=5)
+                    for t in tasks:
+                        goal = " ".join(str(t.get("goal") or t.get("title") or t.get("action") or "Task").split())
+                        if len(goal) > 52:
+                            goal = goal[:49] + "..."
+                        self.home_tasks_list.addItem(f"• {goal}")
+                    if not tasks:
+                        self.home_tasks_list.addItem("• Ready — Start a chat to see recent summaries")
         except Exception:
             pass
 
@@ -4111,14 +4068,77 @@ class MHDesktopWindow(QMainWindow):
             tid = "dark"
         self._current_theme = tid
         self.setStyleSheet(get_theme_qss(tid))
+        light = is_light_theme(tid)
+        fg_primary = "#0F172A" if light else "#F8FAFC"
+        fg_accent = "#2563EB" if light else "#38BDF8"
+        list_bg = "#FFFFFF" if light else "#0B101B"
+        list_border = "rgba(15,23,42,0.14)" if light else "rgba(255,255,255,0.08)"
+
+        if hasattr(self, "title_lbl"):
+            self.title_lbl.setStyleSheet(f"font-size: 13px; font-weight: 800; color: {fg_primary}; letter-spacing: 0.6px;")
+        if hasattr(self, "h_t1"):
+            self.h_t1.setStyleSheet(f"font-size: 30px; font-weight: 800; color: {fg_primary};")
+        if hasattr(self, "h_t2"):
+            self.h_t2.setStyleSheet(f"font-size: 30px; font-weight: 800; color: {fg_accent};")
+        for lbl in getattr(self, "_home_agent_labels", []):
+            lbl.setStyleSheet(f"font-size: 11px; font-weight: 700; color: {fg_primary}; background: transparent;")
+        for lw_name in ("recent_chats_list", "home_tasks_list", "home_devices_list"):
+            lw = getattr(self, lw_name, None)
+            if lw is not None:
+                lw.setStyleSheet(
+                    f"QListWidget {{ background: {list_bg}; border: 1px solid {list_border}; "
+                    f"border-radius: 10px; color: {fg_primary}; font-size: 12px; padding: 4px; }}"
+                )
+        if hasattr(self, "user_ai_chat") and hasattr(self.user_ai_chat, "apply_theme"):
+            self.user_ai_chat.apply_theme(tid)
         if hasattr(self, "mini_assistant") and hasattr(self.mini_assistant, "apply_theme"):
             self.mini_assistant.apply_theme(tid)
         label = THEME_LABELS.get(tid, tid.title())
-        if hasattr(self, "hero_robot"):
-            self.hero_robot.setToolTip(f"Theme: {label}  •  Click: Wink  •  Double-click: Switch Theme")
-        if hasattr(self, "ai_robot"):
-            self.ai_robot.setToolTip(f"Theme: {label}  •  Click: Wink  •  Double-click: Switch Theme")
+        for rname in ("hero_robot", "ai_robot", "sidebar_robot"):
+            r = getattr(self, rname, None)
+            if r is not None:
+                r.setToolTip(f"Theme: {label}  •  Hover/Click: Dance & Wink  •  Double-click: Switch Theme")
         return tid
+
+    def _open_help_chatbot(self) -> None:
+        """Open interactive Help Chatbot with complete MH Assistant knowledge."""
+        dlg = HelpChatbotDialog(self)
+        dlg.exec()
+
+    def _install_mobile_app(self) -> None:
+        """Install latest Android APK via USB ADB if connected, or open Mobile Update / QR dialog."""
+        candidates = [
+            Path(r"C:\Antigravity projects\mh-computer-assistant\apps\android\build\outputs\flutter-apk\app-release.apk"),
+            Path(r"C:\Antigravity projects\mh-computer-assistant\release\MH-Computer-Assistant-v1.0.0\Android\MH-Computer-Assistant-Android.apk"),
+            Path(r"C:\Antigravity projects\mh-computer-assistant\apps\android\build\outputs\flutter-apk\app-debug.apk"),
+        ]
+        apk_path = next((p for p in candidates if p.exists()), None)
+        adb_msg = ""
+        if apk_path is not None:
+            try:
+                proc = subprocess.run(["adb", "devices"], capture_output=True, text=True, timeout=4)
+                lines = [ln.strip() for ln in proc.stdout.splitlines()[1:] if ln.strip() and "\tdevice" in ln]
+                if lines:
+                    inst = subprocess.run(["adb", "install", "-r", str(apk_path)], capture_output=True, text=True, timeout=45)
+                    if inst.returncode == 0:
+                        QMessageBox.information(
+                            self,
+                            "Mobile App Installed",
+                            f"Latest MH Assistant APK installed on connected Android device:\n{apk_path.name}",
+                        )
+                        return
+                    adb_msg = f"\nADB output: {inst.stderr.strip() or inst.stdout.strip()}"
+            except Exception:
+                pass
+        # Fallback: show MobileUpdateDialog (QR + LAN download link http://<ip>:8765/api/app-update.apk)
+        if apk_path is not None:
+            MobileUpdateDialog(self).exec()
+        else:
+            QMessageBox.information(
+                self,
+                "Install Mobile App",
+                f"Latest APK URL (open on your Android phone):\nhttp://{get_lan_ip()}:8765/api/app-update.apk{adb_msg}",
+            )
 
     def cycle_theme(self) -> str:
         try:
@@ -4190,6 +4210,117 @@ class MHDesktopWindow(QMainWindow):
                 "MH Assistant",
                 "Running in background tray. Double-click tray icon to reopen.",
             )
+
+
+class HelpChatbotDialog(QDialog):
+    """Interactive Help Chatbot with complete built-in MH Assistant knowledge."""
+
+    _KB: list[tuple[tuple[str, ...], str]] = [
+        (
+            ("theme", "dark", "light", "black", "color", "colour"),
+            "Theme change karne ke liye kisi bhi **3D Robot** (Dashboard, Sidebar, AI Chat, ya Floating Mini Assistant) par **Double-Click** karein!\n"
+            "Themes cycle hoti hain: Dark Obsidian → AMOLED Black → Light Studio → Midnight Blue → Emerald Dark.\n"
+            "Light theme me text automatically dark ho jata hai aur dark themes me light.",
+        ),
+        (
+            ("agent", "specialist", "browser", "excel", "files", "coding", "media", "qa"),
+            "MH Assistant me **11 Specialist Agents** hain:\n"
+            "• 🌐 Browser — Web research & websites\n"
+            "• 🖥️ Operator — Windows apps, keyboard/mouse\n"
+            "• 📄 Files & Docs — Folders, TXT, DOCX, PDF\n"
+            "• 📊 Data & Excel — XLSX sheets & formulas\n"
+            "• 🎬 Media — Audio/Video/Image tasks\n"
+            "• 💻 Coding — Code, scripts & git\n"
+            "• ⚙️ System — PC health, processes, apps\n"
+            "• 🧠 Knowledge — Local memory & docs\n"
+            "• ✅ QA Check — Independent verification\n"
+            "• 🔧 Recovery — Auto error retry\n"
+            "• 🔌 API Tools — External integrations",
+        ),
+        (
+            ("mobile", "apk", "android", "phone", "install", "pair", "qr"),
+            "Mobile App install karne ke liye Dashboard par **📱 Install Mobile App** button dabayein:\n"
+            "• USB cable (ADB) connected hai toh latest APK seedha phone par install ho jayega.\n"
+            "• Wi-Fi par phone ke browser me QR/LAN link (`http://<PC-IP>:8765/api/app-update.apk`) se download & install kar sakte hain.\n"
+            "• Pair karne ke liye Dashboard ke **Pair & Connect** card ka 6-digit code mobile app me daalein.",
+        ),
+        (
+            ("mini", "floating", "shortcut", "robot"),
+            "Floating **Mini Assistant** har Windows app ke upar rehta hai (`Ctrl+Alt+M` se toggle hota hai).\n"
+            "• Robot par **Hover / Single-Click** karne par wo dance aur wink (aankh maarta) karta hai.\n"
+            "• **Double-Click** karne par theme change hoti hai.\n"
+            "• **▲** dabakar aap kahin se bhi voice ya text command de sakte hain.",
+        ),
+        (
+            ("copy", "reply", "edit", "chat", "voice", "mic"),
+            "AI Chat me:\n"
+            "• Hindi, Hinglish ya English me command likhein ya **🎙 Mic** se bolein.\n"
+            "• Har message ke neeche **📋 Copy**, **↩ Reply**, aur **✏ Edit** buttons hain.\n"
+            "• **Task Details** dropdown par click karke har step ka live status aur verification dekh sakte hain.",
+        ),
+    ]
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("MH Assistant — Help Chatbot")
+        self.resize(520, 560)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 16, 16, 16)
+        lay.setSpacing(10)
+
+        hdr = QLabel("💬 MH Assistant Help & Guide")
+        hdr.setStyleSheet("font-size: 16px; font-weight: 800;")
+        lay.addWidget(hdr)
+
+        self._feed = QTextEdit()
+        self._feed.setReadOnly(True)
+        self._feed.setStyleSheet("border-radius: 10px; padding: 8px; font-size: 13px;")
+        lay.addWidget(self._feed, 1)
+
+        chips = QHBoxLayout()
+        for q_txt in ("Agents kaise use karein?", "Theme kaise change karein?", "Mobile App install", "Mini Assistant"):
+            b = QPushButton(q_txt)
+            b.setObjectName("SecondaryBtn")
+            b.clicked.connect(lambda _c=False, _q=q_txt: self._ask(_q))
+            chips.addWidget(b)
+        lay.addLayout(chips)
+
+        row = QHBoxLayout()
+        self._inp = QLineEdit()
+        self._inp.setPlaceholderText("MH Assistant ke baare me kuch bhi poochein...")
+        self._inp.returnPressed.connect(lambda: self._ask(self._inp.text()))
+        send = QPushButton("Ask")
+        send.setObjectName("PrimaryBtn")
+        send.clicked.connect(lambda: self._ask(self._inp.text()))
+        row.addWidget(self._inp, 1)
+        row.addWidget(send)
+        lay.addLayout(row)
+
+        self._append("MH Help", "Namaste! Main MH Assistant Help Chatbot hoon. Aap mujhse AI Agents, Mobile App install, Themes, Mini Assistant, Voice AI ya kisi bhi feature ke baare me pooch sakte hain.")
+
+    def _append(self, sender: str, msg: str) -> None:
+        self._feed.append(f"<b>{sender}:</b><br>{msg.replace(chr(10), '<br>')}<br>")
+
+    def _answer_for(self, query: str) -> str:
+        low = (query or "").strip().lower()
+        for keys, ans in self._KB:
+            if any(k in low for k in keys):
+                return ans
+        return (
+            "MH Assistant ek **Autonomous Windows AI Computer Operator** hai:\n"
+            "• **AI Chat**: Hindi/Hinglish/English me task dein (folders, files, Excel/Word/PDF, browser, apps).\n"
+            "• **Dashboard**: Agent cards, Pair & Connect, Mobile App Install, aur Recent Chats.\n"
+            "• **Robot**: Hover/Click par dance & wink, Double-Click par Theme change.\n"
+            "• **Menu (☰)**: Settings, Remote Screen, Agent Center, Task Activity, aur Mini Assistant."
+        )
+
+    def _ask(self, text: str) -> None:
+        q = (text or "").strip()
+        if not q:
+            return
+        self._inp.clear()
+        self._append("You", q)
+        self._append("MH Help", self._answer_for(q))
 
 
 def _show_desktop_splash(win: MHDesktopWindow) -> None:

@@ -146,12 +146,16 @@ def test_desktop_ui_default_chat_landing_and_mini_wiring() -> None:
 def test_robot_wink_themes_short_names_and_chat_actions() -> None:
     from PySide6.QtWidgets import QApplication, QPushButton
     from mh_agent.chat_widget import ChatSectionWidget
+    from mh_agent.desktop_ui import HelpChatbotDialog
     from mh_agent.figma_theme import (
         THEME_ORDER,
+        get_agent_icon,
         get_short_agent_name,
         get_theme_qss,
+        is_light_theme,
     )
     from mh_agent.floating_mini_ui import FloatingMiniAssistant
+    from mh_agent.onboarding_ui import FullScreen3DRobotSplash
     from mh_agent.robot_widget import Robot3DWidget
 
     app = QApplication.instance() or QApplication([])
@@ -193,4 +197,22 @@ def test_robot_wink_themes_short_names_and_chat_actions() -> None:
     assert chat.input_box.text().startswith('Reply to "Hi there!": ')
     chat._edit_message("Hello edited")
     assert chat.input_box.text() == "Hello edited"
+    chat.apply_theme("light")
+    chat.apply_theme("dark")
     chat.close()
+
+    # 6. Agent icons, light-theme detection, Splash dancing robot & Help Chatbot
+    assert get_agent_icon("BrowserResearchAgent") == "🌐"
+    assert is_light_theme("light") is True
+    assert is_light_theme("dark") is False
+
+    splash = FullScreen3DRobotSplash(duration_ms=200)
+    assert isinstance(splash.canvas, Robot3DWidget)
+    assert splash.canvas._always_dance is True
+    splash.canvas.stop()
+    splash.close()
+
+    help_dlg = HelpChatbotDialog()
+    help_dlg._ask("Theme kaise change karein?")
+    assert "Double-Click" in help_dlg._feed.toPlainText()
+    help_dlg.close()

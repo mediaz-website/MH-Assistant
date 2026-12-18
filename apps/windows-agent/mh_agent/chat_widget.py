@@ -71,7 +71,9 @@ class _ChatMessageRow(QWidget):
     ) -> None:
         super().__init__(parent)
         self._text = text
-        is_user = role == "user"
+        self._is_user = role == "user"
+        self._is_processing = is_processing
+        is_user = self._is_user
         stamp = ts or time.strftime("%H:%M")
 
         outer = QHBoxLayout(self)
@@ -118,6 +120,7 @@ class _ChatMessageRow(QWidget):
 
         # Bubble / Glass Card
         bubble = QFrame()
+        self._bubble = bubble
         bubble.setMaximumWidth(640)
         bubble.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Minimum)
         bl = QVBoxLayout(bubble)
@@ -151,6 +154,7 @@ class _ChatMessageRow(QWidget):
         bubble.setGraphicsEffect(shadow)
 
         msg_lbl = QLabel(display_text)
+        self._msg_lbl = msg_lbl
         msg_lbl.setWordWrap(True)
         msg_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         msg_lbl.setStyleSheet(
@@ -256,6 +260,40 @@ class _ChatMessageRow(QWidget):
             outer.addWidget(avatar, alignment=Qt.AlignmentFlag.AlignTop)
             outer.addLayout(col)
             outer.addStretch(1)
+
+    def apply_theme(self, is_light: bool) -> None:
+        if self._is_user:
+            self._msg_lbl.setStyleSheet(
+                "color: #FFFFFF; font-size: 13px; line-height: 1.45; background: transparent; border: none;"
+            )
+            return
+        border_col = (
+            "rgba(37,99,235,0.28)" if is_light else ("rgba(56,189,248,0.34)" if not self._is_processing else "rgba(245,158,11,0.45)")
+        )
+        if is_light:
+            self._bubble.setStyleSheet(
+                "QFrame {"
+                "  background: #FFFFFF;"
+                f"  border: 1px solid {border_col};"
+                "  border-top-left-radius: 4px; border-top-right-radius: 16px;"
+                "  border-bottom-left-radius: 16px; border-bottom-right-radius: 16px;"
+                "}"
+            )
+            self._msg_lbl.setStyleSheet(
+                "color: #0F172A; font-size: 13px; line-height: 1.45; background: transparent; border: none;"
+            )
+        else:
+            self._bubble.setStyleSheet(
+                "QFrame {"
+                "  background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 rgba(19,27,46,242), stop:1 rgba(13,19,34,242));"
+                f"  border: 1px solid {border_col};"
+                "  border-top-left-radius: 4px; border-top-right-radius: 16px;"
+                "  border-bottom-left-radius: 16px; border-bottom-right-radius: 16px;"
+                "}"
+            )
+            self._msg_lbl.setStyleSheet(
+                "color: #F8FAFC; font-size: 13px; line-height: 1.45; background: transparent; border: none;"
+            )
 
 
 class _TaskTrackerCard(QFrame):
@@ -1026,8 +1064,15 @@ class ChatSectionWidget(QWidget):
             on_edit=self._edit_message,
             parent=self._container,
         )
+        row.apply_theme(getattr(self, "_is_light_theme", False))
         self._msg_layout.insertWidget(self._msg_layout.count() - 1, row)
         self.scroll_to_bottom()
+
+    def apply_theme(self, theme_id: str) -> None:
+        is_light = str(theme_id or "dark").strip().lower() == "light"
+        self._is_light_theme = is_light
+        for row in self.findChildren(_ChatMessageRow):
+            row.apply_theme(is_light)
 
     def scroll_to_bottom(self) -> None:
         if hasattr(self, "scroll"):
