@@ -127,8 +127,8 @@ def test_chatgpt_layout_sidebar_operator_panel_and_task_details_ui(
     app = QApplication.instance() or QApplication([])
     win = MHDesktopWindow(start_bridge_on_init=False)
     try:
-        # Fresh launch opens Dashboard (index 0) with new empty chat
-        assert win.nav_stack.currentIndex() == 0
+        # Fresh launch opens AI Chat Workspace (index 1) with new empty chat
+        assert win.nav_stack.currentIndex() == 1
         assert win._user_chat_history == []
 
         # Sidebar & AI Operator panel visible by default; operator panel is on the left (index 0)

@@ -762,13 +762,16 @@ class MHDesktopWindow(QMainWindow):
         )
         menu_items = [
             ("🤖  AI Operator", lambda: self._switch_page(1)),
+            ("🧠  Agent Center", lambda: self._switch_page(7)),
+            ("📊  Tasks & Activity", lambda: self._switch_page(8)),
             ("🏠  Dashboard", lambda: self._switch_page(0)),
             ("🖥️  Remote & Files", lambda: self._switch_page(2)),
             ("🧩  Tools & Automation", lambda: self._switch_page(3)),
             ("🛡️  Activity & Security", lambda: self._switch_page(4)),
             ("⚙️  Settings", lambda: self._switch_page(5)),
             ("📚  Learning & Knowledge", lambda: self._switch_page(6)),
-            ("🧠  Memory & Learning", self._open_memory_dialog),
+            ("✨  Toggle Mini Assistant", self._toggle_mini_assistant),
+            ("🧬  Memory & Learning", self._open_memory_dialog),
             ("❓  How to Use", self._open_how_to_use_dialog),
         ]
         self._menu_actions: dict[str, QAction] = {}
@@ -865,6 +868,26 @@ class MHDesktopWindow(QMainWindow):
         self.top_latency_lbl = QLabel("Cloudflare WSS")
         self.top_latency_lbl.setStyleSheet("color: #64748B; font-size: 11px;")
         tb.addWidget(self.top_latency_lbl)
+
+        self.top_agent_pill = QLabel("Agent: Agentic AI Manager")
+        self.top_agent_pill.setStyleSheet(
+            "background: rgba(59,130,246,0.16); color: #93C5FD; border: 1px solid rgba(59,130,246,0.35); "
+            "border-radius: 10px; padding: 4px 10px; font-size: 11px; font-weight: 600;"
+        )
+        tb.addWidget(self.top_agent_pill)
+
+        self.top_mini_btn = QPushButton("✨ Mini: On")
+        self.top_mini_btn.setObjectName("SecondaryBtn")
+        self.top_mini_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.top_mini_btn.clicked.connect(self._toggle_mini_assistant)
+        tb.addWidget(self.top_mini_btn)
+
+        self.top_settings_btn = QPushButton("⚙️")
+        self.top_settings_btn.setObjectName("SecondaryBtn")
+        self.top_settings_btn.setToolTip("Open Settings")
+        self.top_settings_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.top_settings_btn.clicked.connect(lambda: self._switch_page(5))
+        tb.addWidget(self.top_settings_btn)
         tb.addStretch(1)
 
         cur_mode = load_access_mode()
@@ -1527,10 +1550,51 @@ class MHDesktopWindow(QMainWindow):
         self.nav_stack.addWidget(set_page)
         self.nav_stack.addWidget(self._build_knowledge_page())
 
+        from .agent_center_ui import AgentCenterView, TaskMonitorView
+        from .agents import AgentRegistry
+        from .floating_mini_ui import FloatingMiniAssistant, WindowPositionManager
+        from .persistence import get_operator_db
+
+        self._ui_agent_registry = AgentRegistry.build_default()
+        self.user_ai_chat.refresh_agents(self._ui_agent_registry)
+
+        self.agent_center_view = AgentCenterView(self._ui_agent_registry, get_operator_db(), self)
+        self.task_monitor_view = TaskMonitorView(
+            get_operator_db(),
+            on_retry_command=self._submit_external_command,
+            on_cancel_task=self._cancel_task_by_id,
+            parent=self,
+        )
+        self.nav_stack.addWidget(self.agent_center_view)
+        self.nav_stack.addWidget(self.task_monitor_view)
+
+        self._mini_pos_mgr = WindowPositionManager()
+        self.mini_assistant = FloatingMiniAssistant(
+            agent_registry=self._ui_agent_registry,
+            pos_manager=self._mini_pos_mgr,
+            parent=None,
+        )
+        self._sync_agent_selection(self._mini_pos_mgr.data.get("default_agent", "auto"))
+        self.user_ai_chat.agent_changed.connect(self._on_main_agent_changed)
+        self.mini_assistant.agent_changed.connect(self._on_mini_agent_changed)
+        self.mini_assistant.command_submitted.connect(self._on_mini_command)
+        self.mini_assistant.expand_main_requested.connect(self._expand_from_mini)
+        self.mini_assistant.mic_requested.connect(self._voice_user_ai)
+        self.mini_assistant.visibility_changed.connect(
+            lambda vis: hasattr(self, "top_mini_btn") and self.top_mini_btn.setText("✨ Mini: On" if vis else "✨ Mini: Off")
+        )
+
+        from PySide6.QtGui import QKeySequence, QShortcut
+
+        self._mini_shortcut = QShortcut(QKeySequence(str(self._mini_pos_mgr.data.get("global_shortcut") or "Ctrl+Alt+M")), self)
+        self._mini_shortcut.activated.connect(self._toggle_mini_assistant)
+
         self._refresh_bt_devices()
         self._apply_role_ui()
         self._new_user_ai_chat()
-        self._switch_page(0)
+        self._switch_page(1)  # Primary landing screen is AI Chat Workspace
+        if self._mini_pos_mgr.data.get("enabled_on_startup", True):
+            self.mini_assistant.show_mini()
         self.setCentralWidget(root)
         self._enable_universal_text_copy()
 
@@ -2832,6 +2896,10 @@ class MHDesktopWindow(QMainWindow):
 
         selected_provider = self.user_ai_chat.selected_provider() if hasattr(self, "user_ai_chat") else "auto"
         selected_model = self.user_ai_chat.selected_model() if hasattr(self, "user_ai_chat") else "openai/gpt-oss-120b"
+        selected_agent = self.user_ai_chat.selected_agent() if hasattr(self, "user_ai_chat") else "auto"
+        if hasattr(self, "mini_assistant") and not getattr(self, "_from_mini_submit", False):
+            self.mini_assistant.add_message("user", q)
+            self.mini_assistant.update_live_status("understanding", f"{selected_agent}: {q[:45]}")
         from .language_translator import format_human_reply, translate_and_normalize
 
         tr_in = translate_and_normalize(q)
@@ -2973,6 +3041,7 @@ class MHDesktopWindow(QMainWindow):
                                 source="desktop_ui",
                                 allow_web_research=True,
                                 preferred_provider=selected_provider,
+                                preferred_agent=selected_agent,
                                 language_mode=selected_lang,
                                 context={"pc_context": pc_ctx, "user_original_text": q},
                             )
@@ -3150,6 +3219,8 @@ class MHDesktopWindow(QMainWindow):
                 logs=ev.get("logs"),
             )
             self.user_ai_chat.upsert_task_tracker(ev, task_name=q)
+            if hasattr(self, "mini_assistant"):
+                self.mini_assistant.update_live_status(stage, detail or stage)
 
         self._user_ai_worker.progress_ev.connect(_handle_progress_ev)
 
@@ -3166,6 +3237,13 @@ class MHDesktopWindow(QMainWindow):
                     subagents=(artifact.get("verification_results", {}).get("specialists_used") if artifact else None),
                 )
             self._append_user_chat_msg("ai", reply)
+            if hasattr(self, "mini_assistant"):
+                self.mini_assistant.add_message("ai", reply)
+                self.mini_assistant.update_live_status("completed" if "Error:" not in reply else "failed", "Ready")
+            if hasattr(self, "task_monitor_view"):
+                self.task_monitor_view.refresh()
+            if hasattr(self, "agent_center_view"):
+                self.agent_center_view.refresh()
             if speak_reply:
                 self._speak_text(
                     reply,
@@ -3937,7 +4015,64 @@ class MHDesktopWindow(QMainWindow):
         if hasattr(self, "tray"):
             self.tray.hide()
 
+    def _sync_agent_selection(self, agent_id: str) -> None:
+        aid = agent_id or "auto"
+        if hasattr(self, "user_ai_chat"):
+            self.user_ai_chat.set_selected_agent(aid)
+        if hasattr(self, "mini_assistant"):
+            self.mini_assistant.agent_selector.set_selected_agent_id(aid)
+        if hasattr(self, "top_agent_pill"):
+            lbl = "Agentic AI Manager" if aid == "auto" else aid
+            self.top_agent_pill.setText(f"Agent: {lbl}")
+
+    def _on_main_agent_changed(self, agent_id: str) -> None:
+        self._sync_agent_selection(agent_id)
+
+    def _on_mini_agent_changed(self, agent_id: str) -> None:
+        self._sync_agent_selection(agent_id)
+
+    def _toggle_mini_assistant(self) -> None:
+        if hasattr(self, "mini_assistant"):
+            self.mini_assistant.toggle_visible()
+
+    def _expand_from_mini(self) -> None:
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        self._switch_page(1)
+
+    def _submit_external_command(self, text: str) -> None:
+        self._switch_page(1)
+        self.user_ai_input.setText(text)
+        self._ask_user_ai(speak_reply=False)
+
+    def _cancel_task_by_id(self, task_id: str) -> None:
+        if getattr(self, "_main_coordinator", None) is not None:
+            self._main_coordinator.cancel(task_id)
+
+    def _on_mini_command(self, text: str, agent_id: str, attachment_path: str, use_screen: bool) -> None:
+        self._sync_agent_selection(agent_id)
+        full_cmd = text.strip()
+        if attachment_path:
+            full_cmd = f"{full_cmd}\n[Attached file: {attachment_path}]".strip()
+        if use_screen:
+            full_cmd = f"{full_cmd}\n[Screen context enabled by user]".strip()
+        if not full_cmd:
+            return
+        self._from_mini_submit = True
+        try:
+            self.mini_assistant.add_message("user", full_cmd)
+            self.user_ai_input.setText(full_cmd)
+            self._ask_user_ai(speak_reply=False)
+        finally:
+            self._from_mini_submit = False
+
     def _quit_app(self) -> None:
+        if hasattr(self, "mini_assistant") and self.mini_assistant is not None:
+            try:
+                self.mini_assistant.close()
+            except Exception:
+                pass
         self.shutdown()
         QApplication.quit()
 

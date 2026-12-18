@@ -95,6 +95,7 @@ class CentralAgenticController:
         source: str = "desktop_ui",
         allow_web_research: bool = True,
         preferred_provider: str | None = None,
+        preferred_agent: str | None = None,
         language_mode: str | None = None,
         context: dict[str, Any] | None = None,
     ) -> AgenticResult:
@@ -128,6 +129,23 @@ class CentralAgenticController:
             )
 
         self._emit_lifecycle(tid, "UNDERSTANDING", "understand_objective", 10, f"Understanding: {raw_clean[:80]}")
+        sel_agent = (preferred_agent or "auto").strip()
+        if sel_agent and sel_agent.lower() != "auto":
+            ag_obj = self.agent_registry.get(sel_agent)
+            if ag_obj is None or not ag_obj.availability:
+                msg = f"Selected agent '{sel_agent}' is currently unavailable."
+                self._emit_lifecycle(tid, "BLOCKED", "agent_unavailable", 100, msg, subagents=[sel_agent], error=msg)
+                return AgenticResult(
+                    task_id=tid,
+                    status="blocked",
+                    verified=False,
+                    human_reply=msg,
+                    summary=msg,
+                    intent_type="agent_unavailable",
+                    style="english",
+                    normalized_english=raw_clean,
+                    specialists_used=[sel_agent],
+                )
         tr = translate_and_normalize(user_text)
         q_exec = tr.normalized_english or raw_clean
         eff_lang = language_mode or tr.style.title()
@@ -161,6 +179,7 @@ class CentralAgenticController:
                 files_created=created_local,
                 error=ctx.error,
             )
+            used_sp = [sel_agent] if (sel_agent and sel_agent.lower() != "auto") else ["ComputerOperatorAgent"]
             self._persist_decision(
                 task_id=ctx.task_id,
                 command=user_text,
@@ -169,7 +188,7 @@ class CentralAgenticController:
                 model_id="command_router",
                 model_tier="lightweight",
                 selected_tools=[getattr(decision, "action", None) or (decision.steps[0].action if getattr(decision, "steps", None) else "local")],
-                assigned_agents=["ComputerOperatorAgent"],
+                assigned_agents=used_sp,
                 verification_status="verified" if ok else ctx.state.value,
             )
             return AgenticResult(
@@ -182,7 +201,7 @@ class CentralAgenticController:
                 style=tr.style,
                 normalized_english=q_exec,
                 files_created=created_local,
-                specialists_used=["ComputerOperatorAgent"],
+                specialists_used=used_sp,
                 model_provider="local_deterministic",
                 model_id="command_router",
                 model_tier="lightweight",

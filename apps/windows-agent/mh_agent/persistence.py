@@ -500,12 +500,18 @@ class OperatorDatabase:
             "updated_at": r["updated_at"],
         }
 
-    def list_chat_task_details(self, chat_id: str, *, user_id: str = "default", limit: int = 50) -> list[dict[str, Any]]:
+    def list_chat_task_details(self, chat_id: str | None = None, *, user_id: str = "default", limit: int = 50) -> list[dict[str, Any]]:
         with self._lock, self._connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM chat_task_details WHERE chat_id=? AND user_id=? ORDER BY started_at ASC LIMIT ?",
-                (str(chat_id), str(user_id), int(limit)),
-            ).fetchall()
+            if chat_id:
+                rows = conn.execute(
+                    "SELECT * FROM chat_task_details WHERE chat_id=? AND user_id=? ORDER BY started_at ASC LIMIT ?",
+                    (str(chat_id), str(user_id), int(limit)),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM chat_task_details ORDER BY started_at DESC LIMIT ?",
+                    (int(limit),),
+                ).fetchall()
         return [self._row_to_chat_task_detail(r) for r in rows]
 
     def get_chat_task_detail(self, task_id: str) -> dict[str, Any] | None:

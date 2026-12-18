@@ -571,6 +571,7 @@ class ChatSectionWidget(QWidget):
     view_action_requested = Signal(str, str)
     correction_requested = Signal(str)
     memory_manage_requested = Signal()
+    agent_changed = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -601,6 +602,14 @@ class ChatSectionWidget(QWidget):
         self._subagent_lbl = QLabel("Sub-Agents: Idle")
         self._subagent_lbl.setStyleSheet("color: #94A3B8; font-size: 11px; border: none; background: transparent;")
         ab_top.addWidget(self._subagent_lbl, 1)
+
+        from .floating_mini_ui import AgentSelectorWidget
+
+        self.agent_selector = AgentSelectorWidget(parent=self)
+        self.agent_selector.currentIndexChanged.connect(
+            lambda: self.agent_changed.emit(self.agent_selector.selected_agent_id())
+        )
+        ab_top.addWidget(self.agent_selector)
 
         combo_style = (
             "QComboBox { background: #090F1D; color: #E2E8F0; border: 1px solid rgba(56,189,248,0.22); "
@@ -743,6 +752,20 @@ class ChatSectionWidget(QWidget):
         self.input_box.returnPressed.connect(self._emit_send)
         comp_l.addWidget(self.input_box, 1)
 
+        self._attached_file: str = ""
+        self.attach_btn = QPushButton("📎")
+        self.attach_btn.setObjectName("Mh3DBtn")
+        self.attach_btn.setFixedSize(36, 36)
+        self.attach_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.attach_btn.setToolTip("Attach image or document")
+        self.attach_btn.setStyleSheet(
+            "QPushButton { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #232A38, stop:1 #161B25); color: #E5E7EB; border: 1px solid rgba(255,255,255,0.15); border-bottom: 3px solid #0B0E14; border-radius: 18px; font-size: 15px; }"
+            "QPushButton:hover { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #2C3547, stop:1 #1D2432); border-color: #60A5FA; }"
+            "QPushButton:pressed { padding-top: 2px; border-bottom-width: 1px; }"
+        )
+        self.attach_btn.clicked.connect(self._pick_attachment)
+        comp_l.addWidget(self.attach_btn)
+
         self.mic_btn = QPushButton("🎤")
         self.mic_btn.setObjectName("Mh3DBtn")
         self.mic_btn.setFixedSize(36, 36)
@@ -774,6 +797,35 @@ class ChatSectionWidget(QWidget):
         comp_l.addWidget(self.send_btn)
 
         root.addWidget(composer)
+
+    def refresh_agents(self, agent_registry: Any) -> None:
+        self.agent_selector.refresh_agents(agent_registry)
+
+    def selected_agent(self) -> str:
+        return self.agent_selector.selected_agent_id()
+
+    def set_selected_agent(self, agent_id: str) -> None:
+        self.agent_selector.set_selected_agent_id(agent_id)
+
+    def _pick_attachment(self) -> None:
+        from PySide6.QtWidgets import QFileDialog
+
+        fp, _ = QFileDialog.getOpenFileName(
+            self,
+            "Attach Image or Document",
+            "",
+            "All Supported (*.png *.jpg *.jpeg *.pdf *.docx *.xlsx *.txt *.csv);;All Files (*.*)",
+        )
+        if fp:
+            self._attached_file = fp
+            self.input_box.setPlaceholderText(f"Attached: {Path(fp).name} — type instruction...")
+
+    def consume_attachment(self) -> str:
+        fp = self._attached_file
+        self._attached_file = ""
+        if fp:
+            self.input_box.setPlaceholderText("Ask MH Assistant anything, or tap Mic (Hindi, Hinglish, English)...")
+        return fp
 
     def refresh_providers(self) -> None:
         """Populate provider dropdown from configured keys in CredentialsManager."""

@@ -1739,8 +1739,7 @@ def build_live_host_app(
             raise HTTPException(status_code=401, detail="Unauthorized device credentials.")
         from .persistence import get_operator_db
 
-        rows = get_operator_db().list_chat_task_details(chat_id="", limit=200)
-        match = next((r for r in rows if r.get("task_id") == task_id), None)
+        match = get_operator_db().get_chat_task_detail(task_id)
         return {"task_id": task_id, "found": match is not None, "detail": match or {}}
 
     @app.get("/api/models/usage")
