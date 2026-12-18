@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import re
 import shutil
 import time
 from pathlib import Path
@@ -374,6 +375,107 @@ def web_business_research(
                             source_urls.append(osm_url)
                         if len(records) >= limit:
                             break
+
+            # 3. Topic / small-business opportunity fallback (Wikipedia + DuckDuckGo + local SMEs in city)
+            if not records and amenity.lower() not in {"cafe", "restaurant"}:
+                ddg_url = f"https://api.duckduckgo.com/?q={urllib.parse.quote(query)}&format=json&no_html=1&skip_disambig=1"
+                try:
+                    ddg = client.get(ddg_url)
+                    if ddg.status_code == 200:
+                        ddata = ddg.json() or {}
+                        abs_txt = str(ddata.get("AbstractText") or "").strip()
+                        abs_u = str(ddata.get("AbstractURL") or "").strip()
+                        if abs_txt:
+                            records.append({
+                                "name": str(ddata.get("Heading") or query)[:80],
+                                "address": f"{city}, India",
+                                "phone": "Not Found",
+                                "website": abs_u or "https://duckduckgo.com",
+                                "map_link": abs_u or ddg_url,
+                                "email": "Not Found",
+                                "instagram": "Not Found",
+                                "category": abs_txt[:160],
+                                "rating": "Web Research (DuckDuckGo)",
+                                "hours": "N/A",
+                                "source_url": abs_u or ddg_url,
+                                "checked_date": checked_date,
+                            })
+                            if (abs_u or ddg_url) not in source_urls:
+                                source_urls.append(abs_u or ddg_url)
+                except Exception as exc:
+                    fetch_errors.append(f"DuckDuckGo error: {exc}")
+
+                # Also query Wikipedia API & real local SMEs (cafes/restaurants/shops) in city as target video/marketing prospects
+                try:
+                    wiki_ep = "https://en.wikipedia.org/w/api.php"
+                    wresp = client.get(wiki_ep, params={"action": "query", "list": "search", "srsearch": f"{city} {amenity}", "format": "json", "srlimit": 3})
+                    if wresp.status_code == 200:
+                        for hit in ((wresp.json() or {}).get("query") or {}).get("search") or []:
+                            title_w = str(hit.get("title") or "").strip()
+                            snip_w = re.sub(r"<[^>]+>", "", str(hit.get("snippet") or "")).strip()
+                            w_url = f"https://en.wikipedia.org/wiki/{urllib.parse.quote(title_w.replace(' ', '_'))}"
+                            if title_w:
+                                records.append({
+                                    "name": title_w,
+                                    "address": f"{city}, India",
+                                    "phone": "Not Found",
+                                    "website": w_url,
+                                    "map_link": w_url,
+                                    "email": "Not Found",
+                                    "instagram": "Not Found",
+                                    "category": snip_w[:160] or f"Market Context ({city})",
+                                    "rating": "Wikipedia Source",
+                                    "hours": "N/A",
+                                    "source_url": w_url,
+                                    "checked_date": checked_date,
+                                })
+                                if w_url not in source_urls:
+                                    source_urls.append(w_url)
+                except Exception as exc:
+                    fetch_errors.append(f"Wikipedia error: {exc}")
+
+                if len(records) < limit:
+                    for sme_type in ("cafe", "restaurant", "hotel"):
+                        if len(records) >= limit:
+                            break
+                        try:
+                            nom_sme = client.get(
+                                "https://nominatim.openstreetmap.org/search",
+                                params={"q": f"{sme_type} in {city}", "format": "jsonv2", "addressdetails": 1, "extratags": 1, "limit": 5},
+                            )
+                            if nom_sme.status_code == 200:
+                                for item in nom_sme.json() or []:
+                                    raw_disp = str(item.get("display_name") or "").strip()
+                                    name = str(item.get("name") or raw_disp.split(",")[0]).strip()
+                                    if not name or name.lower() in seen_names:
+                                        continue
+                                    seen_names.add(name.lower())
+                                    lat, lon = item.get("lat"), item.get("lon")
+                                    osm_type = str(item.get("osm_type") or "node")
+                                    osm_id = item.get("osm_id")
+                                    osm_url = f"https://www.openstreetmap.org/{osm_type}/{osm_id}" if osm_id else search_url
+                                    map_link = f"https://www.google.com/maps/search/?api=1&query={lat},{lon}" if (lat and lon) else osm_url
+                                    ext = item.get("extratags") or {}
+                                    records.append({
+                                        "name": name,
+                                        "address": raw_disp or f"{city}, India",
+                                        "phone": str(ext.get("phone") or ext.get("contact:phone") or "").strip() or "Not Found",
+                                        "website": str(ext.get("website") or ext.get("contact:website") or "").strip() or "Not Found",
+                                        "map_link": map_link,
+                                        "email": str(ext.get("email") or ext.get("contact:email") or "").strip() or "Not Found",
+                                        "instagram": str(ext.get("contact:instagram") or ext.get("instagram") or "").strip() or "Not Found",
+                                        "category": f"Local {sme_type.title()} SME ({amenity} prospect)",
+                                        "rating": "OSM Nominatim Prospect",
+                                        "hours": str(ext.get("opening_hours") or "").strip() or "Not Found",
+                                        "source_url": osm_url,
+                                        "checked_date": checked_date,
+                                    })
+                                    if osm_url not in source_urls:
+                                        source_urls.append(osm_url)
+                                    if len(records) >= limit:
+                                        break
+                        except Exception:
+                            pass
     except Exception as exc:  # noqa: BLE001
         fetch_errors.append(f"Web research error: {exc}")
 
