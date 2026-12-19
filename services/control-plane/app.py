@@ -862,6 +862,50 @@ def create_control_plane_app(
         db.log_audit(actor_type="admin", actor_id=str(claims["sub"]), action="update_collaboration_config", resource_type="manager_config", resource_id="default", metadata=collab)
         return {"collaboration": collab, "status": "saved"}
 
+    # ---------- AUTONOMY & RISK POLICY CONFIG ----------
+    @app.get("/api/admin/autonomy/config")
+    def get_autonomy_config(_: dict[str, Any] = Depends(_require_perm("agents:read"))) -> dict[str, Any]:
+        row = db.fetchone("SELECT config_json, version FROM manager_config WHERE config_id = 'default'")
+        try:
+            cfg = json.loads((row or {}).get("config_json") or "{}")
+        except Exception:
+            cfg = {}
+        repo_root = _HERE.parent.parent
+        for extra_path in (repo_root / "apps" / "windows-agent", repo_root / "packages" / "action-protocol"):
+            p_str = str(extra_path)
+            if extra_path.exists() and p_str not in sys.path:
+                sys.path.insert(0, p_str)
+        from mh_agent.autonomy_policy import DEFAULT_AUTONOMY_POLICY
+
+        aut = cfg.get("autonomy") if isinstance(cfg.get("autonomy"), dict) else dict(DEFAULT_AUTONOMY_POLICY)
+        return {"autonomy": aut, "version": (row or {}).get("version", "1.0.0")}
+
+    @app.put("/api/admin/autonomy/config")
+    def update_autonomy_config(payload: dict[str, Any], claims: dict[str, Any] = Depends(_require_perm("manager:write"))) -> dict[str, Any]:
+        row = db.fetchone("SELECT config_json FROM manager_config WHERE config_id = 'default'")
+        try:
+            cfg = json.loads((row or {}).get("config_json") or "{}")
+        except Exception:
+            cfg = {}
+        aut = {
+            "mode": str(payload.get("mode") or "balanced_autonomous"),
+            "approval_expiry_seconds": max(30, min(int(payload.get("approval_expiry_seconds", 300)), 3600)),
+            "max_retries": max(0, min(int(payload.get("max_retries", 2)), 5)),
+            "max_context_turns": max(2, min(int(payload.get("max_context_turns", 8)), 30)),
+            "require_approval_categories": list(payload.get("require_approval_categories") or [
+                "permanent_delete", "send_external_message", "financial_transaction",
+                "public_publish", "share_sensitive_externally", "credential_security_change",
+                "high_impact_system_change",
+            ]),
+        }
+        cfg["autonomy"] = aut
+        db.execute(
+            "UPDATE manager_config SET config_json = ?, updated_by = ?, updated_at = ? WHERE config_id = 'default'",
+            (json.dumps(cfg), str(claims["sub"]), time.time()),
+        )
+        db.log_audit(actor_type="admin", actor_id=str(claims["sub"]), action="update_autonomy_config", resource_type="manager_config", resource_id="default", metadata=aut)
+        return {"autonomy": aut, "status": "saved"}
+
     # ---------- AGENTIC MANAGER CONFIG ----------
     @app.get("/api/admin/manager/config")
     def get_manager_config(_: dict[str, Any] = Depends(_require_perm("agents:read"))) -> dict[str, Any]:

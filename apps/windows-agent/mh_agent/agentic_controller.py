@@ -260,7 +260,104 @@ class CentralAgenticController:
                 clarification_question=deliv.clarification_question,
             )
 
-        # 2B. Conversational Q&A, Greetings, Self-Info (Agents), Planning & Strategy — answer directly like ChatGPT/Gemini!
+        # 2B. Conversational Q&A, Live PC State, Approvals, Greetings, Self-Info (Agents & Capabilities)
+        from .autonomy_policy import (
+            SessionConversationManager,
+            assess_action_risk,
+            classify_user_intent_13,
+            get_live_pc_state_summary,
+        )
+        if not hasattr(self, "_session_mgr"):
+            self._session_mgr = SessionConversationManager()
+        sess_id = str((context or {}).get("session_id") or (context or {}).get("chat_id") or "default")
+        pending_apr = self._session_mgr.get_pending_approval(sess_id)
+        intent_13 = classify_user_intent_13(
+            user_text,
+            has_pending_approval=pending_apr is not None,
+            has_recent_context=bool(self._session_mgr.get_recent_context(sess_id)),
+        )
+        self._session_mgr.record_turn(sess_id, "user", user_text)
+
+        # Handle chat-based approval response cleanly (resume or cancel)
+        if intent_13 == "approval_response" and pending_apr is not None:
+            res_apr = self._session_mgr.resolve_approval(sess_id, user_text)
+            apr_reply = (
+                f"Approved! Proceeding with: {pending_apr.action_description}"
+                if res_apr.get("status") == "approved"
+                else (
+                    f"Cancelled: {pending_apr.action_description} will NOT be executed."
+                    if res_apr.get("status") == "rejected"
+                    else f"Approval expired or unclear ({res_apr.get('status')}). No action executed."
+                )
+            )
+            self._session_mgr.record_turn(sess_id, "assistant", apr_reply)
+            return AgenticResult(
+                task_id=pending_apr.task_id,
+                status=str(res_apr.get("status") or "cancelled"),
+                verified=bool(res_apr.get("ok")),
+                human_reply=apr_reply,
+                summary=apr_reply,
+                intent_type="approval_response",
+                style=tr.style,
+                normalized_english=q_exec,
+                specialists_used=["AgenticAIManager"],
+                model_provider="local_deterministic",
+                model_id="autonomy_policy",
+                model_tier="lightweight",
+            )
+
+        # Pause consequential external/destructive actions for explicit chat approval
+        risk = assess_action_risk(user_text)
+        if risk["requires_approval"]:
+            pa = self._session_mgr.request_approval(
+                session_id=sess_id,
+                task_id=tid,
+                action_description=user_text[:180],
+                category=risk["category"],
+                target=user_text[:120],
+                consequence=risk["reason"],
+            )
+            ask_msg = (
+                f"Ye action consequential hai ({risk['category']}): {risk['reason']}\n"
+                f"Action: {user_text[:160]}\n"
+                f"Kya aap approve karte hain? (Reply **Approve** ya **Reject**)"
+            )
+            self._session_mgr.record_turn(sess_id, "assistant", ask_msg)
+            return AgenticResult(
+                task_id=tid,
+                status="waiting_for_user",
+                verified=False,
+                human_reply=ask_msg,
+                summary=ask_msg,
+                intent_type="approval_required",
+                style=tr.style,
+                normalized_english=q_exec,
+                specialists_used=["AgenticAIManager"],
+                model_provider="local_deterministic",
+                model_id="autonomy_policy",
+                model_tier="lightweight",
+                clarification_question=ask_msg,
+            )
+
+        # Live PC state question (read-only real psutil snapshot)
+        if intent_13 == "pc_state_question":
+            pc_reply = get_live_pc_state_summary(style=tr.style)
+            self._session_mgr.record_turn(sess_id, "assistant", pc_reply)
+            return AgenticResult(
+                task_id=tid,
+                status="completed",
+                verified=True,
+                human_reply=pc_reply,
+                summary=pc_reply,
+                intent_type="pc_state_question",
+                style=tr.style,
+                normalized_english=q_exec,
+                specialists_used=["SystemAgent"],
+                model_provider="local_deterministic",
+                model_id="live_pc_inspector",
+                model_tier="lightweight",
+            )
+
         low_u = user_text.strip().lower()
         is_greeting = low_u.strip("!.?, ") in {"hi", "hii", "hiii", "hello", "hey", "namaste", "good morning", "good afternoon", "good evening", "kaise ho", "kya haal hai"}
         asks_agents = (
