@@ -238,6 +238,53 @@ class OperatorDatabase:
                     last_failure_type TEXT NOT NULL DEFAULT '',
                     updated_at REAL NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS conversation_sessions (
+                    session_id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    tenant_id TEXT NOT NULL DEFAULT 'default',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS conversation_messages (
+                    message_id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL DEFAULT 'owner',
+                    tenant_id TEXT NOT NULL DEFAULT 'default',
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    created_at REAL NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS pending_approvals_v3 (
+                    approval_id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    tenant_id TEXT NOT NULL DEFAULT 'default',
+                    task_id TEXT NOT NULL,
+                    action_description TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    target TEXT NOT NULL DEFAULT '',
+                    consequence TEXT NOT NULL DEFAULT '',
+                    payload_json TEXT NOT NULL DEFAULT '{}',
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    created_at REAL NOT NULL,
+                    expires_at REAL NOT NULL,
+                    resolved_at REAL
+                );
+
+                CREATE TABLE IF NOT EXISTS pending_task_checkpoints (
+                    task_id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    tenant_id TEXT NOT NULL DEFAULT 'default',
+                    original_goal TEXT NOT NULL,
+                    execution_state TEXT NOT NULL,
+                    checkpoint_json TEXT NOT NULL DEFAULT '{}',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
                 """
             )
             conn.execute(
@@ -248,6 +295,191 @@ class OperatorDatabase:
                 "INSERT OR IGNORE INTO schema_migrations (version, name, applied_at) VALUES (2, 'modular_multi_agent_v2', ?)",
                 (time.time(),),
             )
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, name, applied_at) VALUES (3, 'conversation_and_checkpoints_v3', ?)",
+                (time.time(),),
+            )
+
+    # ---------- Migration v3: Persistent Conversations, Approvals & Task Checkpoints ----------
+
+    def append_conversation_message(
+        self,
+        *,
+        session_id: str,
+        role: str,
+        content: str,
+        user_id: str = "owner",
+        tenant_id: str = "default",
+        message_id: str = "",
+    ) -> str:
+        import uuid as _uuid
+
+        now = time.time()
+        mid = message_id or f"msg-{_uuid.uuid4().hex[:10]}"
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """INSERT INTO conversation_sessions (session_id, user_id, tenant_id, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(session_id) DO UPDATE SET updated_at=excluded.updated_at""",
+                (session_id, user_id, tenant_id, now, now),
+            )
+            conn.execute(
+                """INSERT OR IGNORE INTO conversation_messages (message_id, session_id, user_id, tenant_id, role, content, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (mid, session_id, user_id, tenant_id, role, (content or "")[:2000], now),
+            )
+        return mid
+
+    def list_conversation_messages(
+        self,
+        session_id: str,
+        *,
+        user_id: str = "owner",
+        tenant_id: str = "default",
+        limit: int = 12,
+    ) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """SELECT message_id, role, content, created_at FROM conversation_messages
+                WHERE session_id = ? AND user_id = ? AND tenant_id = ?
+                ORDER BY created_at DESC LIMIT ?""",
+                (session_id, user_id, tenant_id, max(1, min(int(limit), 50))),
+            ).fetchall()
+        return [
+            {"message_id": r["message_id"], "role": r["role"], "text": r["content"], "created_at": r["created_at"]}
+            for r in reversed(rows)
+        ]
+
+    def save_pending_approval_v3(self, approval: dict[str, Any]) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """INSERT OR REPLACE INTO pending_approvals_v3
+                (approval_id, session_id, user_id, tenant_id, task_id, action_description, category, target, consequence, payload_json, status, created_at, expires_at, resolved_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    str(approval["approval_id"]),
+                    str(approval["session_id"]),
+                    str(approval.get("user_id") or "owner"),
+                    str(approval.get("tenant_id") or "default"),
+                    str(approval["task_id"]),
+                    str(approval["action_description"]),
+                    str(approval["category"]),
+                    str(approval.get("target") or ""),
+                    str(approval.get("consequence") or ""),
+                    json.dumps(approval.get("payload") or {}),
+                    str(approval.get("status") or "pending"),
+                    float(approval.get("created_at") or time.time()),
+                    float(approval["expires_at"]),
+                    approval.get("resolved_at"),
+                ),
+            )
+
+    def get_active_approval_v3(
+        self,
+        session_id: str,
+        *,
+        user_id: str = "owner",
+        tenant_id: str = "default",
+    ) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                """SELECT * FROM pending_approvals_v3
+                WHERE session_id = ? AND user_id = ? AND tenant_id = ? AND status = 'pending'
+                ORDER BY created_at DESC LIMIT 1""",
+                (session_id, user_id, tenant_id),
+            ).fetchone()
+        if row is None:
+            return None
+        d = dict(row)
+        try:
+            d["payload"] = json.loads(d.pop("payload_json", "{}") or "{}")
+        except Exception:
+            d["payload"] = {}
+        return d
+
+    def get_approval_by_id_v3(self, approval_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM pending_approvals_v3 WHERE approval_id = ?",
+                (approval_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        d = dict(row)
+        try:
+            d["payload"] = json.loads(d.pop("payload_json", "{}") or "{}")
+        except Exception:
+            d["payload"] = {}
+        return d
+
+    def transition_approval_atomic_v3(
+        self,
+        *,
+        approval_id: str,
+        session_id: str,
+        user_id: str,
+        tenant_id: str = "default",
+        new_status: str,
+        now: float | None = None,
+    ) -> bool:
+        """Atomically transition pending -> approved/rejected only for matching owner, session, tenant & non-expired."""
+        ts = float(now if now is not None else time.time())
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                """UPDATE pending_approvals_v3
+                SET status = ?, resolved_at = ?
+                WHERE approval_id = ? AND session_id = ? AND user_id = ? AND tenant_id = ?
+                  AND status = 'pending' AND expires_at > ?""",
+                (new_status, ts, approval_id, session_id, user_id, tenant_id, ts),
+            )
+            return cur.rowcount == 1
+
+    def save_task_checkpoint_v3(
+        self,
+        *,
+        task_id: str,
+        session_id: str,
+        user_id: str,
+        original_goal: str,
+        execution_state: str,
+        checkpoint: dict[str, Any],
+        tenant_id: str = "default",
+    ) -> None:
+        now = time.time()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """INSERT INTO pending_task_checkpoints
+                (task_id, session_id, user_id, tenant_id, original_goal, execution_state, checkpoint_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(task_id) DO UPDATE SET
+                    execution_state=excluded.execution_state,
+                    checkpoint_json=excluded.checkpoint_json,
+                    updated_at=excluded.updated_at""",
+                (task_id, session_id, user_id, tenant_id, original_goal, execution_state, json.dumps(checkpoint), now, now),
+            )
+
+    def get_pending_clarification_v3(
+        self,
+        session_id: str,
+        *,
+        user_id: str = "owner",
+        tenant_id: str = "default",
+    ) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                """SELECT * FROM pending_task_checkpoints
+                WHERE session_id = ? AND user_id = ? AND tenant_id = ? AND execution_state = 'waiting_clarification'
+                ORDER BY updated_at DESC LIMIT 1""",
+                (session_id, user_id, tenant_id),
+            ).fetchone()
+        if row is None:
+            return None
+        d = dict(row)
+        try:
+            d["checkpoint"] = json.loads(d.pop("checkpoint_json", "{}") or "{}")
+        except Exception:
+            d["checkpoint"] = {}
+        return d
 
     def upsert_task(self, task: dict[str, Any]) -> None:
         with self._lock, self._connect() as conn:
