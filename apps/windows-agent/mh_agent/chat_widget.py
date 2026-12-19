@@ -322,53 +322,63 @@ class _TaskTrackerCard(QFrame):
         self._anim_timer.timeout.connect(self._tick_anim)
         self.setMaximumWidth(640)
         self.setStyleSheet(
-            "QFrame { background: rgba(15, 23, 42, 0.92); border: 1px solid rgba(56,189,248,0.35); border-radius: 12px; }"
+            "QFrame { background: rgba(17, 24, 39, 0.88); border: 1px solid rgba(148,163,184,0.18); border-radius: 10px; }"
         )
         root = QVBoxLayout(self)
-        root.setContentsMargins(12, 10, 12, 10)
+        root.setContentsMargins(12, 9, 12, 9)
         root.setSpacing(6)
 
         top = QHBoxLayout()
+        top.setSpacing(8)
+        self.stage_lbl = QLabel("○ Waiting")
+        self.stage_lbl.setStyleSheet("background: rgba(148,163,184,0.14); color: #94A3B8; border-radius: 6px; padding: 2px 7px; font-size: 11px; font-weight: 700; border: none;")
         self.title_lbl = QLabel(task_name[:75])
         self.title_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.title_lbl.setStyleSheet("color: #F8FAFC; font-size: 13px; font-weight: 800; border: none;")
-        self.stage_lbl = QLabel("● Waiting to start")
-        self.stage_lbl.setStyleSheet("background: rgba(148,163,184,0.16); color: #94A3B8; border-radius: 8px; padding: 2px 8px; font-size: 11px; font-weight: 700; border: none;")
-        self.toggle_btn = QPushButton("▸ Task Details")
+        self.title_lbl.setStyleSheet("color: #F1F5F9; font-size: 12px; font-weight: 700; border: none;")
+        self.toggle_btn = QPushButton("▸ Details")
         self.toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.toggle_btn.setStyleSheet("background: rgba(56,189,248,0.10); color: #7DD3FC; font-size: 11px; font-weight: 700; border: 1px solid rgba(56,189,248,0.28); border-radius: 6px; padding: 2px 8px;")
+        self.toggle_btn.setStyleSheet("background: transparent; color: #94A3B8; font-size: 11px; font-weight: 600; border: 1px solid rgba(148,163,184,0.22); border-radius: 6px; padding: 2px 8px;")
         self.toggle_btn.clicked.connect(self._toggle)
-        top.addWidget(self.title_lbl, 1)
         top.addWidget(self.stage_lbl)
+        top.addWidget(self.title_lbl, 1)
         top.addWidget(self.toggle_btn)
         root.addLayout(top)
 
-        self.task_id_lbl = QLabel(f"Task: {task_id}")
-        self.task_id_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.task_id_lbl.setStyleSheet("color: #64748B; font-size: 11px; border: none;")
-        root.addWidget(self.task_id_lbl)
-
-        self.progress_lbl = QLabel("Progress  0 / 0 steps")
-        self.progress_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.progress_lbl.setStyleSheet("color: #E2E8F0; font-size: 12px; font-weight: 700; border: none;")
-        root.addWidget(self.progress_lbl)
-
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
-        self.progress_bar.setValue(10)
+        self.progress_bar.setValue(8)
         self.progress_bar.setTextVisible(False)
-        self.progress_bar.setFixedHeight(6)
+        self.progress_bar.setFixedHeight(3)
         self.progress_bar.setStyleSheet(
-            "QProgressBar { background:#0B101B; border-radius:3px; border:none; }"
-            "QProgressBar::chunk { background:#10B981; border-radius:3px; }"
+            "QProgressBar { background: rgba(148,163,184,0.14); border-radius: 2px; border: none; }"
+            "QProgressBar::chunk { background: #38BDF8; border-radius: 2px; }"
         )
         root.addWidget(self.progress_bar)
 
-        self.meta_lbl = QLabel("Agents: Pending")
+        meta_row = QHBoxLayout()
+        meta_row.setSpacing(8)
+        self.progress_lbl = QLabel("0 / 0 steps")
+        self.progress_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.progress_lbl.setStyleSheet("color: #CBD5E1; font-size: 11px; font-weight: 600; border: none;")
+        self.meta_lbl = QLabel("Preparing plan…")
         self.meta_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.meta_lbl.setStyleSheet("color: #94A3B8; font-size: 11px; border: none;")
         self.meta_lbl.setWordWrap(True)
-        root.addWidget(self.meta_lbl)
+        meta_row.addWidget(self.progress_lbl)
+        meta_row.addWidget(self.meta_lbl, 1)
+        root.addLayout(meta_row)
+
+        self.task_id_lbl = QLabel(f"Task ID: {task_id}")
+        self.task_id_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.task_id_lbl.setStyleSheet("color: #475569; font-size: 10px; border: none;")
+
+        # Antigravity-style inline live step checklist (always crisp & color-coded)
+        self.steps_lbl = QLabel("Waiting for steps...")
+        self.steps_lbl.setTextFormat(Qt.TextFormat.RichText)
+        self.steps_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.steps_lbl.setStyleSheet("color: #CBD5E1; font-size: 11px; padding: 2px 0px; border: none;")
+        self.steps_lbl.setWordWrap(True)
+        root.addWidget(self.steps_lbl)
 
         self.body_widget = QWidget()
         self.body_widget.hide()
@@ -377,11 +387,7 @@ class _TaskTrackerCard(QFrame):
         bl.setSpacing(4)
         self.time_lbl = QLabel(f"Started: {time.strftime('%H:%M:%S')}")
         self.time_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.time_lbl.setStyleSheet("color: #94A3B8; font-size: 10px; border: none;")
-        self.steps_lbl = QLabel("Waiting for steps...")
-        self.steps_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.steps_lbl.setStyleSheet("color: #CBD5E1; font-size: 11px; font-family: Consolas, monospace; border: none;")
-        self.steps_lbl.setWordWrap(True)
+        self.time_lbl.setStyleSheet("color: #64748B; font-size: 10px; border: none;")
         self.ver_lbl = QLabel("")
         self.ver_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.ver_lbl.setStyleSheet("color: #34D399; font-size: 11px; border: none;")
@@ -392,8 +398,8 @@ class _TaskTrackerCard(QFrame):
         self.err_lbl.setStyleSheet("color: #F87171; font-size: 11px; border: none;")
         self.err_lbl.setWordWrap(True)
         self.err_lbl.hide()
+        bl.addWidget(self.task_id_lbl)
         bl.addWidget(self.time_lbl)
-        bl.addWidget(self.steps_lbl)
         bl.addWidget(self.ver_lbl)
         bl.addWidget(self.err_lbl)
         root.addWidget(self.body_widget)
@@ -418,7 +424,7 @@ class _TaskTrackerCard(QFrame):
     def _toggle(self) -> None:
         self._expanded = not self._expanded
         self.body_widget.setVisible(self._expanded)
-        self.toggle_btn.setText("▾ Task Details" if self._expanded else "▸ Task Details")
+        self.toggle_btn.setText("▾ Details" if self._expanded else "▸ Details")
 
     def apply_detail_record(self, detail: dict[str, Any]) -> None:
         st = str(detail.get("status") or "completed").lower()
@@ -539,25 +545,29 @@ class _TaskTrackerCard(QFrame):
         self.meta_lbl.setText(f"Agents: {subs_txt}  •  Subtasks: {done_c}/{tot_c}" + (f"  •  {msg}" if msg else ""))
 
         if plan_steps:
-            grouped: dict[str, list[dict[str, Any]]] = {}
+            import html as _html
+
+            html_lines: list[str] = []
             for s in plan_steps:
-                ag = str(s.get("subagent") or "Agent")
-                grouped.setdefault(ag, []).append(s)
-            lines: list[str] = []
-            for ag, items in grouped.items():
-                lines.append(ag)
-                for s in items:
-                    sst = str(s.get("status") or "pending").lower()
-                    badge = (
-                        "Completed ✓"
-                        if sst in {"completed", "verified"}
-                        else ("Running..." if sst == "running" else ("Failed ✕" if sst == "failed" else "Pending"))
-                    )
-                    act_txt = str(s.get("action") or "")
-                    res_txt = str(s.get("result") or s.get("rationale") or "")
-                    suffix = f" ({res_txt[:50]})" if res_txt else ""
-                    lines.append(f"  - {act_txt}{suffix} — {badge}")
-            self.steps_lbl.setText("\n".join(lines))
+                sst = str(s.get("status") or "pending").lower()
+                if sst in {"completed", "verified"}:
+                    icon, col = "✓", "#34D399"
+                elif sst == "running":
+                    icon, col = "●", "#38BDF8"
+                elif sst == "failed":
+                    icon, col = "✕", "#F87171"
+                else:
+                    icon, col = "○", "#64748B"
+                ag = _html.escape(str(s.get("subagent") or "Agent"))
+                act_txt = _html.escape(str(s.get("action") or ""))
+                res_txt = _html.escape(str(s.get("result") or s.get("rationale") or "")[:60])
+                detail = f" <span style='color:#64748B;'>— {res_txt}</span>" if res_txt else ""
+                html_lines.append(
+                    f"<div style='margin:2px 0;'><span style='color:{col}; font-weight:700;'>{icon}</span> "
+                    f"<span style='color:#E2E8F0; font-weight:600;'>{act_txt}</span> "
+                    f"<span style='color:#7DD3FC;'>({ag})</span>{detail}</div>"
+                )
+            self.steps_lbl.setText("".join(html_lines))
 
         err = str(ev.get("error") or "").strip()
         if err:
