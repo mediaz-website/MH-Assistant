@@ -1008,12 +1008,28 @@ class ChatSectionWidget(QWidget):
 
     def upsert_task_tracker(self, ev: dict[str, Any], task_name: str = "") -> None:
         tid = str(ev.get("task_id") or "active-task")
+        st = str(ev.get("stage") or ev.get("status") or "").strip().lower()
+        plan_steps = ev.get("plan_steps") or []
+        tot_c = int(ev.get("total_count") or len(plan_steps))
+
         card = self._trackers.get(tid)
         # Single-card guarantee: reuse active turn's card even if task_id changes (e.g. ag-... -> coord-...)
         if card is None and self._active_tracker_tid:
             card = self._trackers.get(self._active_tracker_tid)
             if card is not None:
                 self._trackers[tid] = card
+
+        # Hide live tracker card once task completes — final details belong cleanly in the chat reply!
+        if st in {"verified", "completed", "complete"}:
+            if card is not None:
+                card.stop_animation()
+                card.hide()
+            return
+
+        # Never show a card for simple chat/understanding with 0 actual subtasks
+        if card is None and tot_c == 0 and st in {"", "understanding", "pending", "not_started"}:
+            return
+
         if card is None:
             card = _TaskTrackerCard(
                 task_id=tid,
@@ -1026,6 +1042,7 @@ class ChatSectionWidget(QWidget):
             self._active_tracker_tid = tid
             self._msg_layout.insertWidget(self._msg_layout.count() - 1, card)
             self.scroll_to_bottom()
+        card.show()
         card.update_from_event(ev)
 
     def load_task_detail_record(self, detail: dict[str, Any]) -> None:
@@ -1094,6 +1111,12 @@ class ChatSectionWidget(QWidget):
             self._active_tracker_tid = ""
         else:
             self._clear_processing()
+            # Hide the live progress card once the assistant posts the final reply bubble
+            if self._active_tracker_tid:
+                active_card = self._trackers.get(self._active_tracker_tid)
+                if active_card is not None:
+                    active_card.stop_animation()
+                    active_card.hide()
         row = _ChatMessageRow(
             role=role,
             text=text,
