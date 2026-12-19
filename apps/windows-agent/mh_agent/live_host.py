@@ -147,7 +147,14 @@ def build_live_host_app(
     session = session_manager or RemoteSessionManager(service)
 
     lan_ip = get_lan_ip()
-    relay_url = public_relay_url or f"ws://{lan_ip}:{port}"
+    local_ws_url = f"ws://{lan_ip}:{port}"
+    # Pairing HTTP endpoints (/api/pairing/*) and local WS auth (/ws/{peer_id}) live on this host.
+    # Cloudflare relay (relay.mediazhub.com) does NOT serve /api/pairing/* (returns 404).
+    relay_url = (
+        local_ws_url
+        if (public_relay_url is None or public_relay_url == DEFAULT_CLOUDFLARE_RELAY)
+        else public_relay_url
+    )
     pairing = PairingManager(
         host_id=resolved_host_id,
         host_name=cfg.host_name,
