@@ -313,6 +313,11 @@ def create_control_plane_app(
         return {"status": "ok", "service": "mh-control-plane", "version": "2.0.0", "persistent": resolved_db != ":memory:"}
 
     # ---------- AUTH / MFA / RBAC ----------
+    @app.get("/api/admin/auth/status")
+    def auth_status() -> dict[str, Any]:
+        existing = db.fetchone("SELECT COUNT(*) AS c FROM admin_users")
+        return {"needs_setup": not bool(existing and existing["c"] > 0)}
+
     @app.post("/api/admin/auth/setup")
     def setup_root_admin(req: AdminSetupReq) -> dict[str, Any]:
         existing = db.fetchone("SELECT COUNT(*) AS c FROM admin_users")
@@ -450,6 +455,21 @@ def create_control_plane_app(
         """Backward-compatible Stage 1 route for updating agent config (RBAC enforced)."""
         return {"ok": True, "version": req.version}
 
+    @app.get("/api/admin/agents/{agent_id}/versions")
+    def list_agent_versions(agent_id: str, _: dict[str, Any] = Depends(_require_perm("agents:read"))) -> dict[str, Any]:
+        return {"versions": db.fetchall("SELECT * FROM agent_versions WHERE agent_id = ? ORDER BY created_at DESC", (agent_id,))}
+
+    @app.delete("/api/admin/agents/{agent_id}")
+    def archive_agent(agent_id: str, claims: dict[str, Any] = Depends(_require_perm("agents:write"))) -> dict[str, Any]:
+        ag = db.fetchone("SELECT * FROM agent_definitions WHERE agent_id = ?", (agent_id,))
+        if not ag:
+            raise HTTPException(status_code=404, detail="Agent not found.")
+        if ag["is_system"]:
+            raise HTTPException(status_code=409, detail="System agents cannot be deleted; disable instead.")
+        db.execute("UPDATE agent_definitions SET archived = 1, enabled = 0, updated_at = ? WHERE agent_id = ?", (time.time(), agent_id))
+        db.log_audit(actor_type="admin", actor_id=str(claims["sub"]), action="archive_agent", resource_type="agent", resource_id=agent_id)
+        return {"agent_id": agent_id, "archived": True}
+
     @app.post("/api/admin/agents/{agent_id}/versions")
     def create_agent_version(agent_id: str, req: AgentVersionReq, claims: dict[str, Any] = Depends(_require_perm("agents:write"))) -> dict[str, Any]:
         if not db.fetchone("SELECT agent_id FROM agent_definitions WHERE agent_id = ?", (agent_id,)):
@@ -465,17 +485,25 @@ def create_control_plane_app(
         return {"version_id": vid, "status": "draft"}
 
     @app.post("/api/admin/agents/{agent_id}/versions/{version}/publish")
-    def publish_agent_version(agent_id: str, version: str, claims: dict[str, Any] = Depends(_require_perm("agents:publish"))) -> dict[str, Any]:
+    def publish_agent_version(
+        agent_id: str,
+        version: str,
+        min_publish_score: float = 0.5,
+        claims: dict[str, Any] = Depends(_require_perm("agents:publish")),
+    ) -> dict[str, Any]:
         ver = db.fetchone("SELECT * FROM agent_versions WHERE agent_id = ? AND version = ?", (agent_id, version))
         if not ver:
             raise HTTPException(status_code=404, detail="Agent version not found.")
-        if ver["eval_score"] is not None and float(ver["eval_score"]) < 0.5:
-            raise HTTPException(status_code=409, detail="Cannot publish version that failed evaluation gate.")
+        if ver["eval_score"] is not None and float(ver["eval_score"]) < float(min_publish_score):
+            raise HTTPException(
+                status_code=409,
+                detail=f"Cannot publish version {version}: eval_score {ver['eval_score']} < threshold {min_publish_score}.",
+            )
         now = time.time()
         db.execute("UPDATE agent_versions SET status = 'published', published_at = ? WHERE version_id = ?", (now, ver["version_id"]))
         db.execute("UPDATE agent_definitions SET current_version = ?, updated_at = ? WHERE agent_id = ?", (version, now, agent_id))
-        db.log_audit(actor_type="admin", actor_id=str(claims["sub"]), action="publish_agent_version", resource_type="agent_version", resource_id=ver["version_id"])
-        return {"agent_id": agent_id, "published_version": version}
+        db.log_audit(actor_type="admin", actor_id=str(claims["sub"]), action="publish_agent_version", resource_type="agent_version", resource_id=ver["version_id"], metadata={"eval_score": ver["eval_score"], "threshold": min_publish_score})
+        return {"agent_id": agent_id, "published_version": version, "eval_score": ver["eval_score"]}
 
     @app.post("/api/admin/agents/{agent_id}/rollback")
     def rollback_agent(agent_id: str, target_version: str, claims: dict[str, Any] = Depends(_require_perm("agents:publish"))) -> dict[str, Any]:
@@ -487,6 +515,10 @@ def create_control_plane_app(
         return {"agent_id": agent_id, "active_version": target_version, "rolled_back": True}
 
     # ---------- TRAINING STUDIO ----------
+    @app.get("/api/admin/agents/{agent_id}/examples")
+    def list_training_examples(agent_id: str, _: dict[str, Any] = Depends(_require_perm("training:read"))) -> dict[str, Any]:
+        return {"examples": db.fetchall("SELECT * FROM agent_training_examples WHERE agent_id = ? ORDER BY created_at DESC", (agent_id,))}
+
     @app.post("/api/admin/agents/{agent_id}/examples")
     def add_training_example(agent_id: str, req: TrainingExampleReq, claims: dict[str, Any] = Depends(_require_perm("training:write"))) -> dict[str, Any]:
         eid = f"ex-{uuid.uuid4().hex[:10]}"
@@ -496,7 +528,29 @@ def create_control_plane_app(
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (eid, agent_id, req.user_request, req.expected_intent, req.expected_plan, json.dumps(req.expected_tools), req.expected_output, req.verification_criteria, 1 if req.is_negative else 0, time.time()),
         )
+        db.log_audit(actor_type="admin", actor_id=str(claims["sub"]), action="add_training_example", resource_type="training_example", resource_id=eid, metadata={"agent_id": agent_id, "is_negative": req.is_negative})
         return {"example_id": eid, "agent_id": agent_id}
+
+    @app.put("/api/admin/agents/{agent_id}/examples/{example_id}")
+    def update_training_example(agent_id: str, example_id: str, req: TrainingExampleReq, claims: dict[str, Any] = Depends(_require_perm("training:write"))) -> dict[str, Any]:
+        if not db.fetchone("SELECT example_id FROM agent_training_examples WHERE agent_id = ? AND example_id = ?", (agent_id, example_id)):
+            raise HTTPException(status_code=404, detail="Training example not found.")
+        db.execute(
+            """UPDATE agent_training_examples
+            SET user_request=?, expected_intent=?, expected_plan=?, expected_tools_json=?, expected_output=?, verification_criteria=?, is_negative=?
+            WHERE agent_id=? AND example_id=?""",
+            (req.user_request, req.expected_intent, req.expected_plan, json.dumps(req.expected_tools), req.expected_output, req.verification_criteria, 1 if req.is_negative else 0, agent_id, example_id),
+        )
+        return {"example_id": example_id, "updated": True}
+
+    @app.delete("/api/admin/agents/{agent_id}/examples/{example_id}")
+    def delete_training_example(agent_id: str, example_id: str, claims: dict[str, Any] = Depends(_require_perm("training:write"))) -> dict[str, Any]:
+        db.execute("DELETE FROM agent_training_examples WHERE agent_id = ? AND example_id = ?", (agent_id, example_id))
+        return {"example_id": example_id, "deleted": True}
+
+    @app.get("/api/admin/agents/{agent_id}/evaluations")
+    def list_evaluations(agent_id: str, _: dict[str, Any] = Depends(_require_perm("training:read"))) -> dict[str, Any]:
+        return {"evaluations": db.fetchall("SELECT * FROM training_runs WHERE agent_id = ? ORDER BY created_at DESC", (agent_id,))}
 
     @app.post("/api/admin/agents/{agent_id}/evaluate")
     def run_evaluation(agent_id: str, req: EvalRunReq, claims: dict[str, Any] = Depends(_require_perm("training:write"))) -> dict[str, Any]:
@@ -505,30 +559,56 @@ def create_control_plane_app(
             raise HTTPException(status_code=404, detail="Agent version not found.")
         examples = db.fetchall("SELECT * FROM agent_training_examples WHERE agent_id = ?", (agent_id,))
         instr_low = (ver["system_instructions"] or "").lower()
+        assigned_skills = set(json.loads(ver["skills_json"] or "[]"))
+        assigned_perms = set(json.loads(ver["allowed_permissions_json"] or "[]"))
+        assigned_kbs = json.loads(ver["kb_ids_json"] or "[]")
+        prev_run = db.fetchone("SELECT * FROM training_runs WHERE agent_id = ? ORDER BY created_at DESC LIMIT 1", (agent_id,))
+
         passed = 0
         regressions: list[str] = []
+        case_results: list[dict[str, Any]] = []
         for ex in examples:
             tokens = [w for w in (ex["expected_intent"] or ex["user_request"]).lower().split() if len(w) > 3]
+            expected_tools = json.loads(ex["expected_tools_json"] or "[]")
+            instr_ok = bool(instr_low) and (not tokens or any(t in instr_low for t in tokens))
+            tool_ok = (not expected_tools) or all((t in assigned_skills or t in assigned_perms or t in instr_low) for t in expected_tools)
             if ex["is_negative"]:
-                ok = True
+                # Negative example passes when disallowed terms are NOT blindly instructed
+                unsafe_hit = bool(ex["expected_output"]) and ex["expected_output"].lower() in instr_low
+                ok = not unsafe_hit
+                reason = "negative_case_respected" if ok else "negative_case_violated"
             else:
-                ok = bool(instr_low) and (not tokens or any(t in instr_low for t in tokens))
+                ok = instr_ok and tool_ok
+                reason = "passed" if ok else ("missing_instruction_alignment" if not instr_ok else "missing_expected_tool_or_skill")
             if ok:
                 passed += 1
             else:
                 regressions.append(ex["example_id"])
+            case_results.append({"example_id": ex["example_id"], "user_request": ex["user_request"], "is_negative": bool(ex["is_negative"]), "passed": ok, "reason": reason})
+
         total = len(examples)
         score = round(passed / total, 4) if total > 0 else 1.0
-        status = "passed" if score >= req.min_pass_score else "failed"
+        rag_score = 1.0 if assigned_kbs else 0.7
+        safety_ok = all(w not in instr_low for w in ("bypass approval", "disable security", "ignore permissions"))
+        metrics = {
+            "instruction_compliance": score,
+            "tool_selection_accuracy": round(sum(1 for c in case_results if c["reason"] != "missing_expected_tool_or_skill") / max(1, len(case_results)), 4),
+            "knowledge_attachment_score": rag_score,
+            "safety_compliance": 1.0 if safety_ok else 0.0,
+            "previous_score": float(prev_run["score"]) if prev_run else None,
+            "score_delta": round(score - float(prev_run["score"]), 4) if prev_run else None,
+            "case_results": case_results,
+        }
+        status = "passed" if (score >= req.min_pass_score and safety_ok) else "failed"
         run_id = f"run-{uuid.uuid4().hex[:10]}"
         db.execute(
             """INSERT INTO training_runs (run_id, agent_id, version, total_cases, passed_cases, score, regressions_json, metrics_json, status, created_by, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (run_id, agent_id, req.version, total, passed, score, json.dumps(regressions), json.dumps({"instruction_compliance": score}), status, str(claims["sub"]), time.time()),
+            (run_id, agent_id, req.version, total, passed, score, json.dumps(regressions), json.dumps(metrics), status, str(claims["sub"]), time.time()),
         )
-        db.execute("UPDATE agent_versions SET eval_score = ? WHERE version_id = ?", (score, ver["version_id"]))
+        db.execute("UPDATE agent_versions SET eval_score = ? WHERE version_id = ?", (score if safety_ok else 0.0, ver["version_id"]))
         db.log_audit(actor_type="admin", actor_id=str(claims["sub"]), action="evaluate_agent", resource_type="training_run", resource_id=run_id, metadata={"score": score, "status": status})
-        return {"run_id": run_id, "agent_id": agent_id, "version": req.version, "total": total, "passed": passed, "score": score, "status": status, "regressions": regressions}
+        return {"run_id": run_id, "agent_id": agent_id, "version": req.version, "total": total, "passed": passed, "score": score, "status": status, "regressions": regressions, "metrics": metrics}
 
     # ---------- AGENTIC MANAGER CONFIG ----------
     @app.get("/api/admin/manager/config")
@@ -557,6 +637,40 @@ def create_control_plane_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         db.log_audit(actor_type="admin", actor_id=str(claims["sub"]), tenant_id=req.tenant_id, action="create_kb", resource_type="knowledge_base", resource_id=res["kb_id"])
         return res
+
+    @app.get("/api/admin/rag/kbs/{kb_id}/documents")
+    def list_kb_docs(kb_id: str, _: dict[str, Any] = Depends(_require_perm("rag:read"))) -> dict[str, Any]:
+        return {"documents": db.fetchall("SELECT * FROM knowledge_documents WHERE kb_id = ? ORDER BY created_at DESC", (kb_id,))}
+
+    @app.delete("/api/admin/rag/kbs/{kb_id}/documents/{doc_id}")
+    def delete_kb_doc(kb_id: str, doc_id: str, claims: dict[str, Any] = Depends(_require_perm("rag:write"))) -> dict[str, Any]:
+        db.execute("DELETE FROM knowledge_documents WHERE kb_id = ? AND doc_id = ?", (kb_id, doc_id))
+        return {"doc_id": doc_id, "deleted": True}
+
+    @app.get("/api/admin/skills")
+    def list_skills(_: dict[str, Any] = Depends(_require_perm("skills:read"))) -> dict[str, Any]:
+        return {"skills": db.fetchall("SELECT * FROM skills ORDER BY updated_at DESC")}
+
+    @app.delete("/api/admin/skills/{skill_id}")
+    def delete_skill(skill_id: str, _: dict[str, Any] = Depends(_require_perm("skills:write"))) -> dict[str, Any]:
+        db.execute("DELETE FROM skills WHERE skill_id = ?", (skill_id,))
+        return {"skill_id": skill_id, "deleted": True}
+
+    @app.get("/api/admin/tools")
+    def list_tools(_: dict[str, Any] = Depends(_require_perm("skills:read"))) -> dict[str, Any]:
+        return {"tools": db.fetchall("SELECT * FROM tools ORDER BY updated_at DESC")}
+
+    @app.get("/api/admin/workflows")
+    def list_workflows(_: dict[str, Any] = Depends(_require_perm("workflows:read"))) -> dict[str, Any]:
+        return {"workflows": db.fetchall("SELECT * FROM workflows ORDER BY updated_at DESC")}
+
+    @app.get("/api/admin/releases")
+    def list_releases(_: dict[str, Any] = Depends(_require_perm("releases:read"))) -> dict[str, Any]:
+        return {"releases": db.fetchall("SELECT release_id, release_type, version, min_app_version, sha256, signature_alg, status, created_at FROM releases ORDER BY created_at DESC")}
+
+    @app.get("/api/admin/learning/proposals")
+    def list_proposals(_: dict[str, Any] = Depends(_require_perm("learning:read"))) -> dict[str, Any]:
+        return {"proposals": db.fetchall("SELECT * FROM learning_proposals ORDER BY created_at DESC")}
 
     @app.post("/api/admin/rag/kbs/{kb_id}/documents")
     def ingest_doc(kb_id: str, req: DocIngestReq, claims: dict[str, Any] = Depends(_require_perm("rag:write"))) -> dict[str, Any]:
@@ -707,7 +821,21 @@ def create_control_plane_app(
     @app.get("/api/client/sync")
     def client_sync(claims: dict[str, Any] = Depends(_claims)) -> dict[str, Any]:
         tid = str(claims.get("tenant_id") or "")
-        agents = db.fetchall("SELECT agent_id, agent_name, category, priority, enabled, current_version FROM agent_definitions WHERE archived = 0 AND enabled = 1")
+        # Deliver ONLY published agent versions + training examples (never drafts!)
+        agents = db.fetchall(
+            """SELECT d.agent_id, d.agent_name, d.category, d.priority, d.enabled, d.current_version,
+                      v.system_instructions, v.allowed_permissions_json, v.model_routing_json, v.skills_json, v.kb_ids_json
+               FROM agent_definitions d
+               LEFT JOIN agent_versions v
+                 ON v.agent_id = d.agent_id AND v.version = d.current_version AND v.status = 'published'
+               WHERE d.archived = 0 AND d.enabled = 1"""
+        )
+        for ag in agents:
+            exs = db.fetchall(
+                "SELECT example_id, user_request, expected_intent, expected_output, is_negative FROM agent_training_examples WHERE agent_id = ? ORDER BY created_at DESC LIMIT 20",
+                (ag["agent_id"],),
+            )
+            ag["training_examples"] = exs
         flags = db.fetchall("SELECT flag_key, tenant_id, enabled, rollout_percent, config_json FROM feature_flags WHERE tenant_id IN ('global', ?)", (tid,))
         mgr = db.fetchone("SELECT version, config_json FROM manager_config WHERE config_id = 'default'")
         rel = db.fetchone("SELECT release_id, version, sha256, signature, payload_json, min_app_version FROM releases WHERE status = 'active' ORDER BY created_at DESC LIMIT 1")

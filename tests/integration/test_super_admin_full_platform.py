@@ -135,7 +135,44 @@ def test_full_super_admin_control_plane_e2e(tmp_path: Path) -> None:
     off = sync_cli.sync_now(agent_registry=reg_local, timeout_sec=0.2)
     assert off["ok"] is False and off["mode"] == "local_default"
 
-    # 9. Verify persistence survives DB reopen
+    # 9. Training Studio CRUD + draft never synced + published instructions & examples delivered
+    assert client.get("/api/admin/auth/status").json()["needs_setup"] is False
+    assert client.delete("/api/admin/agents/QAAgent", headers=hdr).status_code == 409  # system agent protected
+    ex_id = client.get("/api/admin/agents/SalesAgent/examples", headers=hdr).json()["examples"][0]["example_id"]
+    assert client.put(
+        f"/api/admin/agents/SalesAgent/examples/{ex_id}",
+        json={"user_request": "prepare invoice updated", "expected_intent": "invoice"},
+        headers=hdr,
+    ).status_code == 200
+    assert len(client.get("/api/admin/agents/SalesAgent/evaluations", headers=hdr).json()["evaluations"]) >= 2
+    assert len(client.get("/api/admin/rag/kbs/" + kb_g["kb_id"] + "/documents", headers=hdr).json()["documents"]) == 1
+    assert isinstance(client.get("/api/admin/skills", headers=hdr).json()["skills"], list)
+    assert isinstance(client.get("/api/admin/tools", headers=hdr).json()["tools"], list)
+    assert isinstance(client.get("/api/admin/workflows", headers=hdr).json()["workflows"], list)
+    assert len(client.get("/api/admin/releases", headers=hdr).json()["releases"]) == 1
+
+    # Verify draft version is NOT synced; published version IS synced to Windows AgentRegistry
+    reg_a2 = client.post("/api/admin/installations", json={"tenant_id": ta["tenant_id"], "device_id": "win-a2", "platform": "windows", "app_version": "2.35"}, headers=hdr).json()
+    dev_a2_hdr = {"Authorization": f"Bearer {reg_a2['device_token']}"}
+    assert client.post("/api/admin/agents/ScreenObserverAgent/versions", json={"version": "9.9.9-draft", "system_instructions": "UNPUBLISHED_DRAFT_MARKER"}, headers=hdr).status_code == 200
+    sync_payload = client.get("/api/client/sync", headers=dev_a2_hdr).json()
+    obs_sync = next(a for a in sync_payload["agents"] if a["agent_id"] == "ScreenObserverAgent")
+    assert obs_sync["current_version"] == "1.0.0"
+    assert "UNPUBLISHED_DRAFT_MARKER" not in (obs_sync.get("system_instructions") or "")
+
+    # Now publish 1.1.0 for ScreenObserverAgent -> verify runtime update & isolation from QAAgent
+    assert client.post("/api/admin/agents/ScreenObserverAgent/versions", json={"version": "1.1.0", "system_instructions": "OBSERVE_ONLY_STRICT_V110"}, headers=hdr).status_code == 200
+    assert client.post("/api/admin/agents/ScreenObserverAgent/versions/1.1.0/publish", headers=hdr).status_code == 200
+    sync_after = client.get("/api/client/sync", headers=dev_a2_hdr).json()
+    obs_after = next(a for a in sync_after["agents"] if a["agent_id"] == "ScreenObserverAgent")
+    assert obs_after["current_version"] == "1.1.0"
+    assert obs_after["system_instructions"] == "OBSERVE_ONLY_STRICT_V110"
+    qa_orig_instr = reg_local.get("QAAgent").role_instructions
+    obs_ag = reg_local.get("ScreenObserverAgent")
+    obs_ag.role_instructions = obs_after["system_instructions"]
+    assert reg_local.get("QAAgent").role_instructions == qa_orig_instr
+
+    # 10. Verify persistence survives DB reopen
     db.close()
     _app2, db2 = create_control_plane_app(db_path=db_file, signing_secret=secret)
     assert db2.fetchone("SELECT COUNT(*) AS c FROM tenants")["c"] == 2

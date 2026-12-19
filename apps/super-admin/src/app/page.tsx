@@ -5,44 +5,96 @@ import React, { useCallback, useEffect, useState } from "react";
 const API_BASE = process.env.NEXT_PUBLIC_CONTROL_PLANE_URL || "http://127.0.0.1:8800";
 
 const NAV_ITEMS = [
-  { id: "overview", label: "Overview" },
-  { id: "agents", label: "Agents" },
+  { id: "overview", label: "Dashboard" },
+  { id: "agents", label: "Agents (13)" },
   { id: "training", label: "Training Studio" },
   { id: "manager", label: "AI Manager" },
   { id: "rag", label: "RAG Knowledge" },
   { id: "skills", label: "Skills & Tools" },
   { id: "workflows", label: "Workflows" },
-  { id: "features", label: "Features" },
-  { id: "models", label: "Models & APIs" },
-  { id: "customers", label: "Customers" },
+  { id: "models", label: "Model Providers" },
+  { id: "features", label: "Feature Flags" },
+  { id: "customers", label: "Customers & Devices" },
   { id: "releases", label: "Releases & OTA" },
-  { id: "security", label: "Security & Audit" },
+  { id: "security", label: "Audit & Security" },
 ] as const;
 
 type NavId = (typeof NAV_ITEMS)[number]["id"];
 
 export default function SuperAdminApp() {
-  const [token, setToken] = useState<string>("");
-  const [email, setEmail] = useState<string>("");
-  const [password, setPassword] = useState<string>("");
-  const [totp, setTotp] = useState<string>("");
+  const [token, setToken] = useState("");
+  const [needsSetup, setNeedsSetup] = useState(false);
+  const [setupTotp, setSetupTotp] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [totp, setTotp] = useState("");
   const [active, setActive] = useState<NavId>("overview");
-  const [statusMsg, setStatusMsg] = useState<string>("");
-  const [errorMsg, setErrorMsg] = useState<string>("");
+  const [statusMsg, setStatusMsg] = useState("");
+  const [errorMsg, setErrorMsg] = useState("");
 
+  // Shared live state
   const [overview, setOverview] = useState<Record<string, any> | null>(null);
   const [agents, setAgents] = useState<any[]>([]);
-  const [tenants, setTenants] = useState<any[]>([]);
+  const [selectedAgentId, setSelectedAgentId] = useState("ScreenObserverAgent");
+  const [agentVersions, setAgentVersions] = useState<any[]>([]);
+  const [examples, setExamples] = useState<any[]>([]);
+  const [evaluations, setEvaluations] = useState<any[]>([]);
+  const [lastEval, setLastEval] = useState<any | null>(null);
+
   const [kbs, setKbs] = useState<any[]>([]);
-  const [features, setFeatures] = useState<any[]>([]);
+  const [selectedKbId, setSelectedKbId] = useState("");
+  const [kbDocs, setKbDocs] = useState<any[]>([]);
+  const [ragResults, setRagResults] = useState<any[]>([]);
+
+  const [skills, setSkills] = useState<any[]>([]);
+  const [tools, setTools] = useState<any[]>([]);
+  const [workflows, setWorkflows] = useState<any[]>([]);
   const [providers, setProviders] = useState<any[]>([]);
+  const [features, setFeatures] = useState<any[]>([]);
+  const [tenants, setTenants] = useState<any[]>([]);
+  const [releases, setReleases] = useState<any[]>([]);
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
+  const [managerCfg, setManagerCfg] = useState<string>("{}");
+
+  // Form states
   const [newAgentId, setNewAgentId] = useState("");
   const [newAgentName, setNewAgentName] = useState("");
-  const [newTenantName, setNewTenantName] = useState("");
+  const [draftVersion, setDraftVersion] = useState("1.1.0");
+  const [draftInstr, setDraftInstr] = useState("");
+  const [exReq, setExReq] = useState("");
+  const [exIntent, setExIntent] = useState("");
+  const [exTools, setExTools] = useState("");
+  const [exNeg, setExNeg] = useState(false);
+
   const [newKbName, setNewKbName] = useState("");
+  const [newKbScope, setNewKbScope] = useState("global");
+  const [docTitle, setDocTitle] = useState("");
+  const [docContent, setDocContent] = useState("");
   const [ragQuery, setRagQuery] = useState("");
-  const [ragResults, setRagResults] = useState<any[]>([]);
+
+  const [skillId, setSkillId] = useState("");
+  const [skillName, setSkillName] = useState("");
+  const [toolId, setToolId] = useState("");
+  const [toolName, setToolName] = useState("");
+  const [wfId, setWfId] = useState("");
+  const [wfName, setWfName] = useState("");
+
+  const [provId, setProvId] = useState("groq");
+  const [provName, setProvName] = useState("Groq");
+  const [provModel, setProvModel] = useState("llama-3.3-70b-versatile");
+  const [provKey, setProvKey] = useState("");
+
+  const [flagKey, setFlagKey] = useState("");
+  const [newTenantName, setNewTenantName] = useState("");
+  const [relVersion, setRelVersion] = useState("1.0.1");
+  const [revokeJti, setRevokeJti] = useState("");
+
+  useEffect(() => {
+    fetch(`${API_BASE}/api/admin/auth/status`)
+      .then((r) => r.json())
+      .then((d) => setNeedsSetup(Boolean(d.needs_setup)))
+      .catch(() => {});
+  }, []);
 
   const api = useCallback(
     async (path: string, init?: RequestInit) => {
@@ -63,33 +115,86 @@ export default function SuperAdminApp() {
     [token]
   );
 
+  const loadTrainingData = useCallback(
+    async (aid: string) => {
+      if (!token || !aid) return;
+      const [vers, exs, evs] = await Promise.all([
+        api(`/api/admin/agents/${aid}/versions`),
+        api(`/api/admin/agents/${aid}/examples`),
+        api(`/api/admin/agents/${aid}/evaluations`),
+      ]);
+      setAgentVersions(vers.versions || []);
+      setExamples(exs.examples || []);
+      setEvaluations(evs.evaluations || []);
+      if (vers.versions?.length > 0 && !draftInstr) {
+        setDraftInstr(vers.versions[0].system_instructions || "");
+      }
+    },
+    [api, token, draftInstr]
+  );
+
   const loadSection = useCallback(
     async (sec: NavId) => {
       if (!token) return;
       setErrorMsg("");
       try {
         if (sec === "overview") setOverview(await api("/api/admin/overview"));
-        if (sec === "agents" || sec === "training") setAgents((await api("/api/admin/agents")).agents || []);
-        if (sec === "customers") setTenants((await api("/api/admin/tenants")).tenants || []);
-        if (sec === "rag") setKbs((await api("/api/admin/rag/kbs")).knowledge_bases || []);
-        if (sec === "features") setFeatures((await api("/api/admin/features")).features || []);
+        if (sec === "agents" || sec === "training") {
+          const list = (await api("/api/admin/agents")).agents || [];
+          setAgents(list);
+          if (sec === "training") await loadTrainingData(selectedAgentId);
+        }
+        if (sec === "manager") {
+          const mc = await api("/api/admin/manager/config");
+          setManagerCfg(mc.config_json || "{}");
+        }
+        if (sec === "rag") {
+          const list = (await api("/api/admin/rag/kbs")).knowledge_bases || [];
+          setKbs(list);
+          const kid = selectedKbId || list[0]?.kb_id || "";
+          setSelectedKbId(kid);
+          if (kid) setKbDocs((await api(`/api/admin/rag/kbs/${kid}/documents`)).documents || []);
+        }
+        if (sec === "skills") {
+          const [sk, tl] = await Promise.all([api("/api/admin/skills"), api("/api/admin/tools")]);
+          setSkills(sk.skills || []);
+          setTools(tl.tools || []);
+        }
+        if (sec === "workflows") setWorkflows((await api("/api/admin/workflows")).workflows || []);
         if (sec === "models") setProviders((await api("/api/admin/models")).providers || []);
+        if (sec === "features") setFeatures((await api("/api/admin/features")).features || []);
+        if (sec === "customers") setTenants((await api("/api/admin/tenants")).tenants || []);
+        if (sec === "releases") setReleases((await api("/api/admin/releases")).releases || []);
         if (sec === "security") setAuditLogs((await api("/api/admin/audit-logs")).logs || []);
       } catch (e: any) {
         setErrorMsg(String(e.message || e));
       }
     },
-    [api, token]
+    [api, token, selectedAgentId, selectedKbId, loadTrainingData]
   );
 
   useEffect(() => {
     if (token) void loadSection(active);
   }, [active, token, loadSection]);
 
-  async function handleLogin(e: React.FormEvent) {
+  async function handleAuth(e: React.FormEvent) {
     e.preventDefault();
     setErrorMsg("");
     try {
+      if (needsSetup) {
+        const res = await fetch(`${API_BASE}/api/admin/auth/setup`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email, password, enable_mfa: true }),
+        }).then(async (r) => {
+          if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || "Setup failed");
+          return r.json();
+        });
+        setSetupTotp(res.totp_secret || "");
+        setNeedsSetup(false);
+        setStatusMsg("Root admin created! Save your TOTP secret in your authenticator app and sign in.");
+        return;
+      }
       const data = await fetch(`${API_BASE}/api/admin/auth/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -99,7 +204,7 @@ export default function SuperAdminApp() {
         return r.json();
       });
       setToken(data.access_token);
-      setStatusMsg(`Signed in as ${data.email} (${data.role_id})`);
+      setStatusMsg(`${data.email} (${data.role_id})`);
     } catch (err: any) {
       setErrorMsg(String(err.message || err));
     }
@@ -108,17 +213,25 @@ export default function SuperAdminApp() {
   if (!token) {
     return (
       <main style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: 24 }}>
-        <form onSubmit={handleLogin} className="card" style={{ width: 380, display: "grid", gap: 12 }}>
+        <form onSubmit={handleAuth} className="card" style={{ width: 410, display: "grid", gap: 12 }}>
           <div>
-            <h1 style={{ margin: 0, fontSize: 18 }}>MH Assistant</h1>
-            <p style={{ margin: "4px 0 0", color: "var(--muted)" }}>Super Admin Control Center</p>
+            <h1 style={{ margin: 0, fontSize: 18 }}>MH Assistant Super Admin</h1>
+            <p style={{ margin: "4px 0 0", color: "var(--muted)" }}>
+              {needsSetup ? "First-run Root Admin Setup" : "Central Agent Training & Control Center"}
+            </p>
           </div>
+          {setupTotp && (
+            <div className="badge badge-ok" style={{ padding: 10, borderRadius: 8, wordBreak: "break-all" }}>
+              Save TOTP Secret: {setupTotp}
+            </div>
+          )}
           {errorMsg && <div className="badge badge-err" style={{ padding: 8, borderRadius: 8 }}>{errorMsg}</div>}
+          {statusMsg && <div className="badge badge-ok" style={{ padding: 8, borderRadius: 8 }}>{statusMsg}</div>}
           <input className="input" placeholder="Admin email" value={email} onChange={(e) => setEmail(e.target.value)} required />
-          <input className="input" type="password" placeholder="Password" value={password} onChange={(e) => setPassword(e.target.value)} required />
-          <input className="input" placeholder="TOTP MFA code (6 digits, if enabled)" value={totp} onChange={(e) => setTotp(e.target.value)} />
-          <button className="btn" type="submit">Sign In</button>
-          <p style={{ margin: 0, fontSize: 11, color: "var(--muted)" }}>Control Plane: {API_BASE}</p>
+          <input className="input" type="password" placeholder={needsSetup ? "Strong password (10+ chars, Aa1!)" : "Password"} value={password} onChange={(e) => setPassword(e.target.value)} required />
+          {!needsSetup && <input className="input" placeholder="6-digit TOTP MFA code" value={totp} onChange={(e) => setTotp(e.target.value)} />}
+          <button className="btn" type="submit">{needsSetup ? "Create Root Admin" : "Sign In"}</button>
+          <p style={{ margin: 0, fontSize: 11, color: "var(--muted)" }}>Backend: {API_BASE}</p>
         </form>
       </main>
     );
@@ -129,16 +242,7 @@ export default function SuperAdminApp() {
       <aside style={{ width: 224, background: "var(--surface)", borderRight: "1px solid var(--border)", padding: 14, display: "flex", flexDirection: "column", gap: 4 }}>
         <div style={{ padding: "6px 8px 14px", fontWeight: 700, fontSize: 14 }}>MH Super Admin</div>
         {NAV_ITEMS.map((item) => (
-          <button
-            key={item.id}
-            onClick={() => setActive(item.id)}
-            className="btn-sec"
-            style={{
-              textAlign: "left",
-              background: active === item.id ? "rgba(59,130,246,0.18)" : "transparent",
-              borderColor: active === item.id ? "rgba(59,130,246,0.5)" : "transparent",
-            }}
-          >
+          <button key={item.id} onClick={() => setActive(item.id)} className="btn-sec" style={{ textAlign: "left", background: active === item.id ? "rgba(59,130,246,0.18)" : "transparent", borderColor: active === item.id ? "rgba(59,130,246,0.5)" : "transparent" }}>
             {item.label}
           </button>
         ))}
@@ -146,7 +250,7 @@ export default function SuperAdminApp() {
         <button className="btn-danger" onClick={() => setToken("")}>Sign Out</button>
       </aside>
 
-      <main style={{ flex: 1, padding: 24, display: "grid", gap: 16, alignContent: "start" }}>
+      <main style={{ flex: 1, padding: 22, display: "grid", gap: 14, alignContent: "start" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <h2 style={{ margin: 0 }}>{NAV_ITEMS.find((n) => n.id === active)?.label}</h2>
           <span style={{ color: "var(--muted)", fontSize: 12 }}>{statusMsg}</span>
@@ -154,7 +258,7 @@ export default function SuperAdminApp() {
         {errorMsg && <div className="badge badge-err" style={{ padding: 10, borderRadius: 8 }}>{errorMsg}</div>}
 
         {active === "overview" && overview && (
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 12 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(175px, 1fr))", gap: 12 }}>
             {[
               ["Customers", overview.total_customers],
               ["Active Devices", overview.active_installations],
@@ -180,43 +284,20 @@ export default function SuperAdminApp() {
         {active === "agents" && (
           <div className="card" style={{ display: "grid", gap: 12 }}>
             <div style={{ display: "flex", gap: 8 }}>
-              <input className="input" placeholder="Agent ID (e.g. SupportAgent)" value={newAgentId} onChange={(e) => setNewAgentId(e.target.value)} />
+              <input className="input" placeholder="Agent ID" value={newAgentId} onChange={(e) => setNewAgentId(e.target.value)} />
               <input className="input" placeholder="Display Name" value={newAgentName} onChange={(e) => setNewAgentName(e.target.value)} />
-              <button
-                className="btn"
-                onClick={async () => {
-                  await api("/api/admin/agents", {
-                    method: "POST",
-                    body: JSON.stringify({ agent_id: newAgentId, agent_name: newAgentName }),
-                  });
-                  setNewAgentId("");
-                  setNewAgentName("");
-                  await loadSection("agents");
-                }}
-              >
-                Create Agent
-              </button>
+              <button className="btn" onClick={async () => { await api("/api/admin/agents", { method: "POST", body: JSON.stringify({ agent_id: newAgentId, agent_name: newAgentName }) }); setNewAgentId(""); setNewAgentName(""); await loadSection("agents"); }}>Create</button>
             </div>
             <table className="table">
-              <thead><tr><th>ID</th><th>Name</th><th>Category</th><th>Version</th><th>Status</th><th>Action</th></tr></thead>
+              <thead><tr><th>ID</th><th>Name</th><th>Category</th><th>Version</th><th>Status</th><th>Actions</th></tr></thead>
               <tbody>
                 {agents.map((a) => (
                   <tr key={a.agent_id}>
-                    <td>{a.agent_id}</td>
-                    <td>{a.agent_name}</td>
-                    <td>{a.category}</td>
-                    <td>{a.current_version}</td>
+                    <td>{a.agent_id}</td><td>{a.agent_name}</td><td>{a.category}</td><td>{a.current_version}</td>
                     <td><span className={`badge ${a.enabled ? "badge-ok" : "badge-warn"}`}>{a.enabled ? "Enabled" : "Disabled"}</span></td>
-                    <td>
-                      <button
-                        className="btn-sec"
-                        onClick={async () => {
-                          await api(`/api/admin/agents/${a.agent_id}/toggle?enabled=${!a.enabled}`, { method: "PATCH" });
-                          await loadSection("agents");
-                        }}
-                      >
-                        {a.enabled ? "Disable" : "Enable"}
-                      </button>
+                    <td style={{ display: "flex", gap: 6 }}>
+                      <button className="btn-sec" onClick={() => { setSelectedAgentId(a.agent_id); setDraftInstr(""); setActive("training"); }}>Train</button>
+                      <button className="btn-sec" onClick={async () => { await api(`/api/admin/agents/${a.agent_id}/toggle?enabled=${!a.enabled}`, { method: "PATCH" }); await loadSection("agents"); }}>{a.enabled ? "Disable" : "Enable"}</button>
                     </td>
                   </tr>
                 ))}
@@ -225,64 +306,161 @@ export default function SuperAdminApp() {
           </div>
         )}
 
+        {active === "training" && (
+          <div style={{ display: "grid", gap: 12 }}>
+            <div className="card" style={{ display: "grid", gap: 10 }}>
+              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                <select className="input" value={selectedAgentId} onChange={async (e) => { setSelectedAgentId(e.target.value); setDraftInstr(""); await loadTrainingData(e.target.value); }}>
+                  {agents.map((a) => <option key={a.agent_id} value={a.agent_id}>{a.agent_name} ({a.current_version})</option>)}
+                </select>
+                <input className="input" style={{ maxWidth: 130 }} placeholder="Version" value={draftVersion} onChange={(e) => setDraftVersion(e.target.value)} />
+              </div>
+              <textarea className="input" rows={4} placeholder="System instructions & behaviour..." value={draftInstr} onChange={(e) => setDraftInstr(e.target.value)} />
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <button className="btn-sec" onClick={async () => { await api(`/api/admin/agents/${selectedAgentId}/versions`, { method: "POST", body: JSON.stringify({ version: draftVersion, system_instructions: draftInstr }) }); await loadTrainingData(selectedAgentId); setStatusMsg(`Saved draft ${draftVersion}`); }}>Save Draft</button>
+                <button className="btn-sec" onClick={async () => { const r = await api(`/api/admin/agents/${selectedAgentId}/evaluate`, { method: "POST", body: JSON.stringify({ version: draftVersion, min_pass_score: 0.5 }) }); setLastEval(r); await loadTrainingData(selectedAgentId); setStatusMsg(`Eval ${r.status} (${Math.round(r.score * 100)}%)`); }}>Run Evaluation</button>
+                <button className="btn" onClick={async () => { await api(`/api/admin/agents/${selectedAgentId}/versions/${draftVersion}/publish`, { method: "POST" }); await loadSection("training"); setStatusMsg(`Published ${draftVersion}`); }}>Publish</button>
+                <button className="btn-danger" onClick={async () => { await api(`/api/admin/agents/${selectedAgentId}/rollback?target_version=1.0.0`, { method: "POST" }); await loadSection("training"); setStatusMsg("Rolled back to 1.0.0"); }}>Rollback 1.0.0</button>
+              </div>
+              {lastEval && (
+                <div className={`badge ${lastEval.status === "passed" ? "badge-ok" : "badge-err"}`} style={{ padding: 10, borderRadius: 8 }}>
+                  Score: {Math.round(lastEval.score * 100)}% ({lastEval.passed}/{lastEval.total}) • Status: {lastEval.status} • Delta: {lastEval.metrics?.score_delta ?? "N/A"}
+                </div>
+              )}
+            </div>
+
+            <div className="card" style={{ display: "grid", gap: 8 }}>
+              <h3 style={{ margin: 0 }}>Training Examples ({examples.length})</h3>
+              <div style={{ display: "flex", gap: 8 }}>
+                <input className="input" placeholder="User request" value={exReq} onChange={(e) => setExReq(e.target.value)} />
+                <input className="input" placeholder="Expected intent keyword" value={exIntent} onChange={(e) => setExIntent(e.target.value)} />
+                <input className="input" placeholder="Expected tools (comma)" value={exTools} onChange={(e) => setExTools(e.target.value)} />
+                <label style={{ display: "flex", alignItems: "center", gap: 4, whiteSpace: "nowrap" }}><input type="checkbox" checked={exNeg} onChange={(e) => setExNeg(e.target.checked)} /> Negative</label>
+                <button className="btn" onClick={async () => { await api(`/api/admin/agents/${selectedAgentId}/examples`, { method: "POST", body: JSON.stringify({ user_request: exReq, expected_intent: exIntent, expected_tools: exTools.split(",").map((s) => s.trim()).filter(Boolean), is_negative: exNeg }) }); setExReq(""); setExIntent(""); setExTools(""); await loadTrainingData(selectedAgentId); }}>Add</button>
+              </div>
+              <table className="table">
+                <thead><tr><th>Request</th><th>Intent</th><th>Type</th><th>Action</th></tr></thead>
+                <tbody>{examples.map((ex) => <tr key={ex.example_id}><td>{ex.user_request}</td><td>{ex.expected_intent}</td><td>{ex.is_negative ? "Negative" : "Positive"}</td><td><button className="btn-danger" onClick={async () => { await api(`/api/admin/agents/${selectedAgentId}/examples/${ex.example_id}`, { method: "DELETE" }); await loadTrainingData(selectedAgentId); }}>Delete</button></td></tr>)}</tbody>
+              </table>
+            </div>
+
+            <div className="card">
+              <h3 style={{ margin: "0 0 8px" }}>Versions ({agentVersions.length}) & Evaluation History ({evaluations.length})</h3>
+              <table className="table">
+                <thead><tr><th>Version</th><th>Status</th><th>Eval Score</th></tr></thead>
+                <tbody>{agentVersions.map((v) => <tr key={v.version_id}><td>{v.version}</td><td>{v.status}</td><td>{v.eval_score ?? "Not evaluated"}</td></tr>)}</tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {active === "manager" && (
+          <div className="card" style={{ display: "grid", gap: 10 }}>
+            <textarea className="input" rows={8} value={managerCfg} onChange={(e) => setManagerCfg(e.target.value)} />
+            <button className="btn" onClick={async () => { await api("/api/admin/manager/config", { method: "PUT", body: managerCfg }); setStatusMsg("AI Manager config updated"); }}>Save Manager Config</button>
+          </div>
+        )}
+
         {active === "rag" && (
-          <div className="card" style={{ display: "grid", gap: 12 }}>
+          <div className="card" style={{ display: "grid", gap: 10 }}>
             <div style={{ display: "flex", gap: 8 }}>
-              <input className="input" placeholder="New global KB name" value={newKbName} onChange={(e) => setNewKbName(e.target.value)} />
-              <button
-                className="btn"
-                onClick={async () => {
-                  await api("/api/admin/rag/kbs", { method: "POST", body: JSON.stringify({ name: newKbName, scope: "global" }) });
-                  setNewKbName("");
-                  await loadSection("rag");
-                }}
-              >
-                Create KB
-              </button>
+              <input className="input" placeholder="KB name" value={newKbName} onChange={(e) => setNewKbName(e.target.value)} />
+              <select className="input" style={{ maxWidth: 160 }} value={newKbScope} onChange={(e) => setNewKbScope(e.target.value)}>
+                <option value="global">global</option><option value="workflow">workflow</option><option value="agent">agent</option><option value="tenant">tenant</option><option value="private_user">private_user</option>
+              </select>
+              <button className="btn" onClick={async () => { await api("/api/admin/rag/kbs", { method: "POST", body: JSON.stringify({ name: newKbName, scope: newKbScope, agent_id: newKbScope === "agent" ? selectedAgentId : null }) }); setNewKbName(""); await loadSection("rag"); }}>Create KB</button>
+            </div>
+            <div style={{ display: "flex", gap: 8 }}>
+              <input className="input" placeholder="Doc title" value={docTitle} onChange={(e) => setDocTitle(e.target.value)} />
+              <input className="input" placeholder="Document text..." value={docContent} onChange={(e) => setDocContent(e.target.value)} />
+              <button className="btn-sec" onClick={async () => { if (!selectedKbId) return; await api(`/api/admin/rag/kbs/${selectedKbId}/documents`, { method: "POST", body: JSON.stringify({ title: docTitle, content: docContent }) }); setDocTitle(""); setDocContent(""); await loadSection("rag"); }}>Ingest Doc</button>
             </div>
             <div style={{ display: "flex", gap: 8 }}>
               <input className="input" placeholder="Test hybrid search..." value={ragQuery} onChange={(e) => setRagQuery(e.target.value)} />
               <button className="btn-sec" onClick={async () => setRagResults((await api("/api/rag/search", { method: "POST", body: JSON.stringify({ query: ragQuery }) })).results || [])}>Search</button>
             </div>
-            <div style={{ color: "var(--muted)" }}>Knowledge Bases: {kbs.length} | Search hits: {ragResults.length}</div>
+            <div style={{ color: "var(--muted)" }}>KBs: {kbs.length} | Docs in selected KB: {kbDocs.length} | Search hits: {ragResults.length}</div>
+            {ragResults.map((h, i) => <div key={i} className="card"><b>{h.title}</b> ({h.scope}, score {h.score})<div style={{ color: "var(--muted)" }}>{h.snippet}</div></div>)}
+          </div>
+        )}
+
+        {active === "skills" && (
+          <div className="card" style={{ display: "grid", gap: 10 }}>
+            <div style={{ display: "flex", gap: 8 }}>
+              <input className="input" placeholder="Skill ID" value={skillId} onChange={(e) => setSkillId(e.target.value)} />
+              <input className="input" placeholder="Skill Name" value={skillName} onChange={(e) => setSkillName(e.target.value)} />
+              <button className="btn" onClick={async () => { await api("/api/admin/skills", { method: "POST", body: JSON.stringify({ skill_id: skillId, name: skillName, agent_id: selectedAgentId }) }); setSkillId(""); setSkillName(""); await loadSection("skills"); }}>Add Skill</button>
+            </div>
+            <div style={{ display: "flex", gap: 8 }}>
+              <input className="input" placeholder="Tool ID" value={toolId} onChange={(e) => setToolId(e.target.value)} />
+              <input className="input" placeholder="Tool Name" value={toolName} onChange={(e) => setToolName(e.target.value)} />
+              <button className="btn-sec" onClick={async () => { await api("/api/admin/tools", { method: "POST", body: JSON.stringify({ tool_id: toolId, name: toolName, allowlisted: true }) }); setToolId(""); setToolName(""); await loadSection("skills"); }}>Add Allowlisted Tool</button>
+            </div>
+            <div style={{ color: "var(--muted)" }}>Skills: {skills.length} | Allowlisted Tools: {tools.length}</div>
+          </div>
+        )}
+
+        {active === "workflows" && (
+          <div className="card" style={{ display: "grid", gap: 10 }}>
+            <div style={{ display: "flex", gap: 8 }}>
+              <input className="input" placeholder="Workflow ID" value={wfId} onChange={(e) => setWfId(e.target.value)} />
+              <input className="input" placeholder="Workflow Name" value={wfName} onChange={(e) => setWfName(e.target.value)} />
+              <button className="btn" onClick={async () => { await api("/api/admin/workflows", { method: "POST", body: JSON.stringify({ workflow_id: wfId, name: wfName, nodes: [{ type: "start" }, { type: "agent" }, { type: "verification" }, { type: "end" }], edges: [] }) }); setWfId(""); setWfName(""); await loadSection("workflows"); }}>Create Safe Workflow</button>
+            </div>
+            <table className="table"><thead><tr><th>ID</th><th>Name</th><th>Version</th><th>Status</th></tr></thead><tbody>{workflows.map((w) => <tr key={w.workflow_id}><td>{w.workflow_id}</td><td>{w.name}</td><td>{w.version}</td><td>{w.status}</td></tr>)}</tbody></table>
+          </div>
+        )}
+
+        {active === "models" && (
+          <div className="card" style={{ display: "grid", gap: 10 }}>
+            <div style={{ display: "flex", gap: 8 }}>
+              <input className="input" placeholder="Provider ID" value={provId} onChange={(e) => setProvId(e.target.value)} />
+              <input className="input" placeholder="Display Name" value={provName} onChange={(e) => setProvName(e.target.value)} />
+              <input className="input" placeholder="Model ID" value={provModel} onChange={(e) => setProvModel(e.target.value)} />
+              <input className="input" type="password" placeholder="API Key (masked)" value={provKey} onChange={(e) => setProvKey(e.target.value)} />
+              <button className="btn" onClick={async () => { await api("/api/admin/models", { method: "POST", body: JSON.stringify({ provider_id: provId, display_name: provName, model_id: provModel, api_key: provKey }) }); setProvKey(""); await loadSection("models"); }}>Save</button>
+            </div>
+            <table className="table"><thead><tr><th>Provider</th><th>Model</th><th>Masked Key</th><th>Status</th></tr></thead><tbody>{providers.map((p) => <tr key={p.provider_id}><td>{p.display_name}</td><td>{p.model_id}</td><td>{p.masked_key || "—"}</td><td>{p.health_status}</td></tr>)}</tbody></table>
+          </div>
+        )}
+
+        {active === "features" && (
+          <div className="card" style={{ display: "grid", gap: 10 }}>
+            <div style={{ display: "flex", gap: 8 }}>
+              <input className="input" placeholder="Flag key (e.g. screen_observer)" value={flagKey} onChange={(e) => setFlagKey(e.target.value)} />
+              <button className="btn" onClick={async () => { await api("/api/admin/features", { method: "POST", body: JSON.stringify({ flag_key: flagKey, enabled: true }) }); setFlagKey(""); await loadSection("features"); }}>Enable Flag</button>
+            </div>
+            <table className="table"><thead><tr><th>Key</th><th>Scope</th><th>Enabled</th><th>Rollout</th></tr></thead><tbody>{features.map((f) => <tr key={f.flag_id}><td>{f.flag_key}</td><td>{f.tenant_id}</td><td>{f.enabled ? "ON" : "OFF"}</td><td>{f.rollout_percent}%</td></tr>)}</tbody></table>
           </div>
         )}
 
         {active === "customers" && (
-          <div className="card" style={{ display: "grid", gap: 12 }}>
+          <div className="card" style={{ display: "grid", gap: 10 }}>
             <div style={{ display: "flex", gap: 8 }}>
               <input className="input" placeholder="Customer name" value={newTenantName} onChange={(e) => setNewTenantName(e.target.value)} />
-              <button
-                className="btn"
-                onClick={async () => {
-                  const slug = newTenantName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || `tenant-${Date.now()}`;
-                  await api("/api/admin/tenants", { method: "POST", body: JSON.stringify({ slug, name: newTenantName }) });
-                  setNewTenantName("");
-                  await loadSection("customers");
-                }}
-              >
-                Add Customer
-              </button>
+              <button className="btn" onClick={async () => { const slug = newTenantName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || `tenant-${Date.now()}`; await api("/api/admin/tenants", { method: "POST", body: JSON.stringify({ slug, name: newTenantName }) }); setNewTenantName(""); await loadSection("customers"); }}>Add Customer</button>
             </div>
-            <table className="table">
-              <thead><tr><th>Name</th><th>Slug</th><th>Plan</th><th>Max Devices</th><th>Status</th></tr></thead>
-              <tbody>{tenants.map((t) => <tr key={t.tenant_id}><td>{t.name}</td><td>{t.slug}</td><td>{t.plan_tier}</td><td>{t.max_devices}</td><td>{t.status}</td></tr>)}</tbody>
-            </table>
+            <table className="table"><thead><tr><th>Name</th><th>Slug</th><th>Plan</th><th>Max Devices</th><th>Status</th></tr></thead><tbody>{tenants.map((t) => <tr key={t.tenant_id}><td>{t.name}</td><td>{t.slug}</td><td>{t.plan_tier}</td><td>{t.max_devices}</td><td>{t.status}</td></tr>)}</tbody></table>
+          </div>
+        )}
+
+        {active === "releases" && (
+          <div className="card" style={{ display: "grid", gap: 10 }}>
+            <div style={{ display: "flex", gap: 8 }}>
+              <input className="input" placeholder="Bundle version (e.g. 1.0.2)" value={relVersion} onChange={(e) => setRelVersion(e.target.value)} />
+              <button className="btn" onClick={async () => { await api("/api/admin/releases", { method: "POST", body: JSON.stringify({ release_type: "intelligence_bundle", version: relVersion, payload: { agents_count: agents.length || 13 } }) }); await loadSection("releases"); }}>Create Release</button>
+            </div>
+            <table className="table"><thead><tr><th>Version</th><th>Type</th><th>SHA-256</th><th>Status</th></tr></thead><tbody>{releases.map((r) => <tr key={r.release_id}><td>{r.version}</td><td>{r.release_type}</td><td>{String(r.sha256 || "").slice(0, 14)}...</td><td>{r.status}</td></tr>)}</tbody></table>
           </div>
         )}
 
         {active === "security" && (
-          <div className="card">
-            <table className="table">
-              <thead><tr><th>ID</th><th>Actor</th><th>Action</th><th>Resource</th><th>Tenant</th></tr></thead>
-              <tbody>{auditLogs.map((l) => <tr key={l.log_id}><td>{l.log_id}</td><td>{l.actor_type}:{l.actor_id}</td><td>{l.action}</td><td>{l.resource_type}</td><td>{l.tenant_id || "global"}</td></tr>)}</tbody>
-            </table>
-          </div>
-        )}
-
-        {["training", "manager", "skills", "workflows", "features", "models", "releases"].includes(active) && (
-          <div className="card" style={{ color: "var(--muted)" }}>
-            Connected to Control Plane API at <code>{API_BASE}</code>. Features loaded: {features.length} | Model providers: {providers.length} | Agents: {agents.length}. All mutations persist directly to SQLite/PostgreSQL via authenticated RBAC endpoints.
+          <div className="card" style={{ display: "grid", gap: 10 }}>
+            <div style={{ display: "flex", gap: 8 }}>
+              <input className="input" placeholder="Revoke token JTI..." value={revokeJti} onChange={(e) => setRevokeJti(e.target.value)} />
+              <button className="btn-danger" onClick={async () => { await api("/api/admin/tokens/revoke", { method: "POST", body: JSON.stringify({ jti: revokeJti }) }); setRevokeJti(""); await loadSection("security"); }}>Revoke Token</button>
+            </div>
+            <table className="table"><thead><tr><th>ID</th><th>Actor</th><th>Action</th><th>Resource</th><th>Tenant</th></tr></thead><tbody>{auditLogs.map((l) => <tr key={l.log_id}><td>{l.log_id}</td><td>{l.actor_type}:{l.actor_id}</td><td>{l.action}</td><td>{l.resource_type}</td><td>{l.tenant_id || "global"}</td></tr>)}</tbody></table>
           </div>
         )}
       </main>

@@ -90,12 +90,29 @@ class ControlPlaneSyncClient:
         # Cache last-known-good sync for offline execution
         self.cache_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
-        # Safely update availability flag on existing AgentRegistry (never executes arbitrary code)
+        # Safely apply ONLY published agent training configs & availability (never arbitrary code)
+        applied_agents: list[str] = []
         if agent_registry is not None and hasattr(agent_registry, "get"):
             for ag_cfg in data.get("agents") or []:
                 aid = str(ag_cfg.get("agent_id") or "")
                 ag = agent_registry.get(aid)
-                if ag is not None and "enabled" in ag_cfg:
+                if ag is None:
+                    continue
+                if "enabled" in ag_cfg:
                     ag.availability = bool(ag_cfg["enabled"])
+                instr = str(ag_cfg.get("system_instructions") or "").strip()
+                if instr:
+                    ag.role_instructions = instr
+                ver = str(ag_cfg.get("current_version") or "").strip()
+                if ver:
+                    ag.version = ver
+                if isinstance(ag_cfg.get("training_examples"), list):
+                    setattr(ag, "training_examples", list(ag_cfg["training_examples"]))
+                if ag_cfg.get("kb_ids_json"):
+                    try:
+                        setattr(ag, "assigned_kb_ids", json.loads(ag_cfg["kb_ids_json"]))
+                    except Exception:
+                        pass
+                applied_agents.append(aid)
 
-        return {"ok": True, "mode": "synced", "data": data}
+        return {"ok": True, "mode": "synced", "applied_agents": applied_agents, "data": data}
