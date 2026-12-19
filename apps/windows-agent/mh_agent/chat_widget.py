@@ -571,6 +571,10 @@ class _TaskTrackerCard(QFrame):
                     f"<span style='color:#7DD3FC;'>({ag})</span>{detail}</div>"
                 )
             self.steps_lbl.setText("".join(html_lines))
+            self.steps_lbl.show()
+        elif st in {"verified", "completed", "complete", "failed", "error", "cancelled"}:
+            self.steps_lbl.setText("")
+            self.steps_lbl.hide()
 
         err = str(ev.get("error") or "").strip()
         if err:
