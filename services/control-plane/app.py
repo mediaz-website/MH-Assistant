@@ -767,6 +767,51 @@ def create_control_plane_app(
             "previous_score": prev_score,
         }
 
+    @app.get("/api/admin/agents/{agent_id}/universal-lead-config")
+    def get_universal_lead_config(agent_id: str, _: dict[str, Any] = Depends(_require_perm("agents:read"))) -> dict[str, Any]:
+        repo_root = _HERE.parent.parent
+        for extra_path in (repo_root / "apps" / "windows-agent", repo_root / "packages" / "action-protocol"):
+            p_str = str(extra_path)
+            if extra_path.exists() and p_str not in sys.path:
+                sys.path.insert(0, p_str)
+        from mh_agent.universal_lead_agent import get_source_adapters
+
+        skills = db.fetchall(
+            "SELECT skill_id, name, version, description, schema_json, enabled, updated_at FROM skills WHERE agent_id = ? ORDER BY name",
+            (agent_id,),
+        )
+        return {
+            "agent_id": agent_id,
+            "total_skills": len(skills),
+            "enabled_skills": sum(1 for s in skills if s.get("enabled")),
+            "skills": skills,
+            "source_adapters": get_source_adapters(),
+        }
+
+    @app.post("/api/admin/agents/{agent_id}/plan-lead-strategy")
+    def preview_universal_lead_strategy(agent_id: str, payload: dict[str, Any], _: dict[str, Any] = Depends(_require_perm("agents:read"))) -> dict[str, Any]:
+        repo_root = _HERE.parent.parent
+        for extra_path in (repo_root / "apps" / "windows-agent", repo_root / "packages" / "action-protocol"):
+            p_str = str(extra_path)
+            if extra_path.exists() and p_str not in sys.path:
+                sys.path.insert(0, p_str)
+        from mh_agent.universal_lead_agent import (
+            build_business_intelligence_profile,
+            plan_universal_lead_strategy,
+        )
+
+        prompt = str(payload.get("prompt") or "").strip()
+        if not prompt:
+            raise HTTPException(status_code=400, detail="prompt is required.")
+        qty = int(payload.get("desired_quantity") or 10)
+        profile = build_business_intelligence_profile(
+            prompt,
+            business_profile=payload.get("business_profile") if isinstance(payload.get("business_profile"), dict) else None,
+            tenant_id=str(payload.get("tenant_id") or "default"),
+        )
+        strategy = plan_universal_lead_strategy(prompt, profile, desired_quantity=qty)
+        return {"agent_id": agent_id, "profile": profile.to_dict(), "strategy": strategy.to_dict()}
+
     # ---------- AGENTIC MANAGER CONFIG ----------
     @app.get("/api/admin/manager/config")
     def get_manager_config(_: dict[str, Any] = Depends(_require_perm("agents:read"))) -> dict[str, Any]:

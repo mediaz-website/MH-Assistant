@@ -97,6 +97,9 @@ export default function SuperAdminApp() {
   const [brCatRules, setBrCatRules] = useState<string>("{}");
   const [brEvalResult, setBrEvalResult] = useState<Record<string, any> | null>(null);
   const [brBusy, setBrBusy] = useState(false);
+  const [brAdapters, setBrAdapters] = useState<any[]>([]);
+  const [brPlanPrompt, setBrPlanPrompt] = useState("Find 50 people in Indore looking to buy a 2 BHK residential property");
+  const [brPlanPreview, setBrPlanPreview] = useState<Record<string, any> | null>(null);
 
   useEffect(() => {
     fetch(`${API_BASE}/api/admin/auth/status`)
@@ -176,11 +179,15 @@ export default function SuperAdminApp() {
         if (sec === "releases") setReleases((await api("/api/admin/releases")).releases || []);
         if (sec === "security") setAuditLogs((await api("/api/admin/audit-logs")).logs || []);
         if (sec === "browser-research") {
-          const d = await api("/api/admin/agents/BrowserResearchAgent/research-config");
+          const [d, u] = await Promise.all([
+            api("/api/admin/agents/BrowserResearchAgent/research-config"),
+            api("/api/admin/agents/BrowserResearchAgent/universal-lead-config"),
+          ]);
           setBrData(d);
           setBrSources(d.config?.permitted_source_categories || []);
           setBrScoring(d.config?.scoring_rules || {});
           setBrCatRules(JSON.stringify(d.config?.categorization_rules || {}, null, 2));
+          setBrAdapters(u.source_adapters || []);
         }
       } catch (e: any) {
         setErrorMsg(String(e.message || e));
@@ -552,7 +559,59 @@ export default function SuperAdminApp() {
             )}
 
             <div className="card">
-              <h3 style={{ marginTop: 0, fontSize: 15 }}>11 Modular Skills</h3>
+              <h3 style={{ marginTop: 0, fontSize: 15 }}>Universal Lead Strategy Planner (Live Dry-Run Preview)</h3>
+              <div style={{ display: "flex", gap: 8, marginBottom: 10 }}>
+                <input className="input" style={{ flex: 1 }} value={brPlanPrompt} onChange={(e) => setBrPlanPrompt(e.target.value)} placeholder="Describe any business and desired customers..." />
+                <button
+                  className="btn"
+                  disabled={brBusy}
+                  onClick={async () => {
+                    setBrBusy(true); setErrorMsg("");
+                    try {
+                      const planRes = await api("/api/admin/agents/BrowserResearchAgent/plan-lead-strategy", {
+                        method: "POST",
+                        body: JSON.stringify({ prompt: brPlanPrompt, desired_quantity: 20 }),
+                      });
+                      setBrPlanPreview(planRes);
+                    } catch (e: any) {
+                      setErrorMsg(String(e.message || e));
+                    } finally {
+                      setBrBusy(false);
+                    }
+                  }}
+                >
+                  Plan Strategy
+                </button>
+              </div>
+              {brPlanPreview && (
+                <div style={{ fontSize: 12, color: "#cbd5e1", display: "grid", gap: 6 }}>
+                  <div><strong>Offering:</strong> {brPlanPreview.profile?.offering_type} • <strong>Geography:</strong> {brPlanPreview.profile?.geographic_market} • <strong>Uses OpenStreetMap:</strong> {String(brPlanPreview.strategy?.uses_openstreetmap)}</div>
+                  <div><strong>Buyer Personas:</strong> {(brPlanPreview.strategy?.buyer_personas || []).join(", ")}</div>
+                  <div><strong>Queries by Source:</strong> <code>{JSON.stringify(brPlanPreview.strategy?.queries_by_source || {})}</code></div>
+                </div>
+              )}
+            </div>
+
+            {brAdapters.length > 0 && (
+              <div className="card">
+                <h3 style={{ marginTop: 0, fontSize: 15 }}>Source Adapters (Live Availability)</h3>
+                <table className="table">
+                  <thead><tr><th>Adapter</th><th>API Configured</th><th>Compliance</th></tr></thead>
+                  <tbody>
+                    {brAdapters.map((a: any) => (
+                      <tr key={a.adapter_id}>
+                        <td style={{ fontWeight: 600 }}>{a.name}</td>
+                        <td style={{ color: a.api_configured ? "#4ade80" : "#fbbf24" }}>{a.api_configured ? "READY" : "NEEDS KEY / FALLBACK"}</td>
+                        <td style={{ fontSize: 12, color: "#cbd5e1" }}>{a.compliance}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <div className="card">
+              <h3 style={{ marginTop: 0, fontSize: 15 }}>Modular Skills ({brData?.skills?.length ?? 0} total: 11 core + 32 universal)</h3>
               <table className="table">
                 <thead><tr><th>Skill</th><th>Version</th><th>Description</th><th>Enabled</th></tr></thead>
                 <tbody>

@@ -174,11 +174,12 @@ def test_control_plane_browser_research_training_and_sync(tmp_path: Path) -> Non
     assert login.status_code == 200
     hdr = {"Authorization": f"Bearer {login.json()['access_token']}"}
 
-    # Check seeded 11 skills & 10 examples
+    # Check seeded skills (11 original + 32 universal = 43) & 10 examples
     rc = client.get("/api/admin/agents/BrowserResearchAgent/research-config", headers=hdr)
     assert rc.status_code == 200
     data = rc.json()
-    assert len(data["skills"]) == 11
+    assert len(data["skills"]) == 43
+    assert {s["skill_id"] for s in BROWSER_RESEARCH_SKILLS}.issubset({s["skill_id"] for s in data["skills"]})
     assert len(data["examples"]) == 10
 
     # Update config (custom scoring weights)
@@ -215,7 +216,7 @@ def test_control_plane_browser_research_training_and_sync(tmp_path: Path) -> Non
     sync_res = client.get("/api/client/sync", headers={"Authorization": f"Bearer {dev_token}"})
     assert sync_res.status_code == 200
     br_sync = next(a for a in sync_res.json()["agents"] if a["agent_id"] == "BrowserResearchAgent")
-    assert len(br_sync["skills"]) == 11
+    assert len(br_sync["skills"]) == 43
     assert json.loads(br_sync["config_json"])["scoring_rules"]["icp_fit"] == 35
 
     # Verify ControlPlaneSyncClient applies published config & skills cleanly onto runtime agent object

@@ -444,6 +444,49 @@ class ControlPlaneDB:
                     VALUES (?, 'BrowserResearchAgent', ?, ?, '', ?, ?, '', ?, ?)""",
                     (ex_id, req, intent, json.dumps(tools), out, is_neg, now),
                 )
+
+            # Seed 32 Universal Internet Lead Generation skills (preserving the 11 original skills above)
+            universal_skills = [
+                ("business_understanding", "Business Understanding", "Business Intelligence", "Retrieve and synthesize user business profile, offerings, and constraints."),
+                ("icp_discovery", "ICP Discovery", "Business Intelligence", "Derive Ideal Customer Profile from business context and user request."),
+                ("buyer_persona_research", "Buyer Persona Research", "Business Intelligence", "Identify decision makers, buyer types, and end-customer personas."),
+                ("product_service_understanding", "Product & Service Understanding", "Business Intelligence", "Classify physical, digital, local, SaaS, or professional offerings."),
+                ("geographic_market_research", "Geographic Market Research", "Business Intelligence", "Scope target cities, regions, countries, and service boundaries."),
+                ("lead_source_planning", "Lead Source Planning", "Strategy", "Select permitted online source categories dynamically per business."),
+                ("search_query_generation", "Search Query Generation", "Strategy", "Convert briefs into multiple concise, high-signal search queries."),
+                ("buyer_intent_strategy", "Buyer Intent Strategy", "Strategy", "Define public signals separating explicit requirements from ICP matches."),
+                ("industry_research_planning", "Industry-Specific Research Planning", "Strategy", "Tailor strategy across real estate, manufacturing, SaaS, agencies, and more."),
+                ("search_engine_research", "Search Engine Research", "Research", "Execute web searches via permitted search APIs/providers."),
+                ("local_business_discovery", "Local Business Discovery", "Research", "Discover local businesses when explicit location/map search is requested."),
+                ("social_media_intent_research", "Social Media Public Intent Research", "Research", "Analyze voluntarily disclosed public social requirement posts where permitted."),
+                ("linkedin_research", "LinkedIn Research", "Research", "Track public company announcements, hiring, and expansion signals."),
+                ("b2b_directory_research", "B2B Directory Research", "Research", "Discover suppliers, distributors, and firms via public B2B directories."),
+                ("marketplace_research", "Marketplace Research", "Research", "Research public business listings on relevant marketplaces."),
+                ("tender_procurement_research", "Tender & Procurement Research", "Research", "Discover public RFPs, tenders, and vendor procurement notices."),
+                ("competitor_market_signal_research", "Competitor & Market Signal Research", "Research", "Track product launches, expansions, and exclude competitors."),
+                ("community_research", "Community Research", "Research", "Mine public Reddit, Quora, and forum discussions for explicit needs."),
+                ("name_extraction", "Name Extraction", "Extraction", "Extract verified person or company names from public pages."),
+                ("public_contact_discovery", "Public Contact Discovery", "Extraction", "Extract only publicly disclosed phones, emails, and contact links."),
+                ("website_profile_extraction", "Website & Profile Extraction", "Extraction", "Capture official website and public business profile URLs."),
+                ("source_attribution", "Source Attribution", "Extraction", "Attach exact source platform, URL, and contact source URL per lead."),
+                ("evidence_capture", "Evidence Capture", "Extraction", "Preserve verbatim public snippet supporting intent classification."),
+                ("contact_verification", "Contact Verification", "Quality", "Validate extracted contacts belong to the identified entity; never guess."),
+                ("evidence_verification", "Evidence Verification", "Quality", "Verify intent claims are backed by real accessible source snippets."),
+                ("deduplication", "Deduplication", "Quality", "Merge duplicate domains/names while keeping unique source URLs."),
+                ("intent_classification", "Intent Classification", "Quality", "Classify into 5 strict tiers without inflating weak signals."),
+                ("compliance_checking", "Compliance Checking", "Quality", "Enforce CAPTCHA/login/paywall/robots limits and no-outreach rule."),
+                ("incomplete_record_detection", "Incomplete Record Detection", "Quality", "Separate complete leads from incomplete records without silent drops."),
+                ("structured_lead_data_generation", "Structured Lead Data Generation", "Handoff", "Emit canonical 20-field raw lead records compatible with Excel & DB."),
+                ("data_excel_agent_handoff", "DataExcelAgent Handoff", "Handoff", "Deliver traceable raw/complete/incomplete records via A2A MessageBus."),
+                ("chat_research_summary", "Chat Research Summary", "Handoff", "Produce concise, truthful research brief and stats for chat users."),
+            ]
+            for sid, sname, sgroup, sdesc in universal_skills:
+                self._conn.execute(
+                    """INSERT OR IGNORE INTO skills
+                    (skill_id, name, version, description, agent_id, permissions_json, schema_json, enabled, updated_at)
+                    VALUES (?, ?, '1.0.0', ?, 'BrowserResearchAgent', '["public_web"]', ?, 1, ?)""",
+                    (sid, sname, sdesc, json.dumps({"group": sgroup, "tier": "universal"}), now),
+                )
             self._conn.commit()
 
     def log_audit(
