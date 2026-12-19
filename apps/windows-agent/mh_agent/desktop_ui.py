@@ -357,9 +357,12 @@ class _CodeLookupWorker(QThread):
                 hid = str(p.get("host_id") or "")
                 hname = str(p.get("host_name") or hid)
                 rurl = str(p.get("relay_url") or self.relay_url)
-                tok = str(p.get("token") or f"paired-{self.code}")
-                if hid:
+                tok = str(p.get("token") or "").strip()
+                if hid and tok and not tok.startswith("paired-"):
                     self.resolved.emit(hid, hname, rurl, tok)
+                    return
+                if hid:
+                    self.failed.emit("Host did not issue a valid authenticated device token.")
                     return
             self.failed.emit("Invalid or offline pairing code.")
 

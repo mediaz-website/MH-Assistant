@@ -197,12 +197,14 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
       }
       return;
     }
-    // Navigate to PairingScreen with validated payload instead of fabricating a permanent paired-<code> token.
+    // Launch unified PairingScreen with validated payload instead of fabricating a permanent paired-<code> token.
     if (mounted) {
-      setState(() => _tabIndex = 1);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Pairing code received for ${payload.hostName}. Complete approval on desktop.'),
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => PairingScreen(
+            onPaired: _addPairedDevice,
+            initialPayload: payload,
+          ),
         ),
       );
     }

@@ -154,7 +154,7 @@ def build_live_host_app(
         relay_url=relay_url,
         secret_backend=secret_backend,
     )
-    active_payload = pairing.create_pairing_code(ttl_seconds=365 * 24 * 3600)
+    active_payload = pairing.create_pairing_code(ttl_seconds=300)
     if fixed_code:
         active_payload.pairing_code = fixed_code
         pairing._active_code = active_payload
@@ -1188,21 +1188,32 @@ def build_live_host_app(
         service.audit.log("file_uploaded_http", filename=dest_path.name, bytes=len(raw), by=caller_id)
         return {"ok": True, "filename": dest_path.name, "path": str(dest_path), "bytes": len(raw)}
 
+    _pair_req_attempts: dict[str, list[float]] = {}
+
     @app.post("/api/pairing/request")
     async def submit_pairing_request_http(body: dict[str, Any]) -> dict[str, object]:
         device_id = str(body.get("device_id") or "").strip()
         device_name = str(body.get("device_name") or device_id).strip()
         pairing_code = str(body.get("pairing_code") or "").strip().upper()
+        request_nonce = str(body.get("request_nonce") or "").strip()
         if not device_id or not pairing_code:
             raise HTTPException(status_code=400, detail="device_id and pairing_code are required.")
         if pairing.is_blocked(device_id):
             raise HTTPException(status_code=403, detail="Device is blocked.")
+        now_ts = time.time()
+        recent = [ts for ts in _pair_req_attempts.get(device_id, []) if now_ts - ts < 60.0]
+        if len(recent) >= 10:
+            service.audit.log("pairing_request_rate_limited", peer_id=device_id)
+            raise HTTPException(status_code=429, detail="Too many pairing attempts. Wait a minute and try again.")
+        recent.append(now_ts)
+        _pair_req_attempts[device_id] = recent
         ok = pairing.submit_pairing_request(
             PairingRequest(
                 device_id=device_id,
                 device_name=device_name,
                 pairing_code=pairing_code,
-            )
+            ),
+            request_nonce=request_nonce,
         )
         if not ok:
             raise HTTPException(status_code=401, detail="Invalid, expired, or already-used pairing code.")
@@ -1214,6 +1225,42 @@ def build_live_host_app(
             "host_name": pairing.host_name,
             "relay_url": pairing.relay_url,
             "device_id": device_id,
+        }
+
+    @app.get("/api/pairing/pending")
+    async def list_pending_pairings_http() -> dict[str, object]:
+        return {"pending": pairing.list_pending_requests()}
+
+    @app.get("/api/pairing/status/{device_id}")
+    async def pairing_status_http(device_id: str, request_nonce: str = "") -> dict[str, object]:
+        st = pairing.get_pairing_status(device_id, request_nonce=request_nonce.strip())
+        status = st.get("status")
+        if status == "blocked":
+            raise HTTPException(status_code=403, detail="Device is blocked.")
+        if status == "forbidden":
+            raise HTTPException(status_code=403, detail="Request nonce mismatch.")
+        return st
+
+    @app.post("/api/pairing/ack")
+    async def ack_pairing_delivery_http(body: dict[str, Any]) -> dict[str, object]:
+        device_id = str(body.get("device_id") or "").strip()
+        request_nonce = str(body.get("request_nonce") or "").strip()
+        if not device_id:
+            raise HTTPException(status_code=400, detail="device_id is required.")
+        ok = pairing.acknowledge_pairing_delivery(device_id, request_nonce=request_nonce)
+        return {"ok": ok, "device_id": device_id}
+
+    @app.post("/api/pairing/code/refresh")
+    async def refresh_pairing_code_http() -> dict[str, object]:
+        payload = pairing.create_pairing_code(ttl_seconds=300)
+        return {
+            "ok": True,
+            "host_id": payload.host_id,
+            "host_name": payload.host_name,
+            "pairing_code": payload.pairing_code,
+            "relay_url": payload.relay_url,
+            "expires_at": payload.expires_at.isoformat(),
+            "qr_json": payload.model_dump_json(),
         }
 
     @app.post("/api/pairing/confirm")

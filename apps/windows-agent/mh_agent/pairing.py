@@ -79,6 +79,12 @@ class PairingManager:
         self.secrets: SecretBackend = secret_backend or KeyringSecretBackend()
         self._active_code: PairingCodePayload | None = None
         self._pending_requests: dict[str, PairingRequest] = {}
+        # request_id -> {device_id, device_name, nonce_hash, requested_at, expires_at, status}
+        self._pending_meta: dict[str, dict[str, Any]] = {}
+        # device_id -> {nonce_hash, token, approved_at, expires_at, acknowledged}
+        # Kept strictly in memory (never written raw to disk) for idempotent delivery after network drops.
+        self._approved_delivery: dict[str, dict[str, Any]] = {}
+        self._rejected_devices: dict[str, float] = {}
         self._blocked_ids: set[str] = set()
         self._history: dict[str, dict[str, Any]] = {}
         self._devices: dict[str, DeviceCredential] = self._load_devices()
@@ -98,6 +104,7 @@ class PairingManager:
                         data = json.loads(p.read_text(encoding="utf-8"))
                         self._blocked_ids = set(data.get("blocked_ids") or [])
                         self._history = dict(data.get("history") or {})
+                        self._pending_meta = dict(data.get("pending_meta") or {})
                         devs = data.get("devices") or {}
                         return {k: DeviceCredential.model_validate(v) for k, v in devs.items()}
                 except Exception:
@@ -123,6 +130,7 @@ class PairingManager:
                     "devices": serialized,
                     "blocked_ids": sorted(self._blocked_ids),
                     "history": self._history,
+                    "pending_meta": self._pending_meta,
                 },
                 indent=2,
             )
@@ -153,8 +161,42 @@ class PairingManager:
         img.save(buf, format="PNG")
         return buf.getvalue()
 
-    def submit_pairing_request(self, req: PairingRequest) -> bool:
+    def _prune_expired(self) -> None:
+        now = datetime.now(timezone.utc)
+        now_ts = now.timestamp()
+        expired_ids = [
+            did
+            for did, meta in list(self._pending_meta.items())
+            if float(meta.get("expires_ts") or 0) > 0 and now_ts > float(meta.get("expires_ts") or 0)
+        ]
+        for did in expired_ids:
+            self._pending_requests.pop(did, None)
+            self._pending_meta.pop(did, None)
+        for did, entry in list(self._approved_delivery.items()):
+            if now_ts > float(entry.get("expires_ts") or 0):
+                self._approved_delivery.pop(did, None)
+        for did, ts in list(self._rejected_devices.items()):
+            if now_ts > ts:
+                self._rejected_devices.pop(did, None)
+
+    @staticmethod
+    def mask_device_id(device_id: str) -> str:
+        s = str(device_id or "").strip()
+        if len(s) <= 8:
+            return s[:2] + "•••"
+        return f"{s[:4]}•••{s[-4:]}"
+
+    def submit_pairing_request(
+        self,
+        req: PairingRequest,
+        *,
+        request_nonce: str = "",
+        pending_ttl_seconds: int = 300,
+    ) -> bool:
         """Validate one-time code and queue request for explicit host confirmation."""
+        self._prune_expired()
+        if self.is_blocked(req.device_id):
+            return False
         if self._active_code is None:
             return False
         now = datetime.now(timezone.utc)
@@ -165,29 +207,138 @@ class PairingManager:
             return False
         # One-time code consumed upon valid submission
         self._active_code = None
+        self._rejected_devices.pop(req.device_id, None)
         self._pending_requests[req.device_id] = req
+        self._pending_meta[req.device_id] = {
+            "device_id": req.device_id,
+            "device_name": req.device_name or req.device_id,
+            "nonce_hash": hash_token(request_nonce) if request_nonce else "",
+            "requested_at": now.isoformat(),
+            "expires_at": (now + timedelta(seconds=pending_ttl_seconds)).isoformat(),
+            "expires_ts": now.timestamp() + pending_ttl_seconds,
+            "status": "awaiting_approval",
+        }
+        self._save_devices()
         return True
 
+    def list_pending_requests(self) -> list[dict[str, Any]]:
+        """Return currently valid pending pairing requests for desktop approval UI."""
+        self._prune_expired()
+        items: list[dict[str, Any]] = []
+        for did, meta in self._pending_meta.items():
+            if self.is_blocked(did):
+                continue
+            items.append(
+                {
+                    "device_id": did,
+                    "masked_device_id": self.mask_device_id(did),
+                    "device_name": meta.get("device_name") or did,
+                    "requested_at": meta.get("requested_at") or "",
+                    "expires_at": meta.get("expires_at") or "",
+                    "status": "awaiting_approval",
+                }
+            )
+        return sorted(items, key=lambda x: str(x.get("requested_at") or ""), reverse=True)
+
     def confirm_pairing(
-        self, device_id: str, approved: bool, credential_ttl_days: int = 3650
+        self,
+        device_id: str,
+        approved: bool,
+        credential_ttl_days: int = 3650,
+        delivery_ttl_seconds: int = 180,
     ) -> str | None:
         """Confirm or reject a pending pairing request. Returns raw token if approved."""
+        self._prune_expired()
         req = self._pending_requests.pop(device_id, None)
-        if req is None or not approved or self.is_blocked(req.device_id):
+        meta = self._pending_meta.pop(device_id, None)
+        if req is None and meta is not None and not self.is_blocked(device_id):
+            # Reconstructed after Windows restart while approval was pending
+            req = PairingRequest(
+                device_id=device_id,
+                device_name=str(meta.get("device_name") or device_id),
+                pairing_code="RESTORED",
+            )
+        if req is None:
+            self._save_devices()
+            return None
+        if not approved or self.is_blocked(req.device_id):
+            self._rejected_devices[req.device_id] = datetime.now(timezone.utc).timestamp() + 180
+            self._approved_delivery.pop(req.device_id, None)
+            self.record_history(req.device_id, req.device_name, status="rejected")
             return None
         raw_token = secrets.token_urlsafe(32)
-        now_iso = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(timezone.utc)
         cred = DeviceCredential(
             device_id=req.device_id,
             device_name=req.device_name,
             token_hash=hash_token(raw_token),
-            expires_at=datetime.now(timezone.utc) + timedelta(days=credential_ttl_days),
+            expires_at=now + timedelta(days=credential_ttl_days),
             revoked=False,
         )
         self._devices[req.device_id] = cred
-        self.record_history(req.device_id, req.device_name, status="paired", paired_at=now_iso)
+        # Transient in-memory delivery slot bound to the requesting client's nonce hash.
+        self._approved_delivery[req.device_id] = {
+            "nonce_hash": (meta or {}).get("nonce_hash") or "",
+            "token": raw_token,
+            "approved_at": now.isoformat(),
+            "expires_ts": now.timestamp() + delivery_ttl_seconds,
+            "acknowledged": False,
+        }
+        self.record_history(req.device_id, req.device_name, status="paired", paired_at=now.isoformat())
         self._save_devices()
         return raw_token
+
+    def get_pairing_status(self, device_id: str, request_nonce: str = "") -> dict[str, Any]:
+        """Return pairing status for a device; deliver approved token ONLY to matching nonce."""
+        self._prune_expired()
+        if self.is_blocked(device_id):
+            return {"status": "blocked", "device_id": device_id}
+        if device_id in self._pending_meta:
+            meta = self._pending_meta[device_id]
+            expected_hash = str(meta.get("nonce_hash") or "")
+            if expected_hash and not secrets.compare_digest(expected_hash, hash_token(request_nonce)):
+                return {"status": "forbidden", "device_id": device_id}
+            return {
+                "status": "awaiting_approval",
+                "device_id": device_id,
+                "host_id": self.host_id,
+                "host_name": self.host_name,
+                "expires_at": meta.get("expires_at") or "",
+            }
+        if device_id in self._rejected_devices:
+            return {"status": "rejected", "device_id": device_id}
+        delivery = self._approved_delivery.get(device_id)
+        if delivery is not None:
+            expected_hash = str(delivery.get("nonce_hash") or "")
+            if expected_hash and (
+                not request_nonce
+                or not secrets.compare_digest(expected_hash, hash_token(request_nonce))
+            ):
+                return {"status": "forbidden", "device_id": device_id}
+            return {
+                "status": "approved",
+                "device_id": device_id,
+                "host_id": self.host_id,
+                "host_name": self.host_name,
+                "relay_url": self.relay_url,
+                "token": delivery["token"],
+            }
+        return {"status": "expired_or_unknown", "device_id": device_id}
+
+    def acknowledge_pairing_delivery(self, device_id: str, request_nonce: str = "") -> bool:
+        """Clear transient approved token once Android confirms secure credential storage."""
+        self._prune_expired()
+        delivery = self._approved_delivery.get(device_id)
+        if delivery is None:
+            return False
+        expected_hash = str(delivery.get("nonce_hash") or "")
+        if expected_hash and (
+            not request_nonce
+            or not secrets.compare_digest(expected_hash, hash_token(request_nonce))
+        ):
+            return False
+        self._approved_delivery.pop(device_id, None)
+        return True
 
     def is_blocked(self, device_id: str) -> bool:
         return device_id in self._blocked_ids

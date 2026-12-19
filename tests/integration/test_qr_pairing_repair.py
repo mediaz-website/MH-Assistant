@@ -84,3 +84,90 @@ def test_real_qr_pairing_endpoints_security_and_lifecycle(tmp_path: Path) -> Non
     assert client.post("/api/pairing/request", json={"device_id": "dev-bad", "device_name": "Bad", "pairing_code": p3.pairing_code}).status_code == 403
     assert client.post("/api/pairing/confirm", json={"device_id": "dev-bad", "approved": True}).status_code == 403
     assert client.post("/api/pairing/verify", json={"device_id": "dev-bad", "token": tok}).status_code == 403
+
+
+def test_nonce_bound_pending_approval_idempotent_delivery_ack_and_refresh() -> None:
+    app, pairing, _service, _resolved_host_id = build_live_host_app(
+        host_id="host-test-2",
+        public_relay_url="ws://127.0.0.1:8765",
+    )
+    client = TestClient(app)
+
+    # 1. Refresh generates short-lived (<= 300s) QR payload
+    r_ref = client.post("/api/pairing/code/refresh")
+    assert r_ref.status_code == 200
+    ref_data = r_ref.json()
+    code = ref_data["pairing_code"]
+    assert len(code) == 6
+    exp = datetime.fromisoformat(ref_data["expires_at"])
+    ttl = (exp - datetime.now(timezone.utc)).total_seconds()
+    assert 0 < ttl <= 305
+
+    # 2. Android submits pairing request with CSPRNG request_nonce
+    nonce = "nonce-secret-abc-123"
+    r_req = client.post(
+        "/api/pairing/request",
+        json={
+            "device_id": "android-pixel-9",
+            "device_name": "Pixel 9",
+            "pairing_code": code,
+            "request_nonce": nonce,
+        },
+    )
+    assert r_req.status_code == 200
+    assert r_req.json()["status"] == "awaiting_approval"
+
+    # 3. Windows UI pending list exposes masked device_id and NO token
+    r_pend = client.get("/api/pairing/pending")
+    assert r_pend.status_code == 200
+    pend = r_pend.json()["pending"]
+    assert len(pend) == 1
+    assert pend[0]["device_name"] == "Pixel 9"
+    assert "•••" in pend[0]["masked_device_id"]
+    assert "token" not in pend[0]
+
+    # 4. Wrong device / wrong nonce CANNOT read status (403)
+    assert client.get("/api/pairing/status/android-pixel-9", params={"request_nonce": "wrong"}).status_code == 403
+
+    # 5. Correct nonce sees awaiting_approval
+    r_wait = client.get("/api/pairing/status/android-pixel-9", params={"request_nonce": nonce})
+    assert r_wait.status_code == 200
+    assert r_wait.json()["status"] == "awaiting_approval"
+
+    # 6. Host approves request (one-time token issued)
+    r_ok = client.post("/api/pairing/confirm", json={"device_id": "android-pixel-9", "approved": True})
+    assert r_ok.status_code == 200
+    issued = r_ok.json()["token"]
+    assert issued and not issued.startswith("paired-")
+
+    # 7. Duplicate approval fails (404) and issues NO second token
+    assert client.post("/api/pairing/confirm", json={"device_id": "android-pixel-9", "approved": True}).status_code == 404
+
+    # 8. Wrong nonce CANNOT steal approved token (403)
+    assert client.get("/api/pairing/status/android-pixel-9", params={"request_nonce": "attacker"}).status_code == 403
+
+    # 9. Correct nonce retrieves token idempotently across simulated network drop
+    s1 = client.get("/api/pairing/status/android-pixel-9", params={"request_nonce": nonce})
+    s2 = client.get("/api/pairing/status/android-pixel-9", params={"request_nonce": nonce})
+    assert s1.status_code == 200 and s2.status_code == 200
+    assert s1.json()["token"] == issued
+    assert s2.json()["token"] == issued
+
+    # 10. History never leaks raw token
+    history_json = json.dumps(pairing.list_history())
+    assert issued not in history_json
+
+    # 11. Android ack clears transient delivery slot
+    r_ack = client.post("/api/pairing/ack", json={"device_id": "android-pixel-9", "request_nonce": nonce})
+    assert r_ack.status_code == 200 and r_ack.json()["ok"] is True
+    r_after = client.get("/api/pairing/status/android-pixel-9", params={"request_nonce": nonce})
+    assert r_after.status_code == 200 and r_after.json()["status"] == "expired_or_unknown"
+
+    # 12. Real credential still verifies cleanly after ack
+    assert client.post("/api/pairing/verify", json={"device_id": "android-pixel-9", "token": issued}).status_code == 200
+
+    # 13. Rate limiting triggers 429 on excessive invalid attempts
+    for i in range(10):
+        client.post("/api/pairing/request", json={"device_id": "flood-dev", "pairing_code": "111111"})
+    r_lim = client.post("/api/pairing/request", json={"device_id": "flood-dev", "pairing_code": "111111"})
+    assert r_lim.status_code == 429

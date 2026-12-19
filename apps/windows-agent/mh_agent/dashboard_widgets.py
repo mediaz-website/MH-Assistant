@@ -550,19 +550,48 @@ class LogsReportDialog(QDialog):
 
 
 class PairingHistoryDialog(QDialog):
-    """Persistent Pairing History with Reconnect, Unpair, Delete, Block, and Unblock controls."""
+    """Persistent Pairing History with live Pending Approvals, Reconnect, Unpair, Delete, Block, and Unblock controls."""
 
     def __init__(self, pairing: Any, parent: QWidget | None = None, on_reconnect: Any = None) -> None:
         super().__init__(parent)
         self.pairing = pairing
         self._on_reconnect = on_reconnect
         self.setWindowTitle("Device Connections & Pairing History — Mediazz Hub")
-        self.resize(700, 440)
+        self.resize(740, 560)
         self.setStyleSheet(_DIALOG_STYLE)
 
         layout = QVBoxLayout(self)
+
+        # --- Live Pending Pairing Approvals section ---
+        pend_hdr = QLabel("Pending Pairing Requests (Approve or Reject):")
+        pend_hdr.setStyleSheet("color: #FBBF24; font-size: 13px; font-weight: 700;")
+        layout.addWidget(pend_hdr)
+
+        self.pending_list = QListWidget()
+        self.pending_list.setMaximumHeight(120)
+        self.pending_list.setStyleSheet(
+            "QListWidget { background: #1A1812; color: #FEF3C7; border: 1px solid rgba(251,191,36,0.35); border-radius: 10px; padding: 6px; }"
+            "QListWidget::item { padding: 6px; border-bottom: 1px solid rgba(251,191,36,0.12); }"
+            "QListWidget::item:selected { background: #B45309; color: #FFFFFF; border-radius: 6px; }"
+        )
+        layout.addWidget(self.pending_list)
+
+        pend_row = QHBoxLayout()
+        approve_btn = QPushButton("Approve Selected Device")
+        approve_btn.setStyleSheet("background: #059669; color: #FFFFFF; border-radius: 8px; padding: 7px 14px; font-weight: 700;")
+        approve_btn.clicked.connect(self._approve_pending)
+        reject_btn = QPushButton("Reject Selected")
+        reject_btn.setStyleSheet("background: #DC2626; color: #FFFFFF; border-radius: 8px; padding: 7px 14px; font-weight: 700;")
+        reject_btn.clicked.connect(self._reject_pending)
+        self.approval_status_lbl = QLabel("")
+        self.approval_status_lbl.setStyleSheet("color: #94A3B8; font-size: 12px;")
+        pend_row.addWidget(approve_btn)
+        pend_row.addWidget(reject_btn)
+        pend_row.addWidget(self.approval_status_lbl, 1)
+        layout.addLayout(pend_row)
+
         hdr = QLabel("Always-Paired Devices & Previous Pairing History (Persists Across Updates):")
-        hdr.setStyleSheet("color: #F8FAFC; font-size: 13px; font-weight: 600;")
+        hdr.setStyleSheet("color: #F8FAFC; font-size: 13px; font-weight: 600; margin-top: 8px;")
         layout.addWidget(hdr)
         self.list_widget = QListWidget()
         self.list_widget.setStyleSheet(
@@ -590,9 +619,69 @@ class PairingHistoryDialog(QDialog):
         for b in (reconnect_btn, unpair_btn, delete_btn, block_btn, unblock_btn, ref_btn):
             row.addWidget(b)
         layout.addLayout(row)
+
+        self._pending_ids: list[str] = []
+        self._refresh()
+        self._poll_timer = QTimer(self)
+        self._poll_timer.timeout.connect(self._refresh_pending)
+        self._poll_timer.start(2000)
+
+    def _refresh_pending(self) -> None:
+        selected = self._selected_pending_id()
+        self.pending_list.clear()
+        self._pending_ids = []
+        pending = (
+            self.pairing.list_pending_requests()
+            if self.pairing is not None and hasattr(self.pairing, "list_pending_requests")
+            else []
+        )
+        restore_row = -1
+        for idx, p in enumerate(pending):
+            did = str(p.get("device_id") or "")
+            masked = str(p.get("masked_device_id") or did)
+            name = str(p.get("device_name") or did)
+            req_at = str(p.get("requested_at") or "")[:19]
+            self._pending_ids.append(did)
+            self.pending_list.addItem(f"[AWAITING APPROVAL] {name} ({masked}) | Requested: {req_at}")
+            if selected and did == selected:
+                restore_row = idx
+        if not pending:
+            self.pending_list.addItem("No pending pairing requests.")
+        elif restore_row >= 0:
+            self.pending_list.setCurrentRow(restore_row)
+
+    def _selected_pending_id(self) -> str | None:
+        row = self.pending_list.currentRow()
+        if row < 0 or row >= len(self._pending_ids):
+            return None
+        return self._pending_ids[row]
+
+    def _approve_pending(self) -> None:
+        did = self._selected_pending_id()
+        if not did or self.pairing is None:
+            self.approval_status_lbl.setText("Select a pending device first.")
+            return
+        tok = self.pairing.confirm_pairing(did, approved=True)
+        if tok:
+            self.approval_status_lbl.setText("Approved! Device credential issued securely.")
+            self.approval_status_lbl.setStyleSheet("color: #34D399; font-size: 12px; font-weight: 600;")
+        else:
+            self.approval_status_lbl.setText("Request expired, already processed, or blocked.")
+            self.approval_status_lbl.setStyleSheet("color: #F87171; font-size: 12px;")
+        self._refresh()
+
+    def _reject_pending(self) -> None:
+        did = self._selected_pending_id()
+        if not did or self.pairing is None:
+            self.approval_status_lbl.setText("Select a pending device first.")
+            return
+        self.pairing.confirm_pairing(did, approved=False)
+        self.approval_status_lbl.setText("Pairing request rejected.")
+        self.approval_status_lbl.setStyleSheet("color: #F87171; font-size: 12px; font-weight: 600;")
         self._refresh()
 
     def _refresh(self) -> None:
+        self._refresh_pending()
         self.list_widget.clear()
         self._ids: list[str] = []
         items = self.pairing.list_history() if self.pairing is not None else []
