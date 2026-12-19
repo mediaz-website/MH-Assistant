@@ -267,7 +267,23 @@ class CentralAgenticController:
             ("agent" in low_u or "agents" in low_u)
             and any(k in low_u for k in ("kon", "kaun", "which", "list", "kitne", "how many", "what are", "batao", "show", "connected", "available", "hamre", "hamare", "apne"))
         )
-        if is_greeting or asks_agents:
+        asks_capabilities = any(
+            phrase in low_u
+            for phrase in (
+                "kya kya kaam",
+                "kya kaam kar sakte",
+                "kya kar sakte ho",
+                "kya kar sakti ho",
+                "what can you do",
+                "your capabilities",
+                "your features",
+                "tum kya kya",
+                "how to use",
+                "kaise use",
+            )
+        )
+        if is_greeting or asks_agents or asks_capabilities:
+            from .agents.collaboration import DEFAULT_COLLABORATION_MATRIX
             if is_greeting:
                 if tr.style == "hindi":
                     conv_reply = "नमस्ते! मैं MH Assistant हूँ। आप मुझसे कोई भी सवाल पूछ सकते हैं, प्लानिंग/स्ट्रैटेजी बनवा सकते हैं, या कोई कंप्यूटर/रिसर्च टास्क दे सकते हैं।"
@@ -275,8 +291,27 @@ class CentralAgenticController:
                     conv_reply = "Hi! Main MH Assistant hoon. Koi bhi sawal puchho, planning ya strategy banwani ho, ya koi computer/research task karwana ho — bas batao!"
                 else:
                     conv_reply = "Hi! I'm MH Assistant. Ask me any question, plan a strategy, or give me a computer/research task — I'm ready to help."
+            elif asks_capabilities:
+                try:
+                    from .lead_gen_engine import BROWSER_RESEARCH_SKILLS
+                    from .universal_lead_agent import UNIVERSAL_LEAD_SKILLS
+                    skill_total = len(BROWSER_RESEARCH_SKILLS) + len(UNIVERSAL_LEAD_SKILLS)
+                except Exception:
+                    skill_total = 43
+                lines = [
+                    f"Main **MH Assistant (v2.35)** hoon — **{len(DEFAULT_COLLABORATION_MATRIX)} Specialist Agents** aur **{skill_total} Browser/Lead Skills** ke saath:",
+                    "1. **Computer Operation:** Apps open/close, window switching, scroll, click, typing, copy/paste, system health.",
+                    "2. **Files & Documents:** Folders, TXT, DOCX, PDF creation, read-back verification, rename/move/copy.",
+                    "3. **Excel & Data:** Multi-sheet `.xlsx` (including 9-sheet bulk lead workbooks with filters & hyperlinks), formulas, CSV, Google Sheets API (when authorized).",
+                    "4. **Universal Web & Lead Research:** Business Intelligence, dynamic strategy per industry, 5-tier buyer intent, public contact discovery, dedup & scoring.",
+                    "5. **Screen Observation:** Permission-based visual reading, active window, UI element & error dialog detection (OCR confidence tagged).",
+                    "6. **Coding & Diagnostics:** Code inspection, editing, debugging, tests & system checks.",
+                    "7. **Planning, Q&A & Strategy:** ChatGPT/Gemini ki tarah kisi bhi topic par planning, strategy aur direct answers.",
+                    "8. **QA & Recovery:** Har task output ko disk par verify karna aur recoverable errors ko retry karna.",
+                    "9. **Remote, Voice & Mobile:** Android app, QR pairing, voice commands, Wake-on-LAN & Cloudflare relay.",
+                ]
+                conv_reply = "\n".join(lines)
             else:
-                from .agents.collaboration import DEFAULT_COLLABORATION_MATRIX
                 lines = [f"Hamare paas **{len(DEFAULT_COLLABORATION_MATRIX)} Specialist Agents** hain:" if tr.style == "hinglish" else f"We have **{len(DEFAULT_COLLABORATION_MATRIX)} Specialist Agents**:"]
                 for i, (aid, spec) in enumerate(DEFAULT_COLLABORATION_MATRIX.items(), 1):
                     caps = ", ".join(spec.get("capabilities", [])[:3])

@@ -840,6 +840,7 @@ class MHDesktopWindow(QMainWindow):
         tb.addStretch(1)
 
         self.toggle_sidebar_btn = QPushButton("☰ Chats & Menu")
+        self.toggle_sidebar_btn.hide()  # Permanently removed per UX request
         self.toggle_sidebar_btn.clicked.connect(self._toggle_left_sidebar)
         self.toggle_sidebar_btn.hide()
         self.toggle_operator_btn = QPushButton("🤖 Operator")

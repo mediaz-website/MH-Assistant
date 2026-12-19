@@ -63,34 +63,34 @@ class _MhSplashScreenState extends State<MhSplashScreen>
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const MhRobot3D(size: 168, state: 'idle'),
-                      const SizedBox(height: 8),
+                      const MhRobot3D(size: 196, state: 'idle'),
+                      const SizedBox(height: 6),
                       const Text(
                         'Ready to assist',
                         style: TextStyle(
-                          fontSize: 12,
+                          fontSize: 9,
                           fontWeight: FontWeight.w500,
                           color: MhTheme.mutedGrey,
                           letterSpacing: 0.4,
                         ),
                       ),
-                      const SizedBox(height: 14),
+                      const SizedBox(height: 6),
                       const Text(
                         'MH ASSISTANT',
                         style: TextStyle(
-                          fontSize: 28,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 1.4,
-                          color: Colors.white,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 2.0,
+                          color: Colors.white70,
                         ),
                       ),
-                      const SizedBox(height: 10),
+                      const SizedBox(height: 4),
                       const Text(
                         'Loading...',
                         style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: MhTheme.cyanAccent,
+                          fontSize: 9,
+                          fontWeight: FontWeight.w500,
+                          color: MhTheme.mutedGrey,
                         ),
                       ),
                       const SizedBox(height: 24),

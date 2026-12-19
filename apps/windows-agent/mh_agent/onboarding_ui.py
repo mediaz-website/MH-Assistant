@@ -299,18 +299,18 @@ class FullScreen3DRobotSplash(QDialog):
 
         ready_lbl = QLabel("Ready to assist")
         ready_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        ready_lbl.setStyleSheet("color: #94A3B8; font-size: 12px; font-weight: 500; background: transparent;")
+        ready_lbl.setStyleSheet("color: #94A3B8; font-size: 9px; font-weight: 500; background: transparent;")
         root.addWidget(ready_lbl)
 
         title = QLabel("MH ASSISTANT")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        title.setFont(QFont("Segoe UI", 32, QFont.Weight.Bold))
-        title.setStyleSheet("color: #FFFFFF; letter-spacing: 6px; background: transparent;")
+        title.setFont(QFont("Segoe UI", 11, QFont.Weight.DemiBold))
+        title.setStyleSheet("color: #E2E8F0; letter-spacing: 3px; background: transparent;")
         root.addWidget(title)
 
         sub = QLabel("Loading...")
         sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        sub.setStyleSheet("color: #93C5FD; font-size: 14px; font-weight: 600; background: transparent;")
+        sub.setStyleSheet("color: #64748B; font-size: 9px; font-weight: 500; background: transparent;")
         root.addWidget(sub)
 
         bar_row = QHBoxLayout()

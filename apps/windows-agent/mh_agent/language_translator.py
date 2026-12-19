@@ -227,6 +227,10 @@ def format_human_reply(
         return clarification_question
 
     if st in {"verified", "completed", "complete"}:
+        # Preserve real substantive answers (never overwrite Q&A / strategy replies with a generic sentence)
+        clean_sum = (summary or "").strip()
+        if not files and clean_sum and clean_sum.lower() not in {"done", "completed", "verified", "ok"} and len(clean_sum) > 16:
+            return clean_sum
         if style == "hindi":
             base = "हो गया! मैंने आपका काम पूरा कर दिया है और सभी फ़ाइलें जाँच ली हैं।"
             return f"{base}\nतैयार फ़ाइलें: {short_names}" if short_names else base
