@@ -610,6 +610,137 @@ def create_control_plane_app(
         db.log_audit(actor_type="admin", actor_id=str(claims["sub"]), action="evaluate_agent", resource_type="training_run", resource_id=run_id, metadata={"score": score, "status": status})
         return {"run_id": run_id, "agent_id": agent_id, "version": req.version, "total": total, "passed": passed, "score": score, "status": status, "regressions": regressions, "metrics": metrics}
 
+    # ---------- BROWSER RESEARCH AGENT EXPERT TRAINING WORKSPACE ----------
+    @app.get("/api/admin/agents/{agent_id}/research-config")
+    def get_research_config(agent_id: str, _: dict[str, Any] = Depends(_require_perm("agents:read"))) -> dict[str, Any]:
+        row = db.fetchone("SELECT agent_id, agent_name, current_version, enabled, config_json FROM agent_definitions WHERE agent_id = ?", (agent_id,))
+        if row is None:
+            raise HTTPException(status_code=404, detail="Agent not found.")
+        try:
+            cfg = json.loads(row.get("config_json") or "{}")
+        except Exception:
+            cfg = {}
+        skills = db.fetchall("SELECT skill_id, name, version, description, permissions_json, schema_json, enabled, updated_at FROM skills WHERE agent_id = ? ORDER BY name", (agent_id,))
+        runs = db.fetchall("SELECT * FROM training_runs WHERE agent_id = ? ORDER BY created_at DESC LIMIT 20", (agent_id,))
+        examples = db.fetchall("SELECT * FROM agent_training_examples WHERE agent_id = ? ORDER BY created_at DESC", (agent_id,))
+        versions = db.fetchall("SELECT version_id, version, status, eval_score, published_at, created_at FROM agent_versions WHERE agent_id = ? ORDER BY created_at DESC", (agent_id,))
+        return {
+            "agent_id": row["agent_id"],
+            "agent_name": row["agent_name"],
+            "current_version": row["current_version"],
+            "enabled": bool(row["enabled"]),
+            "config": cfg,
+            "skills": skills,
+            "evaluations": runs,
+            "examples": examples,
+            "versions": versions,
+        }
+
+    @app.put("/api/admin/agents/{agent_id}/research-config")
+    def update_research_config(agent_id: str, payload: dict[str, Any], claims: dict[str, Any] = Depends(_require_perm("agents:write"))) -> dict[str, Any]:
+        row = db.fetchone("SELECT config_json FROM agent_definitions WHERE agent_id = ?", (agent_id,))
+        if row is None:
+            raise HTTPException(status_code=404, detail="Agent not found.")
+        try:
+            existing = json.loads(row.get("config_json") or "{}")
+        except Exception:
+            existing = {}
+        if not isinstance(existing, dict):
+            existing = {}
+        allowed_keys = {
+            "permitted_source_categories",
+            "scoring_rules",
+            "extraction_schema",
+            "categorization_rules",
+            "rate_limit_per_domain_sec",
+            "max_retries_per_source",
+            "respect_robots_txt",
+        }
+        for k, v in payload.items():
+            if k in allowed_keys:
+                existing[k] = v
+        db.execute(
+            "UPDATE agent_definitions SET config_json = ?, updated_at = ? WHERE agent_id = ?",
+            (json.dumps(existing), time.time(), agent_id),
+        )
+        db.log_audit(actor_type="admin", actor_id=str(claims["sub"]), action="update_research_config", resource_type="agent", resource_id=agent_id, metadata={"keys": list(payload.keys())})
+        return {"agent_id": agent_id, "config": existing, "status": "saved"}
+
+    @app.put("/api/admin/skills/{skill_id}/toggle")
+    def toggle_skill(skill_id: str, payload: dict[str, Any], claims: dict[str, Any] = Depends(_require_perm("skills:write"))) -> dict[str, Any]:
+        enabled = 1 if payload.get("enabled", True) else 0
+        row = db.fetchone("SELECT skill_id FROM skills WHERE skill_id = ?", (skill_id,))
+        if row is None:
+            raise HTTPException(status_code=404, detail="Skill not found.")
+        db.execute("UPDATE skills SET enabled = ?, updated_at = ? WHERE skill_id = ?", (enabled, time.time(), skill_id))
+        db.log_audit(actor_type="admin", actor_id=str(claims["sub"]), action="toggle_skill", resource_type="skill", resource_id=skill_id, metadata={"enabled": bool(enabled)})
+        return {"skill_id": skill_id, "enabled": bool(enabled)}
+
+    @app.post("/api/admin/agents/{agent_id}/evaluate-lead-gen")
+    def evaluate_lead_gen_agent(agent_id: str, payload: dict[str, Any] | None = None, claims: dict[str, Any] = Depends(_require_perm("training:evaluate"))) -> dict[str, Any]:
+        body = payload or {}
+        row = db.fetchone("SELECT current_version, config_json FROM agent_definitions WHERE agent_id = ?", (agent_id,))
+        if row is None:
+            raise HTTPException(status_code=404, detail="Agent not found.")
+        version = str(body.get("version") or row["current_version"] or "1.0.0")
+        try:
+            cfg = json.loads(row.get("config_json") or "{}")
+        except Exception:
+            cfg = {}
+        enabled_skills = [
+            s["skill_id"]
+            for s in db.fetchall("SELECT skill_id FROM skills WHERE agent_id = ? AND enabled = 1", (agent_id,))
+        ]
+        ver = db.fetchone("SELECT version_id, system_instructions FROM agent_versions WHERE agent_id = ? AND version = ?", (agent_id, version))
+        sys_instr = str((ver or {}).get("system_instructions") or "")
+
+        win_agent_root = str(_HERE.parent.parent / "apps" / "windows-agent")
+        if win_agent_root not in sys.path:
+            sys.path.insert(0, win_agent_root)
+        from mh_agent.lead_gen_engine import evaluate_browser_research_config
+
+        result = evaluate_browser_research_config(
+            system_instructions=sys_instr,
+            config=cfg,
+            enabled_skills=enabled_skills,
+        )
+        prev_run = db.fetchone("SELECT score FROM training_runs WHERE agent_id = ? ORDER BY created_at DESC LIMIT 1", (agent_id,))
+        prev_score = float(prev_run["score"]) if prev_run else None
+        score_norm = round(result["score"] / 100.0, 4)
+        regressions = [c["case"] for c in result["cases"] if not c["passed"]]
+        if prev_score is not None and score_norm < prev_score:
+            regressions.append(f"regression_vs_previous:{score_norm}<{prev_score}")
+        run_id = f"run-{uuid.uuid4().hex[:10]}"
+        metrics = {
+            "suite": "browser_research_lead_gen_10",
+            "cases": result["cases"],
+            "score_pct": result["score"],
+            "previous_score": prev_score,
+            "score_delta": round(score_norm - prev_score, 4) if prev_score is not None else None,
+        }
+        status = "passed" if result["status"] == "passed" and not any(r.startswith("regression_vs_previous:") for r in regressions) else "failed"
+        db.execute(
+            """INSERT INTO training_runs (run_id, agent_id, version, total_cases, passed_cases, score, regressions_json, metrics_json, status, created_by, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (run_id, agent_id, version, result["total_cases"], result["passed_cases"], score_norm, json.dumps(regressions), json.dumps(metrics), status, str(claims["sub"]), time.time()),
+        )
+        if ver is not None:
+            db.execute("UPDATE agent_versions SET eval_score = ? WHERE version_id = ?", (score_norm, ver["version_id"]))
+        db.log_audit(actor_type="admin", actor_id=str(claims["sub"]), action="evaluate_lead_gen", resource_type="training_run", resource_id=run_id, metadata={"score": score_norm, "status": status})
+        return {
+            "run_id": run_id,
+            "agent_id": agent_id,
+            "version": version,
+            "total": result["total_cases"],
+            "passed": result["passed_cases"],
+            "score": score_norm,
+            "score_pct": result["score"],
+            "status": status,
+            "cases": result["cases"],
+            "regressions": regressions,
+            "previous_score": prev_score,
+        }
+
     # ---------- AGENTIC MANAGER CONFIG ----------
     @app.get("/api/admin/manager/config")
     def get_manager_config(_: dict[str, Any] = Depends(_require_perm("agents:read"))) -> dict[str, Any]:
@@ -823,7 +954,7 @@ def create_control_plane_app(
         tid = str(claims.get("tenant_id") or "")
         # Deliver ONLY published agent versions + training examples (never drafts!)
         agents = db.fetchall(
-            """SELECT d.agent_id, d.agent_name, d.category, d.priority, d.enabled, d.current_version,
+            """SELECT d.agent_id, d.agent_name, d.category, d.priority, d.enabled, d.current_version, d.config_json,
                       v.system_instructions, v.allowed_permissions_json, v.model_routing_json, v.skills_json, v.kb_ids_json
                FROM agent_definitions d
                LEFT JOIN agent_versions v
@@ -836,6 +967,11 @@ def create_control_plane_app(
                 (ag["agent_id"],),
             )
             ag["training_examples"] = exs
+            sks = db.fetchall(
+                "SELECT skill_id, name, version, description, schema_json, enabled FROM skills WHERE agent_id = ? AND enabled = 1 ORDER BY name",
+                (ag["agent_id"],),
+            )
+            ag["skills"] = sks
         flags = db.fetchall("SELECT flag_key, tenant_id, enabled, rollout_percent, config_json FROM feature_flags WHERE tenant_id IN ('global', ?)", (tid,))
         mgr = db.fetchone("SELECT version, config_json FROM manager_config WHERE config_id = 'default'")
         rel = db.fetchone("SELECT release_id, version, sha256, signature, payload_json, min_app_version FROM releases WHERE status = 'active' ORDER BY created_at DESC LIMIT 1")

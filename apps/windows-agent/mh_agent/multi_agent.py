@@ -71,8 +71,8 @@ SPECIALIST_PROFILES: dict[str, SpecialistProfile] = {
     ),
     "BrowserResearchAgent": SpecialistProfile(
         name="BrowserResearchAgent",
-        scope="Browser navigation, web fetch, downloads and research synthesis",
-        allowed_tools=("browser_open", "browser_automate", "web_fetch", "run_skill"),
+        scope="Internet research, B2B lead generation, verification, buying-intent detection, lead scoring, categorization, spreadsheet & report synthesis",
+        allowed_tools=("browser_open", "browser_automate", "web_fetch", "file_write", "file_read", "run_skill"),
     ),
     "CodingAgent": SpecialistProfile(
         name="CodingAgent",

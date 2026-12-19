@@ -113,6 +113,15 @@ class ControlPlaneSyncClient:
                         setattr(ag, "assigned_kb_ids", json.loads(ag_cfg["kb_ids_json"]))
                     except Exception:
                         pass
+                if ag_cfg.get("config_json"):
+                    try:
+                        parsed_cfg = json.loads(ag_cfg["config_json"]) if isinstance(ag_cfg["config_json"], str) else ag_cfg["config_json"]
+                        if isinstance(parsed_cfg, dict):
+                            setattr(ag, "research_config", parsed_cfg)
+                    except Exception:
+                        pass
+                if isinstance(ag_cfg.get("skills"), list):
+                    setattr(ag, "configured_skills", list(ag_cfg["skills"]))
                 applied_agents.append(aid)
 
         return {"ok": True, "mode": "synced", "applied_agents": applied_agents, "data": data}

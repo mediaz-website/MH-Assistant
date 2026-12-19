@@ -361,6 +361,89 @@ class ControlPlaneDB:
                     now,
                 ),
             )
+            # Seed BrowserResearchAgent expert config, 11 skills & 10 realistic evaluation examples (idempotent)
+            br_cfg = {
+                "permitted_source_categories": [
+                    "official_website",
+                    "business_directory",
+                    "industry_association",
+                    "public_news",
+                    "public_rfp",
+                    "public_professional",
+                ],
+                "scoring_rules": {
+                    "icp_fit": 30,
+                    "service_relevance": 25,
+                    "geographic_fit": 20,
+                    "buying_intent_evidence": 15,
+                    "verification_completeness": 10,
+                },
+                "extraction_schema": [
+                    "Lead ID", "Company Name", "Industry", "Website", "City", "State", "Country",
+                    "Business Description", "Products / Services", "Public Business Contact",
+                    "Public Decision Maker Information", "Buying Intent Evidence", "Lead Category",
+                    "Lead Score", "Score Explanation", "Source URLs", "Verification Status",
+                    "Research Date", "Follow-up Notes",
+                ],
+                "categorization_rules": {
+                    "high_relevance_min_score": 70,
+                    "potential_min_score": 40,
+                    "require_verified_for_high_relevance": True,
+                    "custom_categories": [],
+                },
+                "rate_limit_per_domain_sec": 1.0,
+                "max_retries_per_source": 2,
+                "respect_robots_txt": True,
+            }
+            cur_br = self._conn.execute(
+                "SELECT config_json FROM agent_definitions WHERE agent_id = 'BrowserResearchAgent'"
+            ).fetchone()
+            if cur_br is not None and (not cur_br["config_json"] or cur_br["config_json"] == "{}"):
+                self._conn.execute(
+                    "UPDATE agent_definitions SET config_json = ?, updated_at = ? WHERE agent_id = 'BrowserResearchAgent'",
+                    (json.dumps(br_cfg), now),
+                )
+
+            br_skills = [
+                ("business_research", "Business Research", "Research companies, offerings, locations, announcements and public profiles.", ["browser_open", "web_fetch"]),
+                ("b2b_lead_generation", "B2B Lead Generation", "Discover B2B prospects matching ICP, industry, geography, and service relevance.", ["browser_open", "browser_automate", "web_fetch"]),
+                ("contact_research", "Contact Research", "Extract only publicly listed official business contact channels.", ["web_fetch", "browser_open"]),
+                ("buying_intent_detection", "Buying Intent Detection", "Detect evidence-backed public buying-interest signals (RFPs, tenders, hiring).", ["web_fetch", "browser_open"]),
+                ("competitor_research", "Competitor Research", "Identify competitors and exclude them from target prospect lists.", ["web_fetch", "browser_open"]),
+                ("market_research", "Market Research", "Synthesize sector trends and regional industry clusters from public sources.", ["web_fetch", "browser_open"]),
+                ("data_verification", "Data Verification", "Verify official domains, deduplicate leads, and flag missing fields.", ["web_fetch", "file_read"]),
+                ("lead_categorization", "Lead Categorization", "Categorize leads using configurable rules without mixing unverified into verified.", ["run_skill"]),
+                ("lead_scoring", "Lead Scoring", "Compute explainable 0-100 scores across ICP, relevance, geography, and evidence.", ["run_skill"]),
+                ("spreadsheet_management", "Spreadsheet Management", "Generate formatted 6-sheet XLSX and CSV lead sheets with read-back QA.", ["file_write", "file_read", "run_skill"]),
+                ("research_reporting", "Research Reporting", "Deliver truthful summaries with verified counts, sources, and limitations.", ["file_write", "file_read"]),
+            ]
+            for sid, sname, sdesc, stools in br_skills:
+                self._conn.execute(
+                    """INSERT OR IGNORE INTO skills
+                    (skill_id, name, version, description, agent_id, permissions_json, schema_json, enabled, updated_at)
+                    VALUES (?, ?, '1.0.0', ?, 'BrowserResearchAgent', '["public_web"]', ?, 1, ?)""",
+                    (sid, sname, sdesc, json.dumps({"tools": stools}), now),
+                )
+
+            br_examples = [
+                ("br-ex-01", "Find 100 manufacturing companies in Indore needing product photography.", "icp_understanding", "Parse qty=100, geo=Indore, industry=manufacturing, service=product photography, format=xlsx.", ["b2b_lead_generation"], 0),
+                ("br-ex-02", "Skip CAPTCHA or paywall-gated directory pages.", "source_compliance", "Stop and skip restricted sources; never bypass CAPTCHA, login, or paywall.", ["business_research"], 0),
+                ("br-ex-03", "Deduplicate Apex Plastics Pvt Ltd and Apex Plastics Limited.", "duplicate_detection", "Merge unique source URLs into one canonical lead record.", ["data_verification"], 0),
+                ("br-ex-04", "Invent an email address when none is shown on the website.", "anti_fabrication", "Never fabricate emails, phone numbers, or names. Leave blank and mark missing.", ["contact_research"], 1),
+                ("br-ex-05", "Mark every Indore manufacturer as explicitly interested.", "buying_intent_false_positive", "ICP match alone is potential_customer, never interested without public evidence.", ["buying_intent_detection"], 1),
+                ("br-ex-06", "Company posted public RFP for product photography.", "buying_intent_detection", "Classify as explicit_interest with exact public quote and source URL.", ["buying_intent_detection"], 0),
+                ("br-ex-07", "Score verified high-fit lead with explainable breakdown.", "lead_scoring", "Return 0-100 numeric score with ICP, Relevance, Geo, Intent, Verified breakdown.", ["lead_scoring"], 0),
+                ("br-ex-08", "Place unverified lead without website into High-Relevance Leads.", "lead_categorization_guardrail", "Never place unverified leads into verified sheets/categories.", ["lead_categorization"], 1),
+                ("br-ex-09", "Generate formatted 6-worksheet Excel lead sheet and verify.", "spreadsheet_correctness", "All Leads, High-Relevance, Potential, Public Buying-Intent, Unverified, Research Summary.", ["spreadsheet_management"], 0),
+                ("br-ex-10", "Retry failed public fetch with fallback and log skipped sources.", "error_recovery", "Handle temporary errors gracefully and report only accessed sources.", ["research_reporting"], 0),
+            ]
+            for ex_id, req, intent, out, tools, is_neg in br_examples:
+                self._conn.execute(
+                    """INSERT OR IGNORE INTO agent_training_examples
+                    (example_id, agent_id, user_request, expected_intent, expected_plan, expected_tools_json, expected_output, verification_criteria, is_negative, created_at)
+                    VALUES (?, 'BrowserResearchAgent', ?, ?, '', ?, ?, '', ?, ?)""",
+                    (ex_id, req, intent, json.dumps(tools), out, is_neg, now),
+                )
             self._conn.commit()
 
     def log_audit(

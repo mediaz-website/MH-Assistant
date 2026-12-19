@@ -8,6 +8,7 @@ const NAV_ITEMS = [
   { id: "overview", label: "Dashboard" },
   { id: "agents", label: "Agents (13)" },
   { id: "training", label: "Training Studio" },
+  { id: "browser-research", label: "Browser Research" },
   { id: "manager", label: "AI Manager" },
   { id: "rag", label: "RAG Knowledge" },
   { id: "skills", label: "Skills & Tools" },
@@ -89,6 +90,14 @@ export default function SuperAdminApp() {
   const [relVersion, setRelVersion] = useState("1.0.1");
   const [revokeJti, setRevokeJti] = useState("");
 
+  // BrowserResearchAgent Expert Training Workspace state
+  const [brData, setBrData] = useState<Record<string, any> | null>(null);
+  const [brSources, setBrSources] = useState<string[]>([]);
+  const [brScoring, setBrScoring] = useState<Record<string, number>>({});
+  const [brCatRules, setBrCatRules] = useState<string>("{}");
+  const [brEvalResult, setBrEvalResult] = useState<Record<string, any> | null>(null);
+  const [brBusy, setBrBusy] = useState(false);
+
   useEffect(() => {
     fetch(`${API_BASE}/api/admin/auth/status`)
       .then((r) => r.json())
@@ -166,6 +175,13 @@ export default function SuperAdminApp() {
         if (sec === "customers") setTenants((await api("/api/admin/tenants")).tenants || []);
         if (sec === "releases") setReleases((await api("/api/admin/releases")).releases || []);
         if (sec === "security") setAuditLogs((await api("/api/admin/audit-logs")).logs || []);
+        if (sec === "browser-research") {
+          const d = await api("/api/admin/agents/BrowserResearchAgent/research-config");
+          setBrData(d);
+          setBrSources(d.config?.permitted_source_categories || []);
+          setBrScoring(d.config?.scoring_rules || {});
+          setBrCatRules(JSON.stringify(d.config?.categorization_rules || {}, null, 2));
+        }
       } catch (e: any) {
         setErrorMsg(String(e.message || e));
       }
@@ -451,6 +467,187 @@ export default function SuperAdminApp() {
               <button className="btn" onClick={async () => { await api("/api/admin/releases", { method: "POST", body: JSON.stringify({ release_type: "intelligence_bundle", version: relVersion, payload: { agents_count: agents.length || 13 } }) }); await loadSection("releases"); }}>Create Release</button>
             </div>
             <table className="table"><thead><tr><th>Version</th><th>Type</th><th>SHA-256</th><th>Status</th></tr></thead><tbody>{releases.map((r) => <tr key={r.release_id}><td>{r.version}</td><td>{r.release_type}</td><td>{String(r.sha256 || "").slice(0, 14)}...</td><td>{r.status}</td></tr>)}</tbody></table>
+          </div>
+        )}
+
+        {active === "browser-research" && (
+          <div style={{ display: "grid", gap: 16 }}>
+            <div className="card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
+              <div>
+                <h2 style={{ margin: 0, fontSize: 18 }}>BrowserResearchAgent — Expert Lead Gen Studio</h2>
+                <div style={{ fontSize: 12, color: "#94a3b8", marginTop: 4 }}>
+                  Version: {brData?.current_version || "1.0.0"} • Skills: {brData?.skills?.filter((s: any) => s.enabled).length ?? 0}/{brData?.skills?.length ?? 0} enabled • Examples: {brData?.examples?.length ?? 0}
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button
+                  className="btn"
+                  disabled={brBusy}
+                  onClick={async () => {
+                    setBrBusy(true); setErrorMsg(""); setStatusMsg("");
+                    try {
+                      const parsedCat = JSON.parse(brCatRules || "{}");
+                      await api("/api/admin/agents/BrowserResearchAgent/research-config", {
+                        method: "PUT",
+                        body: JSON.stringify({
+                          permitted_source_categories: brSources,
+                          scoring_rules: brScoring,
+                          categorization_rules: parsedCat,
+                        }),
+                      });
+                      setStatusMsg("BrowserResearchAgent config saved.");
+                      await loadSection("browser-research");
+                    } catch (e: any) {
+                      setErrorMsg(String(e.message || e));
+                    } finally {
+                      setBrBusy(false);
+                    }
+                  }}
+                >
+                  Save Research Config
+                </button>
+                <button
+                  className="btn"
+                  disabled={brBusy}
+                  onClick={async () => {
+                    setBrBusy(true); setErrorMsg(""); setStatusMsg("");
+                    try {
+                      const res = await api("/api/admin/agents/BrowserResearchAgent/evaluate-lead-gen", {
+                        method: "POST",
+                        body: JSON.stringify({ version: brData?.current_version || "1.0.0" }),
+                      });
+                      setBrEvalResult(res);
+                      setStatusMsg(`Evaluation ${res.status.toUpperCase()}: ${res.passed}/${res.total} (${res.score_pct}%)`);
+                      await loadSection("browser-research");
+                    } catch (e: any) {
+                      setErrorMsg(String(e.message || e));
+                    } finally {
+                      setBrBusy(false);
+                    }
+                  }}
+                >
+                  Run 10-Case Evaluation
+                </button>
+              </div>
+            </div>
+
+            {brEvalResult && (
+              <div className="card">
+                <h3 style={{ marginTop: 0, fontSize: 15 }}>
+                  Latest Evaluation — {brEvalResult.status?.toUpperCase()} ({brEvalResult.passed}/{brEvalResult.total} • {brEvalResult.score_pct}%)
+                </h3>
+                <table className="table">
+                  <thead><tr><th>Case</th><th>Status</th><th>Detail</th></tr></thead>
+                  <tbody>
+                    {(brEvalResult.cases || []).map((c: any) => (
+                      <tr key={c.case}>
+                        <td>{c.case}</td>
+                        <td style={{ color: c.passed ? "#4ade80" : "#f87171", fontWeight: 600 }}>{c.passed ? "PASS" : "FAIL"}</td>
+                        <td style={{ fontSize: 12, color: "#cbd5e1" }}>{c.detail}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <div className="card">
+              <h3 style={{ marginTop: 0, fontSize: 15 }}>11 Modular Skills</h3>
+              <table className="table">
+                <thead><tr><th>Skill</th><th>Version</th><th>Description</th><th>Enabled</th></tr></thead>
+                <tbody>
+                  {(brData?.skills || []).map((s: any) => (
+                    <tr key={s.skill_id}>
+                      <td style={{ fontWeight: 600 }}>{s.name}</td>
+                      <td>{s.version}</td>
+                      <td style={{ fontSize: 12, color: "#cbd5e1" }}>{s.description}</td>
+                      <td>
+                        <button
+                          className={s.enabled ? "btn" : "btn-danger"}
+                          style={{ padding: "4px 10px", fontSize: 12 }}
+                          onClick={async () => {
+                            await api(`/api/admin/skills/${s.skill_id}/toggle`, {
+                              method: "PUT",
+                              body: JSON.stringify({ enabled: !s.enabled }),
+                            });
+                            await loadSection("browser-research");
+                          }}
+                        >
+                          {s.enabled ? "ON" : "OFF"}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+              <div className="card">
+                <h3 style={{ marginTop: 0, fontSize: 15 }}>Permitted Public Source Categories</h3>
+                <div style={{ display: "grid", gap: 8 }}>
+                  {["official_website", "business_directory", "industry_association", "public_news", "public_rfp", "public_professional"].map((cat) => (
+                    <label key={cat} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+                      <input
+                        type="checkbox"
+                        checked={brSources.includes(cat)}
+                        onChange={(e) => {
+                          setBrSources((prev) => (e.target.checked ? [...new Set([...prev, cat])] : prev.filter((x) => x !== cat)));
+                        }}
+                      />
+                      {cat}
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              <div className="card">
+                <h3 style={{ marginTop: 0, fontSize: 15 }}>Explainable Lead Scoring Weights (0–100)</h3>
+                <div style={{ display: "grid", gap: 8 }}>
+                  {Object.entries(brScoring).map(([k, v]) => (
+                    <div key={k} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+                      <span style={{ fontSize: 13 }}>{k}</span>
+                      <input
+                        className="input"
+                        type="number"
+                        style={{ width: 90 }}
+                        value={v}
+                        onChange={(e) => setBrScoring((prev) => ({ ...prev, [k]: Number(e.target.value) || 0 }))}
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="card">
+              <h3 style={{ marginTop: 0, fontSize: 15 }}>Categorization Rules (JSON)</h3>
+              <textarea
+                className="input"
+                rows={6}
+                style={{ fontFamily: "monospace", width: "100%" }}
+                value={brCatRules}
+                onChange={(e) => setBrCatRules(e.target.value)}
+              />
+            </div>
+
+            <div className="card">
+              <h3 style={{ marginTop: 0, fontSize: 15 }}>Evaluation History</h3>
+              <table className="table">
+                <thead><tr><th>Run ID</th><th>Version</th><th>Passed</th><th>Score</th><th>Status</th></tr></thead>
+                <tbody>
+                  {(brData?.evaluations || []).map((r: any) => (
+                    <tr key={r.run_id}>
+                      <td>{r.run_id}</td>
+                      <td>{r.version}</td>
+                      <td>{r.passed_cases}/{r.total_cases}</td>
+                      <td>{Math.round(Number(r.score || 0) * 100)}%</td>
+                      <td style={{ color: r.status === "passed" ? "#4ade80" : "#f87171" }}>{r.status}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
 
