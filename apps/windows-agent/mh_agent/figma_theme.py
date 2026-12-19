@@ -450,7 +450,37 @@ def get_theme_qss(theme_id: str) -> str:
     """Return full QSS stylesheet for one of the supported desktop themes."""
     tid = str(theme_id or "dark").strip().lower()
     if tid == "dark":
-        return FIGMA_DARK_QSS
+        return FIGMA_DARK_QSS + """
+QScrollBar:vertical {
+    background: transparent;
+    width: 6px;
+    margin: 2px;
+}
+QScrollBar::handle:vertical {
+    background: rgba(148, 163, 184, 0.30);
+    border-radius: 3px;
+    min-height: 24px;
+}
+QScrollBar::handle:vertical:hover {
+    background: rgba(56, 189, 248, 0.50);
+}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+    height: 0px;
+}
+QScrollBar:horizontal {
+    background: transparent;
+    height: 6px;
+    margin: 2px;
+}
+QScrollBar::handle:horizontal {
+    background: rgba(148, 163, 184, 0.30);
+    border-radius: 3px;
+    min-width: 24px;
+}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
+    width: 0px;
+}
+"""
     if tid == "black":
         return _build_theme_qss(
             canvas="#000000",
@@ -514,6 +544,57 @@ def get_theme_qss(theme_id: str) -> str:
             btn_top="#1D264D",
             btn_bot="#131A38",
         )
+    if tid == "warm_3d":
+        return _build_theme_qss(
+            canvas="#FAF7F3",
+            sidebar="#FAF8F5",
+            topbar="#FBF8F4",
+            card="#FFFFFF",
+            subtile="#F7F2EC",
+            hero_start="#FFF9F4",
+            hero_mid="#FCE9D9",
+            hero_end="#F6E5D7",
+            accent="#18181B",
+            accent_hover="#27272A",
+            accent_dark="#09090B",
+            text_primary="#18181B",
+            text_secondary="#52525B",
+            text_muted="#71717A",
+            border="rgba(24, 24, 27, 0.10)",
+            input_bg="#FFFFFF",
+            btn_top="#FFFFFF",
+            btn_bot="#F5F0EA",
+        ) + """
+QScrollBar:vertical {
+    background: transparent;
+    width: 6px;
+    margin: 2px;
+}
+QScrollBar::handle:vertical {
+    background: rgba(24, 24, 27, 0.18);
+    border-radius: 3px;
+    min-height: 24px;
+}
+QScrollBar::handle:vertical:hover {
+    background: rgba(217, 119, 69, 0.45);
+}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+    height: 0px;
+}
+QScrollBar:horizontal {
+    background: transparent;
+    height: 6px;
+    margin: 2px;
+}
+QScrollBar::handle:horizontal {
+    background: rgba(24, 24, 27, 0.18);
+    border-radius: 3px;
+    min-width: 24px;
+}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
+    width: 0px;
+}
+"""
     if tid == "emerald":
         return _build_theme_qss(
             canvas="#06110E",
@@ -535,5 +616,35 @@ def get_theme_qss(theme_id: str) -> str:
             btn_top="#143028",
             btn_bot="#0D211B",
         )
-    return FIGMA_DARK_QSS
+    return FIGMA_DARK_QSS + """
+QScrollBar:vertical {
+    background: transparent;
+    width: 6px;
+    margin: 2px;
+}
+QScrollBar::handle:vertical {
+    background: rgba(148, 163, 184, 0.30);
+    border-radius: 3px;
+    min-height: 24px;
+}
+QScrollBar::handle:vertical:hover {
+    background: rgba(56, 189, 248, 0.50);
+}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+    height: 0px;
+}
+QScrollBar:horizontal {
+    background: transparent;
+    height: 6px;
+    margin: 2px;
+}
+QScrollBar::handle:horizontal {
+    background: rgba(148, 163, 184, 0.30);
+    border-radius: 3px;
+    min-width: 24px;
+}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
+    width: 0px;
+}
+"""
 

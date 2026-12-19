@@ -273,10 +273,21 @@ export default function SuperAdminApp() {
 
   return (
     <div style={{ display: "flex", minHeight: "100vh" }}>
-      <aside style={{ width: 224, background: "var(--surface)", borderRight: "1px solid var(--border)", padding: 14, display: "flex", flexDirection: "column", gap: 4 }}>
-        <div style={{ padding: "6px 8px 14px", fontWeight: 700, fontSize: 14 }}>MH Super Admin</div>
+      <aside style={{ width: 232, background: "var(--sidebar)", borderRight: "1px solid var(--border)", padding: 16, display: "flex", flexDirection: "column", gap: 4, backdropFilter: "blur(12px)" }}>
+        <div style={{ padding: "8px 10px 16px", fontWeight: 800, fontSize: 15, letterSpacing: "-0.02em", color: "var(--text)" }}>MH Super Admin</div>
         {NAV_ITEMS.map((item) => (
-          <button key={item.id} onClick={() => setActive(item.id)} className="btn-sec" style={{ textAlign: "left", background: active === item.id ? "rgba(59,130,246,0.18)" : "transparent", borderColor: active === item.id ? "rgba(59,130,246,0.5)" : "transparent" }}>
+          <button
+            key={item.id}
+            onClick={() => setActive(item.id)}
+            className="btn-sec"
+            style={{
+              textAlign: "left",
+              background: active === item.id ? "#ffffff" : "transparent",
+              borderColor: active === item.id ? "var(--border)" : "transparent",
+              boxShadow: active === item.id ? "0 6px 16px -8px rgba(24,24,27,0.14), inset 0 1px 0 #fff" : "none",
+              color: active === item.id ? "var(--text)" : "var(--muted)",
+            }}
+          >
             {item.label}
           </button>
         ))}
@@ -493,7 +504,7 @@ export default function SuperAdminApp() {
             <div className="card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
               <div>
                 <h2 style={{ margin: 0, fontSize: 18 }}>BrowserResearchAgent — Expert Lead Gen Studio</h2>
-                <div style={{ fontSize: 12, color: "#94a3b8", marginTop: 4 }}>
+                <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 4 }}>
                   Version: {brData?.current_version || "1.0.0"} • Skills: {brData?.skills?.filter((s: any) => s.enabled).length ?? 0}/{brData?.skills?.length ?? 0} enabled • Examples: {brData?.examples?.length ?? 0}
                 </div>
               </div>
@@ -561,7 +572,7 @@ export default function SuperAdminApp() {
                       <tr key={c.case}>
                         <td>{c.case}</td>
                         <td style={{ color: c.passed ? "#4ade80" : "#f87171", fontWeight: 600 }}>{c.passed ? "PASS" : "FAIL"}</td>
-                        <td style={{ fontSize: 12, color: "#cbd5e1" }}>{c.detail}</td>
+                        <td style={{ fontSize: 12, color: "#3f3f46" }}>{c.detail}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -595,7 +606,7 @@ export default function SuperAdminApp() {
                 </button>
               </div>
               {brPlanPreview && (
-                <div style={{ fontSize: 12, color: "#cbd5e1", display: "grid", gap: 6 }}>
+                <div style={{ fontSize: 12, color: "#3f3f46", display: "grid", gap: 6 }}>
                   <div><strong>Offering:</strong> {brPlanPreview.profile?.offering_type} • <strong>Geography:</strong> {brPlanPreview.profile?.geographic_market} • <strong>Uses OpenStreetMap:</strong> {String(brPlanPreview.strategy?.uses_openstreetmap)}</div>
                   <div><strong>Buyer Personas:</strong> {(brPlanPreview.strategy?.buyer_personas || []).join(", ")}</div>
                   <div><strong>Queries by Source:</strong> <code>{JSON.stringify(brPlanPreview.strategy?.queries_by_source || {})}</code></div>
@@ -613,7 +624,7 @@ export default function SuperAdminApp() {
                       <tr key={a.adapter_id}>
                         <td style={{ fontWeight: 600 }}>{a.name}</td>
                         <td style={{ color: a.api_configured ? "#4ade80" : "#fbbf24" }}>{a.api_configured ? "READY" : "NEEDS KEY / FALLBACK"}</td>
-                        <td style={{ fontSize: 12, color: "#cbd5e1" }}>{a.compliance}</td>
+                        <td style={{ fontSize: 12, color: "#3f3f46" }}>{a.compliance}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -630,7 +641,7 @@ export default function SuperAdminApp() {
                     <tr key={s.skill_id}>
                       <td style={{ fontWeight: 600 }}>{s.name}</td>
                       <td>{s.version}</td>
-                      <td style={{ fontSize: 12, color: "#cbd5e1" }}>{s.description}</td>
+                      <td style={{ fontSize: 12, color: "#3f3f46" }}>{s.description}</td>
                       <td>
                         <button
                           className={s.enabled ? "btn" : "btn-danger"}
