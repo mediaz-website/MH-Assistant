@@ -118,11 +118,11 @@ class _ChatMessageRow(QWidget):
         meta.setAlignment(Qt.AlignmentFlag.AlignRight if is_user else Qt.AlignmentFlag.AlignLeft)
         col.addWidget(meta)
 
-        # Bubble / Glass Card
+        # Bubble / Glass Card — always expands cleanly so ZERO text is ever clipped
         bubble = QFrame()
         self._bubble = bubble
         bubble.setMaximumWidth(640)
-        bubble.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Minimum)
+        bubble.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.MinimumExpanding)
         bl = QVBoxLayout(bubble)
         bl.setContentsMargins(14, 10, 14, 10)
         bl.setSpacing(8)
@@ -155,15 +155,21 @@ class _ChatMessageRow(QWidget):
 
         msg_lbl = QLabel(display_text)
         self._msg_lbl = msg_lbl
+        msg_font = msg_lbl.font()
+        msg_font.setPixelSize(13)
+        msg_lbl.setFont(msg_font)
         msg_lbl.setWordWrap(True)
         msg_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         msg_lbl.setStyleSheet(
-            "color: #F8FAFC; font-size: 13px; line-height: 1.45; background: transparent; border: none;"
+            "color: #F8FAFC; font-size: 13px; background: transparent; border: none;"
         )
-        msg_lbl.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Minimum)
+        msg_lbl.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.MinimumExpanding)
         fm = msg_lbl.fontMetrics()
-        text_rect = fm.boundingRect(QRect(0, 0, 560, 20000), Qt.TextFlag.TextWordWrap, display_text or " ")
-        msg_lbl.setMaximumWidth(min(580, max(24, text_rect.width() + 10)))
+        text_rect = fm.boundingRect(QRect(0, 0, 560, 100000), Qt.TextFlag.TextWordWrap, display_text or " ")
+        target_w = min(580, max(48, text_rect.width() + 24))
+        msg_lbl.setMinimumWidth(target_w)
+        msg_lbl.setMaximumWidth(580)
+        msg_lbl.setMinimumHeight(text_rect.height() + 8)
         bl.addWidget(msg_lbl)
 
         # Optional Task Execution Card inside AI response
