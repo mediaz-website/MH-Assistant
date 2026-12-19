@@ -660,7 +660,7 @@ def verify_task_completion(
 
     for fpath in merged_files:
         p = Path(fpath)
-        if not p.exists() or not p.is_file():
+        if not p.exists() or not p.is_file() or p.stat().st_size == 0:
             missing_files.append(str(p))
         else:
             verified_files.append(str(p))

@@ -346,15 +346,17 @@ def create_xlsx(
                     formula_count += 1
         wb.save(str(path))
         verified = read_xlsx(path)
+        file_ok = path.is_file() and path.stat().st_size > 0
         return {
             "path": str(path),
             "generation_mode": "library_ooxml",
             "engine": "openpyxl",
-            "verified": verified["row_count"] == len(sheet_rows) and (sheet_name[:31] in verified.get("sheets", [])),
+            "verified": file_ok and verified["row_count"] == len(sheet_rows) and (sheet_name[:31] in verified.get("sheets", [])),
             "sheets": verified.get("sheets", []),
             "row_count": verified["row_count"],
             "formulas": verified["formulas"],
             "formula_count": formula_count,
+            "size_bytes": path.stat().st_size if file_ok else 0,
         }
     except ImportError:
         pass
@@ -820,7 +822,13 @@ def verify_office_pdf(
             "row_count": info.get("row_count"),
             "formulas": formulas,
             "calculated_summary": calc_summary,
-            "checks": [{"check": "xlsx_integrity", "expected": expected_sheet or "Sheet1", "observed": sheets, "passed": True, "reason": ""}],
+            "checks": [{
+                "check": "xlsx_integrity",
+                "expected": expected_sheet or "any_valid_sheet",
+                "observed": sheets,
+                "passed": bool(sheets),
+                "reason": "" if sheets else "No worksheets found in workbook.",
+            }],
         }
 
     if ext == ".docx":

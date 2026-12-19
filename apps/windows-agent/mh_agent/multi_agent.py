@@ -775,8 +775,22 @@ class MainAgentCoordinator:
             return subtasks
 
         # 2B. Research + Multi-Format Report without explicit folder creation (e.g., Indore business research)
+        is_read_only_audit = any(
+            phrase in low_clean
+            for phrase in (
+                "read-only",
+                "read only",
+                "forensic verification",
+                "forensic audit",
+                "koi naya research task start mat karo",
+                "existing files modify mat karo",
+                "do not modify",
+                "no code changes",
+            )
+        )
         wants_research_doc = (
-            ("research" in low_clean or "browser" in low_clean)
+            not is_read_only_audit
+            and ("research" in low_clean or "browser" in low_clean)
             and any(k in low_clean for k in ("excel", ".xlsx", "word", ".docx", "pdf", "report"))
         )
         if wants_research_doc:
@@ -787,7 +801,8 @@ class MainAgentCoordinator:
                 "Indore" if "indore" in low_clean else "Indore"
             )
             r_amenity = "cafe" if "cafe" in low_clean else ("digital marketing video production" if ("digital marketing" in low_clean or "video production" in low_clean) else "business")
-            folder_out = "Desktop/MH_Research_Report"
+            m_explicit_xlsx = re.search(r"([A-Za-z]:\\[^\r\n\"']+\.xlsx)", cleaned_raw, flags=re.IGNORECASE)
+            folder_out = str(Path(m_explicit_xlsx.group(1)).parent) if m_explicit_xlsx else "Desktop/MH_Research_Report"
             subtasks = [
                 SubtaskSpec(
                     subtask_id="sub-folder-1",
