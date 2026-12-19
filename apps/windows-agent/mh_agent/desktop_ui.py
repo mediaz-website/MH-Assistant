@@ -742,6 +742,7 @@ class MHDesktopWindow(QMainWindow):
         self._secondary_nav_buttons: list[QPushButton] = []
 
         self._menu_btn = QPushButton("☰  Menu ▾")
+        self._menu_btn.hide()  # Menu lives once at top-left (no duplicate bottom-left Menu)
         self._menu_btn.setObjectName("SidebarNavBtn")
         self._menu_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._menu_popup = QMenu(self)
@@ -1274,7 +1275,7 @@ class MHDesktopWindow(QMainWindow):
         u_new_chat_btn = QPushButton("+ New Chat")
         u_new_chat_btn.setObjectName("SecondaryBtn")
         u_new_chat_btn.clicked.connect(self._new_user_ai_chat)
-        u_chats_btn = QPushButton("🕘 Chats")
+        u_chats_btn = QPushButton("🕘 Recent Chats")
         u_chats_btn.setObjectName("SecondaryBtn")
         u_chats_btn.clicked.connect(self._open_user_chat_sessions)
         c_row.addWidget(u_new_chat_btn)

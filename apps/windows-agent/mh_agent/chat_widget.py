@@ -326,7 +326,8 @@ class _TaskTrackerCard(QFrame):
         self._anim_phase = 0
         self._anim_timer = QTimer(self)
         self._anim_timer.timeout.connect(self._tick_anim)
-        self.setMaximumWidth(640)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.MinimumExpanding)
+        self.setMaximumWidth(680)
         self.setStyleSheet(
             "QFrame { background: rgba(17, 24, 39, 0.88); border: 1px solid rgba(148,163,184,0.18); border-radius: 10px; }"
         )
@@ -485,11 +486,7 @@ class _TaskTrackerCard(QFrame):
             bg, color = "rgba(56,189,248,0.16)", "#38BDF8"
             prefix = "◉"
         elif st in {"executing", "running", "verifying"}:
-            self._base_status_text = (
-                f"{active_agent} is running {active_action}".strip()
-                if active_agent and active_action
-                else "Working"
-            )
+            self._base_status_text = active_agent if active_agent else "Working"
             self._is_animated = True
             bg, color = "rgba(56,189,248,0.16)", "#38BDF8"
             prefix = "◉"
@@ -546,7 +543,7 @@ class _TaskTrackerCard(QFrame):
             else ("#F59E0B" if st in {"partial", "paused", "debugging", "retrying"} else ("#10B981" if st in {"verified", "completed", "complete"} else "#38BDF8"))
         )
         self.progress_bar.setStyleSheet(f"QProgressBar {{ background:#0B101B; border-radius:3px; border:none; }} QProgressBar::chunk {{ background:{bar_col}; border-radius:3px; }}")
-        self.progress_lbl.setText(f"Progress  {done_c} / {tot_c} steps")
+        self.progress_lbl.setText(f"{max(0, min(100, pct))}%  •  {done_c}/{tot_c} steps")
         msg = str(ev.get("detail") or ev.get("message") or "")
         self.meta_lbl.setText(f"Agents: {subs_txt}  •  Subtasks: {done_c}/{tot_c}" + (f"  •  {msg}" if msg else ""))
 
@@ -599,6 +596,18 @@ class _TaskTrackerCard(QFrame):
             tg = str(act.get("target") or "")
             b.clicked.connect(lambda _c=False, a=at, t=tg: self._on_view(a, t))
             self.actions_row.addWidget(b)
+        if artifact.get("summary") or artifact.get("files_created") or artifact.get("files_modified"):
+            all_saved = [str(p) for p in [*(artifact.get("files_created") or []), *(artifact.get("files_modified") or [])] if p]
+            info_parts: list[str] = []
+            if artifact.get("summary"):
+                info_parts.append(str(artifact["summary"]).strip())
+            if all_saved:
+                info_parts.append("Saved path: " + " | ".join(all_saved))
+            self.ver_lbl.setText("\n".join(info_parts))
+            self.ver_lbl.show()
+            self.body_widget.setVisible(True)
+            self._expanded = True
+            self.toggle_btn.setText("▾ Details")
         if artifact.get("files_created") or artifact.get("files_modified"):
             cb = QPushButton("✎ Correct / Modify")
             cb.setStyleSheet(btn_style)
@@ -657,6 +666,7 @@ class ChatSectionWidget(QWidget):
         super().__init__(parent)
         self._processing_row: _ChatMessageRow | None = None
         self._trackers: dict[str, _TaskTrackerCard] = {}
+        self._active_tracker_tid: str = ""
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -995,6 +1005,11 @@ class ChatSectionWidget(QWidget):
     def upsert_task_tracker(self, ev: dict[str, Any], task_name: str = "") -> None:
         tid = str(ev.get("task_id") or "active-task")
         card = self._trackers.get(tid)
+        # Single-card guarantee: reuse active turn's card even if task_id changes (e.g. ag-... -> coord-...)
+        if card is None and self._active_tracker_tid:
+            card = self._trackers.get(self._active_tracker_tid)
+            if card is not None:
+                self._trackers[tid] = card
         if card is None:
             card = _TaskTrackerCard(
                 task_id=tid,
@@ -1004,6 +1019,7 @@ class ChatSectionWidget(QWidget):
                 parent=self._container,
             )
             self._trackers[tid] = card
+            self._active_tracker_tid = tid
             self._msg_layout.insertWidget(self._msg_layout.count() - 1, card)
             self.scroll_to_bottom()
         card.update_from_event(ev)
@@ -1036,6 +1052,8 @@ class ChatSectionWidget(QWidget):
 
     def clear(self) -> None:
         self._clear_processing()
+        self._active_tracker_tid = ""
+        self._trackers.clear()
         while self._msg_layout.count() > 1:
             item = self._msg_layout.takeAt(0)
             if item and item.widget():
@@ -1068,7 +1086,9 @@ class ChatSectionWidget(QWidget):
         self.input_box.setCursorPosition(len(self.input_box.text()))
 
     def add_message(self, role: str, text: str, ts: str = "") -> None:
-        if role != "user":
+        if role == "user":
+            self._active_tracker_tid = ""
+        else:
             self._clear_processing()
         row = _ChatMessageRow(
             role=role,
