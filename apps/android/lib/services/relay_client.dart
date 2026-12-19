@@ -117,6 +117,42 @@ class RelayClient {
     }
   }
 
+  /// Connect via WebSocket and wait strictly for genuine server-side `auth_ok`.
+  /// Returns true ONLY when the relay server confirms authentication.
+  Future<bool> connectAndWaitForAuth(
+    PairedDevice device, {
+    Duration timeout = const Duration(seconds: 10),
+  }) async {
+    if (device.token.trim().isEmpty ||
+        device.token.startsWith('paired-') ||
+        device.token.startsWith('host-')) {
+      _errorController.add('Rejected weak or empty device credential.');
+      _setState(RelayConnectionState.error);
+      return false;
+    }
+    final completer = Completer<bool>();
+    late final StreamSubscription<RelayConnectionState> stateSub;
+    stateSub = stateStream.listen((st) {
+      if (completer.isCompleted) return;
+      if (st == RelayConnectionState.connected) {
+        completer.complete(true);
+      } else if (st == RelayConnectionState.error) {
+        completer.complete(false);
+      }
+    });
+    try {
+      await connect(device);
+      if (_state == RelayConnectionState.connected && !completer.isCompleted) {
+        completer.complete(true);
+      } else if (_state == RelayConnectionState.error && !completer.isCompleted) {
+        completer.complete(false);
+      }
+      return await completer.future.timeout(timeout, onTimeout: () => false);
+    } finally {
+      await stateSub.cancel();
+    }
+  }
+
   void _handleMessage(dynamic raw) {
     try {
       final map = jsonDecode(raw as String) as Map<String, dynamic>;

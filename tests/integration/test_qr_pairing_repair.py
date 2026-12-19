@@ -171,3 +171,75 @@ def test_nonce_bound_pending_approval_idempotent_delivery_ack_and_refresh() -> N
         client.post("/api/pairing/request", json={"device_id": "flood-dev", "pairing_code": "111111"})
     r_lim = client.post("/api/pairing/request", json={"device_id": "flood-dev", "pairing_code": "111111"})
     assert r_lim.status_code == 429
+
+
+def test_real_relay_websocket_auth_ok_spoof_weak_token_and_revocation() -> None:
+    """Full end-to-end: HTTP Pairing -> Approval -> Token Delivery -> Relay WS auth_ok -> Revoke -> Reject."""
+    app, pairing, _service, _resolved_host_id = build_live_host_app(
+        host_id="host-ws-1",
+        public_relay_url="ws://127.0.0.1:8765",
+    )
+    client = TestClient(app)
+
+    # 1. Pair device through the complete secure handshake
+    ref = client.post("/api/pairing/code/refresh").json()
+    nonce = "ws-nonce-xyz-987"
+    assert client.post(
+        "/api/pairing/request",
+        json={
+            "device_id": "android-ws-1",
+            "device_name": "Galaxy S24",
+            "pairing_code": ref["pairing_code"],
+            "request_nonce": nonce,
+        },
+    ).status_code == 200
+    assert client.post("/api/pairing/confirm", json={"device_id": "android-ws-1", "approved": True}).status_code == 200
+    token = client.get("/api/pairing/status/android-ws-1", params={"request_nonce": nonce}).json()["token"]
+    assert client.post("/api/pairing/ack", json={"device_id": "android-ws-1", "request_nonce": nonce}).status_code == 200
+
+    # 2. Valid token over Relay WebSocket returns genuine server-side `auth_ok`
+    with client.websocket_connect("/ws/android-ws-1") as ws:
+        ws.send_text(json.dumps({
+            "msg_type": "auth",
+            "sender_id": "android-ws-1",
+            "target_id": "relay",
+            "payload": {"token": token},
+        }))
+        resp = json.loads(ws.receive_text())
+        assert resp["msg_type"] == "auth_ok"
+        assert resp["payload"]["peer_id"] == "android-ws-1"
+
+    # 3. Spoofed device_id with valid token for another device is REJECTED (`auth_error`)
+    with client.websocket_connect("/ws/attacker-dev") as ws:
+        ws.send_text(json.dumps({
+            "msg_type": "auth",
+            "sender_id": "attacker-dev",
+            "target_id": "relay",
+            "payload": {"token": token},
+        }))
+        resp = json.loads(ws.receive_text())
+        assert resp["msg_type"] == "auth_error"
+
+    # 4. Weak fabricated tokens (`paired-*`, `host-*`) are REJECTED (`auth_error`)
+    for weak in ("paired-123456", "host-ws-1", ""):
+        with client.websocket_connect("/ws/android-ws-1") as ws:
+            ws.send_text(json.dumps({
+                "msg_type": "auth",
+                "sender_id": "android-ws-1",
+                "target_id": "relay",
+                "payload": {"token": weak},
+            }))
+            resp = json.loads(ws.receive_text())
+            assert resp["msg_type"] == "auth_error"
+
+    # 5. Revoking the device immediately rejects subsequent Relay WebSocket auth
+    assert pairing.revoke_device("android-ws-1") is True
+    with client.websocket_connect("/ws/android-ws-1") as ws:
+        ws.send_text(json.dumps({
+            "msg_type": "auth",
+            "sender_id": "android-ws-1",
+            "target_id": "relay",
+            "payload": {"token": token},
+        }))
+        resp = json.loads(ws.receive_text())
+        assert resp["msg_type"] == "auth_error"

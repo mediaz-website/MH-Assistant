@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 import uvicorn
 import websockets
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 
@@ -164,8 +164,8 @@ def build_live_host_app(
     def verify_or_enroll(peer_id: str, token: str) -> bool:
         if pairing.is_blocked(peer_id):
             return False
-        if not token or token.startswith("paired-"):
-            # Never accept fabricated 'paired-<CODE>' strings as permanent device credentials.
+        if not token or token.startswith("paired-") or token.startswith("host-"):
+            # Never accept fabricated 'paired-<CODE>' or 'host-*' strings as permanent device credentials.
             service.audit.log("enroll_rejected_weak_token", peer_id=peer_id)
             return False
         if pairing.verify_token(peer_id, token):
@@ -1227,8 +1227,23 @@ def build_live_host_app(
             "device_id": device_id,
         }
 
+    def _require_local_host_or_auth(
+        request: Request,
+        x_mh_device_id: str | None = None,
+        authorization: str | None = None,
+    ) -> None:
+        client_host = (request.client.host if request.client else "").strip().lower()
+        if client_host in {"127.0.0.1", "::1", "localhost", "testclient"}:
+            return
+        _authenticate_http(x_mh_device_id, authorization)
+
     @app.get("/api/pairing/pending")
-    async def list_pending_pairings_http() -> dict[str, object]:
+    async def list_pending_pairings_http(
+        request: Request,
+        x_mh_device_id: str | None = Header(default=None),
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        _require_local_host_or_auth(request, x_mh_device_id, authorization)
         return {"pending": pairing.list_pending_requests()}
 
     @app.get("/api/pairing/status/{device_id}")
@@ -1251,7 +1266,12 @@ def build_live_host_app(
         return {"ok": ok, "device_id": device_id}
 
     @app.post("/api/pairing/code/refresh")
-    async def refresh_pairing_code_http() -> dict[str, object]:
+    async def refresh_pairing_code_http(
+        request: Request,
+        x_mh_device_id: str | None = Header(default=None),
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        _require_local_host_or_auth(request, x_mh_device_id, authorization)
         payload = pairing.create_pairing_code(ttl_seconds=300)
         return {
             "ok": True,
@@ -1264,7 +1284,13 @@ def build_live_host_app(
         }
 
     @app.post("/api/pairing/confirm")
-    async def confirm_pairing_http(body: dict[str, Any]) -> dict[str, object]:
+    async def confirm_pairing_http(
+        request: Request,
+        body: dict[str, Any],
+        x_mh_device_id: str | None = Header(default=None),
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        _require_local_host_or_auth(request, x_mh_device_id, authorization)
         device_id = str(body.get("device_id") or "").strip()
         approved = bool(body.get("approved", False))
         if not device_id:

@@ -53,10 +53,13 @@ def create_relay_app(
             # First frame MUST be an authenticated 'auth' envelope
             raw_auth = await websocket.receive_text()
             auth_env = SignalingEnvelope.model_validate_json(raw_auth)
-            token = str(auth_env.payload.get("token", ""))
+            token = str(auth_env.payload.get("token", "")).strip()
             if (
                 auth_env.msg_type != "auth"
                 or auth_env.sender_id != peer_id
+                or not token
+                or token.startswith("paired-")
+                or token.startswith("host-")
                 or not state.verify_token(peer_id, token)
             ):
                 err = SignalingEnvelope(

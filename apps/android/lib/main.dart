@@ -204,6 +204,7 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
           builder: (_) => PairingScreen(
             onPaired: _addPairedDevice,
             initialPayload: payload,
+            relayClient: _relay,
           ),
         ),
       );
@@ -272,6 +273,12 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
     ];
     await widget.tokenStore.savePairingHistory(newHist);
     if (mounted) setState(() => _devices = updated);
+    // Automatically initiate authenticated Relay WebSocket connection if not already active for this host.
+    if (widget.showSplash &&
+        (_relay.activeDevice?.hostId != device.hostId ||
+            _connState != RelayConnectionState.connected)) {
+      unawaited(_relay.connect(device));
+    }
   }
 
   Future<void> _openPairingHistoryDialog(BuildContext navContext) async {
@@ -776,7 +783,10 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
                           Navigator.of(navContext).push(
                             MaterialPageRoute(
                               builder: (_) =>
-                                  PairingScreen(onPaired: _addPairedDevice),
+                                  PairingScreen(
+                                    onPaired: _addPairedDevice,
+                                    relayClient: _relay,
+                                  ),
                             ),
                           );
                         },
@@ -795,7 +805,10 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
                           Navigator.of(navContext).push(
                             MaterialPageRoute(
                               builder: (_) =>
-                                  PairingScreen(onPaired: _addPairedDevice),
+                                  PairingScreen(
+                                    onPaired: _addPairedDevice,
+                                    relayClient: _relay,
+                                  ),
                             ),
                           );
                         },

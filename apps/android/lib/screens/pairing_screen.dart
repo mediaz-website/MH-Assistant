@@ -1,10 +1,9 @@
 import 'dart:async';
-import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
-import 'package:web_socket_channel/web_socket_channel.dart';
 import '../models/device.dart';
 import '../services/mobile_host_service.dart';
 import '../services/pairing_service.dart';
+import '../services/relay_client.dart';
 import '../theme/mh_theme.dart';
 import 'qr_scanner_screen.dart';
 
@@ -12,12 +11,14 @@ class PairingScreen extends StatefulWidget {
   final ValueChanged<PairedDevice> onPaired;
   final PairingPayload? initialPayload;
   final PairingService? pairingService;
+  final RelayClient? relayClient;
 
   const PairingScreen({
     super.key,
     required this.onPaired,
     this.initialPayload,
     this.pairingService,
+    this.relayClient,
   });
 
   @override
@@ -77,66 +78,27 @@ class _PairingScreenState extends State<PairingScreen> {
       return;
     }
     setState(() => _pairingByCode = true);
-    WebSocketChannel? ch;
     try {
-      final sender = 'pair-${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}';
-      final target = 'code-${code.toLowerCase()}';
-      final relay = MobileHostService.defaultRelayUrl;
-      ch = WebSocketChannel.connect(Uri.parse('$relay/ws/$sender'));
-      ch.sink.add(jsonEncode({
-        'msg_type': 'auth',
-        'sender_id': sender,
-        'target_id': 'relay',
-        'payload': {'token': sender},
-      }));
-
-      final completer = Completer<Map<String, dynamic>>();
-      final sub = ch.stream.listen((raw) {
-        if (raw is! String || completer.isCompleted) return;
-        final msg = jsonDecode(raw) as Map<String, dynamic>;
-        final mt = msg['msg_type'];
-        if (mt == 'auth_ok') {
-          ch?.sink.add(jsonEncode({
-            'msg_type': 'pair_lookup',
-            'sender_id': sender,
-            'target_id': target,
-            'payload': {'code': code},
-          }));
-        } else if (mt == 'pair_info') {
-          completer.complete((msg['payload'] as Map<String, dynamic>?) ?? {});
-        }
-      });
-
-      final info = await completer.future.timeout(const Duration(seconds: 8));
-      await sub.cancel();
-      final hostId = (info['host_id'] as String?) ?? '';
-      final issuedToken = ((info['token'] as String?) ?? '').trim();
-      if (hostId.isEmpty) throw Exception('Invalid host info');
-      if (issuedToken.isEmpty || issuedToken.startsWith('paired-')) {
-        throw Exception(
-          'Host did not issue a valid authenticated device token. Approve pairing on Windows PC first.',
-        );
-      }
-      final device = PairedDevice(
+      final relay = _relayUrlController.text.trim().isNotEmpty
+          ? _relayUrlController.text.trim()
+          : MobileHostService.defaultRelayUrl;
+      final hostId = _hostIdController.text.trim().isNotEmpty
+          ? _hostIdController.text.trim()
+          : 'win-host';
+      final hostName = _hostNameController.text.trim().isNotEmpty
+          ? _hostNameController.text.trim()
+          : 'Windows PC';
+      // Route Quick Pair through the EXACT same secure PairingService handshake
+      // (no legacy pair_lookup or fabricated token shortcuts).
+      final payload = PairingPayload(
         hostId: hostId,
-        hostName: (info['host_name'] as String?) ?? hostId,
-        relayUrl: (info['relay_url'] as String?) ?? relay,
-        deviceId:
-            'android-${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}',
-        token: issuedToken,
-        pairedAt: DateTime.now().toUtc(),
+        hostName: hostName,
+        pairingCode: code,
+        relayUrl: relay,
+        expiresAt: DateTime.now().toUtc().add(const Duration(minutes: 5)),
       );
-      if (!mounted) return;
-      widget.onPaired(device);
-      Navigator.of(context).pop();
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not pair with code $code: $e')),
-        );
-      }
+      await _startHandshakeFromPayload(payload);
     } finally {
-      await ch?.sink.close();
       if (mounted) setState(() => _pairingByCode = false);
     }
   }
@@ -290,9 +252,27 @@ class _PairingScreenState extends State<PairingScreen> {
       deviceId: _activeDeviceId,
       requestNonce: _activeNonce,
     );
+
+    // Save verified credential first, then require genuine server-side `auth_ok`
+    // before displaying Paired & Connected.
+    widget.onPaired(device);
+    if (widget.relayClient != null) {
+      _setFlow(
+        PairingFlowState.authenticating,
+        'Connecting to $finalHostName relay and waiting for auth_ok...',
+      );
+      final wsOk = await widget.relayClient!.connectAndWaitForAuth(device);
+      if (!mounted) return;
+      if (!wsOk) {
+        _setFlow(
+          PairingFlowState.failed,
+          'Device saved, but Relay WebSocket authentication failed. Check connection and retry.',
+        );
+        return;
+      }
+    }
     _setFlow(PairingFlowState.connected, 'Paired & Connected to $finalHostName!');
     if (!mounted) return;
-    widget.onPaired(device);
     Navigator.of(context).pop();
   }
 
