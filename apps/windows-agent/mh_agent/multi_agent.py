@@ -1662,9 +1662,10 @@ class MainAgentCoordinator:
             dep_data = shared_context.get(dep_id)
             if isinstance(dep_data, dict) and dep_data.get("skill") == "web_business_research":
                 sk = str(params.get("skill") or "")
-                if sk == "create_xlsx" and dep_data.get("xlsx_rows"):
+                has_real_rows = bool(dep_data.get("verified")) and int(dep_data.get("count") or 0) > 0
+                if sk == "create_xlsx" and has_real_rows and dep_data.get("xlsx_rows"):
                     params["rows"] = dep_data["xlsx_rows"]
-                elif sk == "create_docx":
+                elif sk == "create_docx" and has_real_rows:
                     if dep_data.get("table_rows"):
                         params["table_rows"] = dep_data["table_rows"]
                         params["require_table"] = True

@@ -220,8 +220,100 @@ def web_business_research(
     import urllib.parse
     import webbrowser
     import httpx
+    from .lead_gen_engine import (
+        LEAD_COLUMNS,
+        classify_research_intent,
+        run_live_web_company_research,
+    )
 
     checked_date = _dt.date.today().isoformat()
+    intent = classify_research_intent(query)
+
+    # Non-map intents MUST use real public web search & company research — NEVER OpenStreetMap.
+    if intent != "maps_location_search":
+        res = run_live_web_company_research(query=query, limit=limit)
+        leads = res["leads"]
+        search_urls = res["search_urls"]
+        visited_urls = res["visited_urls"]
+        if open_browser and search_urls:
+            try:
+                webbrowser.open(search_urls[0], new=2)
+            except Exception:
+                pass
+
+        records: list[dict[str, str]] = [
+            {
+                "name": l.company_name,
+                "industry": l.industry,
+                "address": f"{l.city}, {l.state}".strip(", "),
+                "website": l.website,
+                "phone": l.public_business_contact,
+                "email": l.public_business_contact,
+                "instagram": "Unverified",
+                "hours": "Unverified",
+                "map_link": "",
+                "category": l.lead_category,
+                "score": str(l.lead_score),
+                "score_explanation": l.score_explanation,
+                "buying_intent_evidence": l.buying_intent_evidence,
+                "verification_status": l.verification_status,
+                "source_url": l.source_urls[0] if l.source_urls else "",
+            }
+            for l in leads
+        ]
+        xlsx_rows: list[list[Any]] = [list(LEAD_COLUMNS)]
+        for l in leads:
+            xlsx_rows.append(l.to_row())
+
+        table_rows: list[list[str]] = [["Company Name", "Website", "Category", "Score", "Public Contact", "Source URL"]]
+        for l in leads:
+            table_rows.append([
+                l.company_name,
+                l.website,
+                l.lead_category,
+                str(l.lead_score),
+                l.public_business_contact,
+                l.source_urls[0] if l.source_urls else "",
+            ])
+
+        paragraphs = [
+            f"Executive Summary: Intent={intent}. Executed {len(res['search_queries'])} focused web search queries and visited {len(visited_urls)} public pages on {checked_date}. Found {len(leads)} unique company records ({res['duplicates_removed']} duplicates removed). Missing fields are marked 'Unverified' without fabrication.",
+            f"Search Queries: {'; '.join(res['search_queries'])}",
+            f"Limitations: {res['error'] or 'Only publicly accessible pages were visited; CAPTCHA, login, and paywall sources were skipped. ICP match alone is never treated as buying intent.'}",
+        ]
+        for idx, l in enumerate(leads, 1):
+            paragraphs.append(
+                f"{idx}. {l.company_name} | Website: {l.website} | Contact: {l.public_business_contact} | Score: {l.lead_score}/100 ({l.score_explanation}) | Category: {l.lead_category} | Source: {', '.join(l.source_urls)}"
+            )
+
+        ref_lines = [f"# Source References ({intent} — checked {checked_date})", ""]
+        for sq in res["search_queries"]:
+            ref_lines.append(f"- Query: {sq}")
+        for idx, l in enumerate(leads, 1):
+            ref_lines.append(f"{idx}. {l.company_name} -> {', '.join(l.source_urls)}")
+
+        return {
+            "skill": "web_business_research",
+            "intent": intent,
+            "verified": bool(res["verified"]),
+            "browser_opened": bool(open_browser and search_urls),
+            "count": len(leads),
+            "records": records,
+            "search_queries": res["search_queries"],
+            "visited_urls": visited_urls,
+            "fetch_errors": res["fetch_errors"],
+            "duplicates_removed": res["duplicates_removed"],
+            "xlsx_rows": xlsx_rows,
+            "table_rows": table_rows,
+            "paragraphs": paragraphs,
+            "lines": paragraphs,
+            "source_urls": list(dict.fromkeys(visited_urls + search_urls)),
+            "source_references_text": "\n".join(ref_lines) + "\n",
+            "expected_terms": [l.company_name for l in leads[:5]] + ["Executive Summary", "Limitations"],
+            "checked_date": checked_date,
+            "error": res["error"],
+        }
+
     search_url = f"https://www.openstreetmap.org/search?query={urllib.parse.quote(query)}"
     browser_opened = False
     if open_browser:

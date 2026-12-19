@@ -1085,3 +1085,351 @@ def evaluate_browser_research_config(
         "cases": cases,
         "status": "passed" if score >= 80.0 else "failed",
     }
+
+
+# ---------------------------------------------------------------------------
+# 8. 7-Way Research Intent Routing & Live Public Web Search Helpers
+# ---------------------------------------------------------------------------
+
+_MAP_EXPLICIT_PATTERNS: tuple[str, ...] = (
+    r"\bopen\s*street\s*map\b",
+    r"\bopenstreetmap\b",
+    r"\bgoogle\s+maps?\b",
+    r"\bon\s+(?:a\s+|the\s+)?map\b",
+    r"\bshow\s+map\b",
+    r"\bdirections?\s+to\b",
+    r"\broute\s+(?:to|from)\b",
+    r"\bcoordinates?\b",
+    r"\blat(?:itude)?\b.*\blon(?:gitude)?\b",
+    r"\bnear\s+me\b",
+    r"\bnearby\s+(?:cafe|restaurant|hotel|hospital|atm|petrol|store|shop)\b",
+    r"\bdistance\s+between\b",
+    r"\bgps\b",
+    r"\bpin\s+location\b",
+)
+
+
+def classify_research_intent(query: str) -> str:
+    """Classify a browser/research task into one of 7 explicit intents.
+
+    OpenStreetMap (`maps_location_search`) is selected ONLY when the user
+    explicitly asks for geographical, map, directions, or coordinates info.
+    """
+    low = (query or "").strip().lower()
+    if any(re.search(pat, low) for pat in _MAP_EXPLICIT_PATTERNS):
+        return "maps_location_search"
+    if any(k in low for k in ("lead", "prospect", "potential client", "potential customer", "lead sheet", "need product photography", "needing product photography", "may need", "could potentially need", "needing ", "looking for clients")):
+        return "lead_generation"
+    if any(k in low for k in ("contact info", "email address", "phone number", "decision maker", "find contacts", "business contact")):
+        return "contact_research"
+    if any(k in low for k in ("competitor", "rival", "compare companies", "versus", "vs ")):
+        return "competitor_research"
+    if any(k in low for k in ("market research", "market size", "industry trend", "market analysis", "demand analysis")):
+        return "market_research"
+    if any(k in low for k in ("company", "companies", "business", "businesses", "manufacturer", "manufacturing", "factory", "factories", "firm", "firms", "official website", "vendor", "supplier", "agency")):
+        return "company_business_research"
+    return "general_web_research"
+
+
+def build_focused_search_queries(brief: ResearchBrief, intent: str = "company_business_research") -> list[str]:
+    """Convert a natural-language ResearchBrief into multiple short, focused web search queries."""
+    ind = brief.target_industries[0] if brief.target_industries else ""
+    geo = brief.target_geography.strip() if brief.target_geography else ""
+    queries: list[str] = []
+
+    if intent in {"lead_generation", "company_business_research", "contact_research"}:
+        core = " ".join(p for p in [ind, "companies", "in" if geo else "", geo] if p).strip()
+        if not core:
+            words = [w for w in re.findall(r"[A-Za-z0-9]+", brief.raw_request) if len(w) > 3][:5]
+            core = " ".join(words) or "business companies"
+        queries.append(f"{core} official website")
+        queries.append(f"{core} manufacturer contact email")
+        if geo:
+            queries.append(f"top {ind or 'industrial'} manufacturers {geo} products".strip())
+        if len(brief.target_industries) > 1:
+            queries.append(f"{brief.target_industries[1]} companies {geo} official website".strip())
+    elif intent == "competitor_research":
+        core = " ".join(p for p in [ind, "competitors", geo] if p).strip() or brief.raw_request[:60]
+        queries.append(f"{core} official website")
+        queries.append(f"{core} comparison reviews")
+    elif intent == "market_research":
+        core = " ".join(p for p in [ind, "market trends", geo] if p).strip() or brief.raw_request[:60]
+        queries.append(f"{core} report")
+        queries.append(f"{core} industry growth")
+    else:
+        words = [w for w in re.findall(r"[A-Za-z0-9]+", brief.raw_request) if len(w) > 2][:7]
+        short_q = " ".join(words) or brief.raw_request[:60]
+        queries.append(short_q)
+
+    # Deduplicate preserving order
+    seen: set[str] = set()
+    unique: list[str] = []
+    for q in queries:
+        qn = re.sub(r"\s+", " ", q).strip()
+        if qn and qn.lower() not in seen:
+            seen.add(qn.lower())
+            unique.append(qn)
+    return unique
+
+
+_DDG_LINK_RE = re.compile(
+    r'<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>',
+    re.IGNORECASE | re.DOTALL,
+)
+_DDG_SNIP_RE = re.compile(
+    r'class="result__snippet"[^>]*>(.*?)</(?:a|div|span)>',
+    re.IGNORECASE | re.DOTALL,
+)
+_TAG_RE = re.compile(r"<[^>]+>")
+_SCRIPT_STYLE_RE = re.compile(r"<(script|style|noscript)[^>]*>.*?</\1>", re.IGNORECASE | re.DOTALL)
+_TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+_META_DESC_RE = re.compile(
+    r'<meta[^>]+name=["\']description["\'][^>]+content=["\']([^"\']+)["\']',
+    re.IGNORECASE,
+)
+
+
+def _strip_html(raw_html: str) -> str:
+    import html as _html
+
+    no_scripts = _SCRIPT_STYLE_RE.sub(" ", raw_html or "")
+    text = _TAG_RE.sub(" ", no_scripts)
+    text = _html.unescape(text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _unwrap_ddg_url(href: str) -> str:
+    import html as _html
+
+    h = _html.unescape(href or "").strip()
+    if h.startswith("//"):
+        h = "https:" + h
+    parsed = urllib.parse.urlparse(h)
+    if "duckduckgo.com" in (parsed.hostname or "").lower() and parsed.path.startswith("/l/"):
+        qs = urllib.parse.parse_qs(parsed.query)
+        if qs.get("uddg"):
+            return qs["uddg"][0]
+    return h
+
+
+def search_web_duckduckgo_html(query: str, max_results: int = 8, timeout_sec: float = 12.0) -> dict[str, Any]:
+    """Execute a live public web search via DuckDuckGo HTML endpoint (no fake results)."""
+    import httpx
+
+    url = f"https://html.duckduckgo.com/html/?q={urllib.parse.quote(query)}"
+    try:
+        with httpx.Client(
+            timeout=timeout_sec,
+            follow_redirects=True,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+                "Accept-Language": "en-US,en;q=0.9",
+            },
+        ) as client:
+            resp = client.get(url)
+    except Exception as exc:
+        return {"ok": False, "query": query, "search_url": url, "results": [], "error": f"Search request failed: {exc}"}
+
+    if resp.status_code != 200:
+        return {"ok": False, "query": query, "search_url": url, "results": [], "error": f"Search returned HTTP {resp.status_code}"}
+
+    body = resp.text or ""
+    handoff = detect_user_handoff(body, url=url)
+    if handoff.get("handoff_required"):
+        return {"ok": False, "query": query, "search_url": url, "results": [], "error": f"Search gated: {handoff['reason']}"}
+
+    links = _DDG_LINK_RE.findall(body)
+    snippets = _DDG_SNIP_RE.findall(body)
+    results: list[dict[str, str]] = []
+    for i, (href, raw_title) in enumerate(links):
+        real_url = _unwrap_ddg_url(href)
+        if not real_url.startswith(("http://", "https://")):
+            continue
+        title = _strip_html(raw_title)
+        snip = _strip_html(snippets[i]) if i < len(snippets) else ""
+        if not title:
+            continue
+        results.append({"title": title, "url": real_url, "snippet": snip})
+        if len(results) >= max_results:
+            break
+
+    return {"ok": True, "query": query, "search_url": url, "results": results, "error": ""}
+
+
+def _clean_company_name_from_title(title: str, domain: str) -> str:
+    base = re.split(r"\s*[\|\-–—:]\s*", (title or "").strip())[0].strip()
+    if len(base) >= 3 and len(base) <= 80 and base.lower() not in {"home", "welcome", "official website", "contact us", "about us"}:
+        return base
+    host_stem = (domain or "").split(".")[0].replace("-", " ").replace("_", " ").strip()
+    return host_stem.title() if host_stem else (title or "").strip()[:60]
+
+
+_SKIP_HOSTS: frozenset[str] = frozenset({
+    "duckduckgo.com", "google.com", "bing.com", "yahoo.com", "openstreetmap.org",
+    "facebook.com", "instagram.com", "youtube.com", "twitter.com", "x.com",
+    "pinterest.com", "reddit.com", "quora.com", "wikipedia.org",
+})
+
+
+def run_live_web_company_research(
+    *,
+    query: str,
+    limit: int = 5,
+    max_queries: int = 3,
+    search_fn: Callable[[str], dict[str, Any]] | None = None,
+    page_fetcher: Callable[[str], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Execute real multi-query web search, visit public pages, extract & score leads honestly."""
+    intent = classify_research_intent(query)
+    brief = parse_research_brief(query)
+    if limit > 0:
+        brief.desired_quantity = limit
+    queries = build_focused_search_queries(brief, intent)[:max(1, max_queries)]
+    policy = SourcePolicy()
+
+    do_search = search_fn or (lambda q: search_web_duckduckgo_html(q, max_results=8))
+    if page_fetcher is None:
+        import httpx
+
+        def _default_fetch(target_url: str) -> dict[str, Any]:
+            try:
+                with httpx.Client(
+                    timeout=10.0,
+                    follow_redirects=True,
+                    headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+                ) as client:
+                    r = client.get(target_url)
+                if r.status_code != 200:
+                    return {"ok": False, "text": "", "title": "", "description": "", "error": f"HTTP {r.status_code}"}
+                raw = r.text or ""
+                m_t = _TITLE_RE.search(raw)
+                m_d = _META_DESC_RE.search(raw)
+                return {
+                    "ok": True,
+                    "text": _strip_html(raw)[:12000],
+                    "title": _strip_html(m_t.group(1)) if m_t else "",
+                    "description": _strip_html(m_d.group(1)) if m_d else "",
+                    "error": "",
+                }
+            except Exception as exc:
+                return {"ok": False, "text": "", "title": "", "description": "", "error": str(exc)}
+
+        do_fetch = _default_fetch
+    else:
+        do_fetch = page_fetcher
+
+    search_urls: list[str] = []
+    visited_urls: list[str] = []
+    fetch_errors: list[str] = []
+    discovered_candidates: list[dict[str, str]] = []
+    seen_domains: set[str] = set()
+
+    for q in queries:
+        sr = do_search(q)
+        if sr.get("search_url"):
+            search_urls.append(str(sr["search_url"]))
+        if not sr.get("ok"):
+            fetch_errors.append(f"Search '{q}' failed: {sr.get('error') or 'unknown error'}")
+            continue
+        for item in sr.get("results") or []:
+            u = str(item.get("url") or "").strip()
+            dom = _extract_domain(u)
+            if not dom or dom in _SKIP_HOSTS or any(dom.endswith("." + s) for s in _SKIP_HOSTS):
+                continue
+            if dom in seen_domains:
+                continue
+            seen_domains.add(dom)
+            discovered_candidates.append({
+                "url": u,
+                "domain": dom,
+                "title": str(item.get("title") or ""),
+                "snippet": str(item.get("snippet") or ""),
+            })
+
+    raw_leads: list[LeadRecord] = []
+    max_visit = max(limit * 2, 10)
+    for cand in discovered_candidates[:max_visit]:
+        if len(raw_leads) >= limit:
+            break
+        url = cand["url"]
+        check = check_source_allowed(url, "", policy)
+        if not check.get("allowed"):
+            fetch_errors.append(f"Skipped {url}: {check.get('reason')}")
+            continue
+        if not policy.mark_visited(url):
+            continue
+        fetched = do_fetch(url)
+        visited_urls.append(url)
+        page_text = str(fetched.get("text") or "") if fetched.get("ok") else ""
+        if fetched.get("ok"):
+            post_check = check_source_allowed(url, page_text, policy)
+            if not post_check.get("allowed"):
+                fetch_errors.append(f"Blocked after fetch {url}: {post_check.get('reason')}")
+                continue
+        else:
+            fetch_errors.append(f"Fetch failed {url}: {fetched.get('error') or 'error'}")
+
+        title = str(fetched.get("title") or cand["title"])
+        desc = str(fetched.get("description") or cand["snippet"] or "").strip()
+        combined_text = f"{title} {desc} {page_text}".strip()
+        contacts = extract_public_contacts(combined_text)
+        contact_items = contacts["emails"] + contacts["phones"]
+        contact_str = "; ".join(contact_items) if contact_items else "Unverified"
+
+        intent_info = detect_buying_intent(combined_text, source_url=url)
+        company_name = _clean_company_name_from_title(title or cand["title"], cand["domain"])
+        ind = brief.target_industries[0].title() if brief.target_industries else "Unverified"
+        city = brief.target_geography if brief.target_geography else "Unverified"
+        state = "Madhya Pradesh" if city.lower() == "indore" else "Unverified"
+
+        rec = LeadRecord(
+            lead_id=f"L-{len(raw_leads) + 1:04d}",
+            company_name=company_name,
+            industry=ind,
+            website=url,
+            city=city,
+            state=state,
+            country="India" if state == "Madhya Pradesh" else "Unverified",
+            business_description=desc[:260] if desc else "Unverified",
+            products_services="Unverified",
+            public_business_contact=contact_str,
+            public_decision_maker="Unverified",
+            buying_intent_evidence=intent_info["evidence"] or "No public buying-intent evidence found",
+            buying_intent_tier=intent_info["tier"],
+            source_urls=[url],
+            follow_up_notes="" if fetched.get("ok") else "Website content could not be fully fetched; verify manually.",
+        )
+        if is_excluded(rec, brief.exclusions):
+            continue
+        raw_leads.append(rec)
+
+    unique_leads, dup_removed = deduplicate_leads(raw_leads)
+    for i, lead in enumerate(unique_leads, start=1):
+        lead.lead_id = f"L-{i:04d}"
+        # Temporarily treat "Unverified" placeholder contact as empty for verification scoring
+        orig_contact = lead.public_business_contact
+        if orig_contact == "Unverified":
+            lead.public_business_contact = ""
+        verify_lead(lead)
+        lead.lead_score, lead.score_explanation = score_lead(lead, brief)
+        # Clear placeholder evidence before categorization so ICP match never becomes buying-intent
+        orig_ev = lead.buying_intent_evidence
+        if orig_ev == "No public buying-intent evidence found":
+            lead.buying_intent_evidence = ""
+        categorize_lead(lead)
+        lead.buying_intent_evidence = orig_ev
+        lead.public_business_contact = orig_contact
+
+    return {
+        "intent": intent,
+        "verified": len(unique_leads) > 0,
+        "count": len(unique_leads),
+        "search_queries": queries,
+        "search_urls": search_urls,
+        "visited_urls": visited_urls,
+        "duplicates_removed": dup_removed,
+        "fetch_errors": fetch_errors,
+        "leads": unique_leads,
+        "brief": brief,
+        "error": "" if unique_leads else ("; ".join(fetch_errors[:3]) or "No verifiable public company results found."),
+    }
