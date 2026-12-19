@@ -9,6 +9,7 @@ const NAV_ITEMS = [
   { id: "agents", label: "Agents (13)" },
   { id: "training", label: "Training Studio" },
   { id: "browser-research", label: "Browser Research" },
+  { id: "collaboration", label: "Collaboration" },
   { id: "manager", label: "AI Manager" },
   { id: "rag", label: "RAG Knowledge" },
   { id: "skills", label: "Skills & Tools" },
@@ -100,6 +101,8 @@ export default function SuperAdminApp() {
   const [brAdapters, setBrAdapters] = useState<any[]>([]);
   const [brPlanPrompt, setBrPlanPrompt] = useState("Find 50 people in Indore looking to buy a 2 BHK residential property");
   const [brPlanPreview, setBrPlanPreview] = useState<Record<string, any> | null>(null);
+  const [collabCfg, setCollabCfg] = useState<Record<string, any>>({ enabled: true, max_delegation_depth: 3, timeout_sec: 30, require_screen_permission: true, enforce_app_locks: true });
+  const [collabMatrix, setCollabMatrix] = useState<Record<string, any>>({});
 
   useEffect(() => {
     fetch(`${API_BASE}/api/admin/auth/status`)
@@ -188,6 +191,14 @@ export default function SuperAdminApp() {
           setBrScoring(d.config?.scoring_rules || {});
           setBrCatRules(JSON.stringify(d.config?.categorization_rules || {}, null, 2));
           setBrAdapters(u.source_adapters || []);
+        }
+        if (sec === "collaboration") {
+          const [cc, cm] = await Promise.all([
+            api("/api/admin/collaboration/config"),
+            api("/api/admin/collaboration/matrix"),
+          ]);
+          setCollabCfg(cc.collaboration || {});
+          setCollabMatrix(cm.matrix || {});
         }
       } catch (e: any) {
         setErrorMsg(String(e.message || e));
@@ -702,6 +713,45 @@ export default function SuperAdminApp() {
                       <td>{r.passed_cases}/{r.total_cases}</td>
                       <td>{Math.round(Number(r.score || 0) * 100)}%</td>
                       <td style={{ color: r.status === "passed" ? "#4ade80" : "#f87171" }}>{r.status}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {active === "collaboration" && (
+          <div style={{ display: "grid", gap: 16 }}>
+            <div className="card" style={{ display: "grid", gap: 10 }}>
+              <h2 style={{ margin: 0, fontSize: 18 }}>Agent Collaboration Center (13 Agents)</h2>
+              <div style={{ display: "flex", gap: 16, flexWrap: "wrap", alignItems: "center", fontSize: 13 }}>
+                <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                  <input type="checkbox" checked={Boolean(collabCfg.enabled)} onChange={(e) => setCollabCfg({ ...collabCfg, enabled: e.target.checked })} />
+                  Collaboration Enabled
+                </label>
+                <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                  Max Depth:
+                  <input className="input" type="number" style={{ width: 64 }} value={collabCfg.max_delegation_depth ?? 3} onChange={(e) => setCollabCfg({ ...collabCfg, max_delegation_depth: Number(e.target.value) || 3 })} />
+                </label>
+                <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                  Timeout (s):
+                  <input className="input" type="number" style={{ width: 72 }} value={collabCfg.timeout_sec ?? 30} onChange={(e) => setCollabCfg({ ...collabCfg, timeout_sec: Number(e.target.value) || 30 })} />
+                </label>
+                <button className="btn" onClick={async () => { await api("/api/admin/collaboration/config", { method: "PUT", body: JSON.stringify(collabCfg) }); setStatusMsg("Collaboration policy saved."); }}>Save Policy</button>
+              </div>
+            </div>
+            <div className="card">
+              <h3 style={{ marginTop: 0, fontSize: 15 }}>13-Agent Capability & Assistance Matrix</h3>
+              <table className="table">
+                <thead><tr><th>Agent</th><th>Capabilities</th><th>Can Request From</th><th>Permissions</th></tr></thead>
+                <tbody>
+                  {Object.entries(collabMatrix).map(([aid, spec]: [string, any]) => (
+                    <tr key={aid}>
+                      <td style={{ fontWeight: 600 }}>{aid}</td>
+                      <td style={{ fontSize: 12 }}>{(spec.capabilities || []).join(", ")}</td>
+                      <td style={{ fontSize: 12 }}>{(spec.can_request_from || []).join(", ")}</td>
+                      <td style={{ fontSize: 12 }}>{(spec.requires_permission || []).join(", ") || "none"}</td>
                     </tr>
                   ))}
                 </tbody>

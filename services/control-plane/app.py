@@ -812,6 +812,56 @@ def create_control_plane_app(
         strategy = plan_universal_lead_strategy(prompt, profile, desired_quantity=qty)
         return {"agent_id": agent_id, "profile": profile.to_dict(), "strategy": strategy.to_dict()}
 
+    # ---------- AGENT COLLABORATION CENTER ----------
+    @app.get("/api/admin/collaboration/matrix")
+    def get_collaboration_matrix(_: dict[str, Any] = Depends(_require_perm("agents:read"))) -> dict[str, Any]:
+        repo_root = _HERE.parent.parent
+        for extra_path in (repo_root / "apps" / "windows-agent", repo_root / "packages" / "action-protocol"):
+            p_str = str(extra_path)
+            if extra_path.exists() and p_str not in sys.path:
+                sys.path.insert(0, p_str)
+        from mh_agent.agents.collaboration import DEFAULT_COLLABORATION_MATRIX
+
+        return {"total_agents": len(DEFAULT_COLLABORATION_MATRIX), "matrix": DEFAULT_COLLABORATION_MATRIX}
+
+    @app.get("/api/admin/collaboration/config")
+    def get_collaboration_config(_: dict[str, Any] = Depends(_require_perm("agents:read"))) -> dict[str, Any]:
+        row = db.fetchone("SELECT config_json, version, updated_at FROM manager_config WHERE config_id = 'default'")
+        try:
+            cfg = json.loads((row or {}).get("config_json") or "{}")
+        except Exception:
+            cfg = {}
+        collab = cfg.get("collaboration") if isinstance(cfg.get("collaboration"), dict) else {
+            "enabled": True,
+            "max_delegation_depth": 3,
+            "timeout_sec": 30,
+            "require_screen_permission": True,
+            "enforce_app_locks": True,
+        }
+        return {"collaboration": collab, "version": (row or {}).get("version", "1.0.0")}
+
+    @app.put("/api/admin/collaboration/config")
+    def update_collaboration_config(payload: dict[str, Any], claims: dict[str, Any] = Depends(_require_perm("manager:write"))) -> dict[str, Any]:
+        row = db.fetchone("SELECT config_json FROM manager_config WHERE config_id = 'default'")
+        try:
+            cfg = json.loads((row or {}).get("config_json") or "{}")
+        except Exception:
+            cfg = {}
+        collab = {
+            "enabled": bool(payload.get("enabled", True)),
+            "max_delegation_depth": max(1, min(int(payload.get("max_delegation_depth", 3)), 6)),
+            "timeout_sec": max(5, min(int(payload.get("timeout_sec", 30)), 120)),
+            "require_screen_permission": bool(payload.get("require_screen_permission", True)),
+            "enforce_app_locks": bool(payload.get("enforce_app_locks", True)),
+        }
+        cfg["collaboration"] = collab
+        db.execute(
+            "UPDATE manager_config SET config_json = ?, updated_by = ?, updated_at = ? WHERE config_id = 'default'",
+            (json.dumps(cfg), str(claims["sub"]), time.time()),
+        )
+        db.log_audit(actor_type="admin", actor_id=str(claims["sub"]), action="update_collaboration_config", resource_type="manager_config", resource_id="default", metadata=collab)
+        return {"collaboration": collab, "status": "saved"}
+
     # ---------- AGENTIC MANAGER CONFIG ----------
     @app.get("/api/admin/manager/config")
     def get_manager_config(_: dict[str, Any] = Depends(_require_perm("agents:read"))) -> dict[str, Any]:
