@@ -326,3 +326,112 @@ def get_live_pc_state_summary(style: str = "hinglish") -> str:
     if style == "hinglish":
         return f"Abhi aapke laptop par **CPU {cpu:.0f}%** aur **RAM {vm.percent:.0f}%** ({vm.used // (1024**3)}/{vm.total // (1024**3)} GB) use ho rahi hai.\nTop running apps/processes: {top_names}"
     return f"Live PC status: **CPU {cpu:.0f}%**, **RAM {vm.percent:.0f}%** ({vm.used // (1024**3)}/{vm.total // (1024**3)} GB).\nTop running processes: {top_names}"
+
+
+# ---------------------------------------------------------------------------
+# 5. Real LLM Conversational Pipeline (Groq / Gemini / OpenAI, Honest Fallback)
+# ---------------------------------------------------------------------------
+
+def generate_conversational_reply(
+    user_text: str,
+    *,
+    history: list[dict[str, str]] | None = None,
+    style: str = "hinglish",
+    system_context: str = "",
+    timeout_sec: float = 15.0,
+) -> dict[str, Any]:
+    """Call configured LLM provider with session history for natural ChatGPT/Gemini-style replies.
+
+    Never fabricates PC state or task completion. Reports honestly when no provider key is set
+    or a provider returns an error.
+    """
+    import os
+    import httpx
+
+    sys_prompt = (
+        "You are MH Assistant (v2.35), a helpful, concise, human-like AI assistant and computer operator. "
+        f"Respond naturally in the user's language/style ({style}). "
+        "Never claim you completed or verified a computer task unless an execution tool actually did so. "
+        "Never invent PC state, files, or research results. Keep answers concise and directly relevant."
+    )
+    if system_context:
+        sys_prompt += f"\n\nLive system capabilities:\n{system_context}"
+
+    messages: list[dict[str, str]] = [{"role": "system", "content": sys_prompt}]
+    for turn in (history or [])[-8:]:
+        r = "assistant" if turn.get("role") == "assistant" else "user"
+        txt = str(turn.get("text") or "").strip()
+        if txt:
+            messages.append({"role": r, "content": txt})
+    messages.append({"role": "user", "content": (user_text or "").strip()})
+
+    # 1. Groq (OpenAI-compatible)
+    groq_key = os.environ.get("GROQ_API_KEY", "").strip()
+    if groq_key:
+        try:
+            with httpx.Client(timeout=timeout_sec) as client:
+                r = client.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                    json={"model": os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile"), "messages": messages, "temperature": 0.4},
+                )
+            if r.status_code == 200:
+                txt = str(((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+                if txt:
+                    return {"ok": True, "provider": "groq", "model": os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile"), "reply": txt, "error": ""}
+            return {"ok": False, "provider": "groq", "model": "", "reply": "", "error": f"Groq HTTP {r.status_code}"}
+        except Exception as exc:
+            return {"ok": False, "provider": "groq", "model": "", "reply": "", "error": str(exc)}
+
+    # 2. Gemini
+    gem_key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
+    if gem_key:
+        model = os.environ.get("GEMINI_MODEL", "gemini-2.0-flash")
+        contents = [
+            {"role": "model" if m["role"] == "assistant" else "user", "parts": [{"text": m["content"]}]}
+            for m in messages
+            if m["role"] != "system"
+        ]
+        try:
+            with httpx.Client(timeout=timeout_sec) as client:
+                r = client.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                    params={"key": gem_key},
+                    json={"systemInstruction": {"parts": [{"text": sys_prompt}]}, "contents": contents},
+                )
+            if r.status_code == 200:
+                cands = r.json().get("candidates") or []
+                parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
+                txt = "".join(str(p.get("text") or "") for p in parts).strip()
+                if txt:
+                    return {"ok": True, "provider": "gemini", "model": model, "reply": txt, "error": ""}
+            return {"ok": False, "provider": "gemini", "model": model, "reply": "", "error": f"Gemini HTTP {r.status_code}"}
+        except Exception as exc:
+            return {"ok": False, "provider": "gemini", "model": model, "reply": "", "error": str(exc)}
+
+    # 3. OpenAI
+    oai_key = os.environ.get("OPENAI_API_KEY", "").strip()
+    if oai_key:
+        model = os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
+        try:
+            with httpx.Client(timeout=timeout_sec) as client:
+                r = client.post(
+                    "https://api.openai.com/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {oai_key}", "Content-Type": "application/json"},
+                    json={"model": model, "messages": messages, "temperature": 0.4},
+                )
+            if r.status_code == 200:
+                txt = str(((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+                if txt:
+                    return {"ok": True, "provider": "openai", "model": model, "reply": txt, "error": ""}
+            return {"ok": False, "provider": "openai", "model": model, "reply": "", "error": f"OpenAI HTTP {r.status_code}"}
+        except Exception as exc:
+            return {"ok": False, "provider": "openai", "model": model, "reply": "", "error": str(exc)}
+
+    return {
+        "ok": False,
+        "provider": "none",
+        "model": "",
+        "reply": "",
+        "error": "No LLM provider API key configured (set GROQ_API_KEY, GEMINI_API_KEY, or OPENAI_API_KEY).",
+    }

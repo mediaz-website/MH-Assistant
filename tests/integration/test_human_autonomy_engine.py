@@ -116,3 +116,23 @@ def test_control_plane_autonomy_config_api(tmp_path: Path) -> None:
         assert p.json()["autonomy"]["max_retries"] == 3
     finally:
         db.close()
+
+
+def test_approval_gate_strictly_precedes_execution_and_llm_honesty(monkeypatch) -> None:
+    from mh_agent.autonomy_policy import generate_conversational_reply
+
+    # 1. Verify no-key LLM call returns honest failure (never fabricates reply)
+    for k in ("GROQ_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    out = generate_conversational_reply("Explain quantum computing")
+    assert out["ok"] is False
+    assert out["provider"] == "none"
+    assert out["reply"] == ""
+
+    # 2. Verify centralized approval gate appears strictly BEFORE Step 1 (hybrid_engine) and Step 2 (coordinator)
+    ctrl_src = (REPO_ROOT / "apps" / "windows-agent" / "mh_agent" / "agentic_controller.py").read_text(encoding="utf-8")
+    idx_risk = ctrl_src.index("risk = assess_action_risk(user_text)")
+    idx_step1 = ctrl_src.index("await self.hybrid_engine.submit_and_run(")
+    idx_step2 = ctrl_src.index("await self.coordinator.execute_objective(")
+    assert idx_risk < idx_step1, "Approval gate MUST run before Step 1 hybrid_engine.submit_and_run!"
+    assert idx_risk < idx_step2, "Approval gate MUST run before Step 2 coordinator.execute_objective!"
