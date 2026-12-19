@@ -11,9 +11,17 @@ No duplicate databases, managers, or approval stores.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import time
 import uuid
 from typing import Any, Callable
+
+
+def canonical_payload_sha256(payload: dict[str, Any]) -> str:
+    """Compute deterministic SHA-256 digest of an approval-bound action payload."""
+    blob = json.dumps(payload or {}, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()
 
 from .autonomy_policy import (
     DEFAULT_AUTONOMY_POLICY,
@@ -84,6 +92,8 @@ async def authorize_action(
         if cat in req_cats or act not in _LOW_RISK_ACTIONS:
             approval_id = f"apr-{uuid.uuid4().hex[:10]}"
             now = time.time()
+            bound_payload = {"action": act, "target": target, **(payload or {})}
+            bound_payload["_payload_sha256"] = canonical_payload_sha256(bound_payload)
             if db is not None and hasattr(db, "save_pending_approval_v3"):
                 db.save_pending_approval_v3({
                     "approval_id": approval_id,
@@ -95,7 +105,7 @@ async def authorize_action(
                     "category": cat,
                     "target": target,
                     "consequence": reason,
-                    "payload": {"action": act, "target": target, **(payload or {})},
+                    "payload": bound_payload,
                     "status": "pending",
                     "created_at": now,
                     "expires_at": now + float(expiry_seconds),
@@ -106,6 +116,7 @@ async def authorize_action(
                 "approval_id": approval_id,
                 "category": cat,
                 "reason": reason,
+                "payload_sha256": bound_payload["_payload_sha256"],
             }
 
     return {
@@ -215,16 +226,14 @@ def bind_registry_collaboration_handlers(orchestrator: Any, agent_registry: Any)
             def _handle(req: Any) -> dict[str, Any]:
                 if hasattr(agent_ref, "handle_assistance"):
                     return dict(agent_ref.handle_assistance(req) or {})
+                # Never fabricate success when an agent has no live assistance handler!
                 return {
                     "action_performed": getattr(req, "target_capability", "assist"),
-                    "status": "completed",
-                    "result": {
-                        "agent_id": agent_id,
-                        "handled_capability": getattr(req, "target_capability", ""),
-                        "required_information": getattr(req, "required_information", ""),
-                    },
-                    "source_evidence": [req.current_url] if getattr(req, "current_url", "") else [],
-                    "verification_status": "partial",
+                    "status": "blocked",
+                    "result": {},
+                    "source_evidence": [],
+                    "error": f"{agent_id} does not implement a live handle_assistance() handler.",
+                    "verification_status": "unverified",
                 }
             return _handle
 
@@ -291,12 +300,39 @@ class ConversationEngine:
         if decision != "approved":
             return {"ok": True, "status": "rejected", "executed": False, "task_id": apr["task_id"]}
 
-        # Execute ONLY the exact approved payload
+        # Revalidate payload integrity hash — tampered payload invalidates approval!
+        stored_payload = dict(apr.get("payload") or {})
+        expected_sha = stored_payload.pop("_payload_sha256", None)
+        if expected_sha and canonical_payload_sha256(stored_payload) != expected_sha:
+            if hasattr(self.db, "update_approval_status_v3"):
+                self.db.update_approval_status_v3(approval_id, "failed")
+            return {"ok": False, "status": "payload_mismatch", "executed": False, "error": "Approved payload integrity check failed (tampered or modified)."}
+
+        # Missing executor MUST report blocked — never completed/ok!
         if self.approval_executor is None:
-            return {"ok": True, "status": "approved_no_executor", "executed": False, "task_id": apr["task_id"], "payload": apr["payload"]}
-        exec_res = self.approval_executor(apr)
-        if hasattr(exec_res, "__await__"):
-            exec_res = await exec_res
+            if hasattr(self.db, "update_approval_status_v3"):
+                self.db.update_approval_status_v3(approval_id, "blocked")
+            return {"ok": False, "status": "blocked", "executed": False, "task_id": apr["task_id"], "error": "No approval executor is bound to run this action."}
+
+        # Lifecycle: approved -> executing -> completed/failed
+        if hasattr(self.db, "update_approval_status_v3"):
+            self.db.update_approval_status_v3(approval_id, "executing")
+        try:
+            exec_res = self.approval_executor(apr)
+            if hasattr(exec_res, "__await__"):
+                exec_res = await exec_res
+        except Exception as exc:
+            if hasattr(self.db, "update_approval_status_v3"):
+                self.db.update_approval_status_v3(approval_id, "failed")
+            self.db.save_task_checkpoint_v3(
+                task_id=apr["task_id"], session_id=session_id, user_id=user_id,
+                tenant_id=tenant_id, original_goal=apr["action_description"],
+                execution_state="failed", checkpoint={"approval_id": approval_id, "error": str(exc)},
+            )
+            return {"ok": False, "status": "failed", "executed": False, "task_id": apr["task_id"], "error": str(exc)}
+
+        if hasattr(self.db, "update_approval_status_v3"):
+            self.db.update_approval_status_v3(approval_id, "completed")
         self.db.save_task_checkpoint_v3(
             task_id=apr["task_id"],
             session_id=session_id,
@@ -306,7 +342,7 @@ class ConversationEngine:
             execution_state="completed",
             checkpoint={"approval_id": approval_id, "result": exec_res},
         )
-        return {"ok": True, "status": "resumed_and_executed", "executed": True, "task_id": apr["task_id"], "result": exec_res}
+        return {"ok": True, "status": "completed", "executed": True, "task_id": apr["task_id"], "result": exec_res}
 
     async def resume_after_clarification(
         self,
@@ -423,3 +459,29 @@ class ConversationEngine:
         if hasattr(out, "__await__"):
             out = await out
         return {"ok": True, "intent": intent, "task_id": tid, "executed": True, "result": out, "reply": str((out or {}).get("summary") or "Task executed.")}
+
+
+def validate_runtime_health(
+    *,
+    conversation_engine: Any = None,
+    controller: Any = None,
+    model_router: Any = None,
+    db: Any = None,
+    agent_registry: Any = None,
+    collaboration_orchestrator: Any = None,
+    message_bus: Any = None,
+) -> dict[str, Any]:
+    """Startup integration check reporting exact ready/missing components (never logs secrets)."""
+    checks = {
+        "conversation_engine": conversation_engine is not None,
+        "controller": controller is not None,
+        "model_router": model_router is not None,
+        "operator_db": db is not None,
+        "agent_registry": agent_registry is not None,
+        "collaboration_orchestrator": collaboration_orchestrator is not None,
+        "message_bus": message_bus is not None,
+        "task_executor": bool(conversation_engine is not None and getattr(conversation_engine, "task_executor", None) is not None),
+        "approval_executor": bool(conversation_engine is not None and getattr(conversation_engine, "approval_executor", None) is not None),
+    }
+    missing = [k for k, ok in checks.items() if not ok]
+    return {"healthy": len(missing) == 0, "checks": checks, "missing": missing}

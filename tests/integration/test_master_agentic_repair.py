@@ -159,3 +159,47 @@ def test_bind_real_collaboration_handlers_and_missing_honesty() -> None:
     )
     assert ok.status == "completed"
     assert ok.result["text"] == "sales@mfg.in"
+
+
+def test_payload_tamper_missing_executor_no_fake_handler_and_health(tmp_path: Path) -> None:
+    from mh_agent.conversation_engine import validate_runtime_health
+
+    db = OperatorDatabase(tmp_path / "op_sec.db")
+    # 1. Tampered payload MUST be rejected with payload_mismatch
+    auth = asyncio.run(authorize_action("send_email", task_id="t-tamper", user_id="u-1", session_id="s-t", target="good@example.com", payload={"body": "safe"}, db=db))
+    apr = db.get_approval_by_id_v3(auth["approval_id"])
+    tampered = dict(apr["payload"])
+    tampered["target"] = "evil@attacker.com"
+    db.save_pending_approval_v3({**apr, "payload": tampered})
+    ran: list[dict] = []
+    eng = ConversationEngine(db=db, approval_executor=lambda a: ran.append(a) or {"ok": True})
+    res_t = asyncio.run(eng.resolve_and_resume_approved_task(auth["approval_id"], "s-t", "u-1"))
+    assert res_t["ok"] is False and res_t["status"] == "payload_mismatch" and res_t["executed"] is False
+    assert ran == []
+
+    # 2. Missing approval_executor MUST return blocked (never ok=True)
+    auth2 = asyncio.run(authorize_action("file_delete", task_id="t-noexec", user_id="u-1", session_id="s-t", target="Desktop/X", db=db))
+    eng_noexec = ConversationEngine(db=db, approval_executor=None)
+    res_ne = asyncio.run(eng_noexec.resolve_and_resume_approved_task(auth2["approval_id"], "s-t", "u-1"))
+    assert res_ne["ok"] is False and res_ne["status"] == "blocked" and res_ne["executed"] is False
+
+    # 3. Interrupted task detection across restart
+    db.save_task_checkpoint_v3(task_id="t-int", session_id="s-t", user_id="u-1", original_goal="Long job", execution_state="executing", checkpoint={"step": 2})
+    db2 = OperatorDatabase(tmp_path / "op_sec.db")
+    interrupted = db2.list_interrupted_tasks_v3(user_id="u-1")
+    assert any(t["task_id"] == "t-int" for t in interrupted)
+
+    # 4. Agent without handle_assistance MUST return blocked (never fake completed)
+    bus = AgentMessageBus()
+    orch = CollaborationOrchestrator(bus)
+    class _BareAgent:
+        agent_id = "ComputerOperatorAgent"
+    bind_registry_collaboration_handlers(orch, {"ComputerOperatorAgent": _BareAgent()})
+    resp = orch.request_assistance(AssistanceRequest(task_id="t-bare", requesting_agent="BrowserResearchAgent", target_capability="scroll", required_information="down"))
+    assert resp.status == "blocked"
+
+    # 5. Startup health check accurately reports missing components
+    h = validate_runtime_health(conversation_engine=eng, db=db2)
+    assert h["healthy"] is False
+    assert "model_router" in h["missing"]
+    assert "approval_executor" not in h["missing"]

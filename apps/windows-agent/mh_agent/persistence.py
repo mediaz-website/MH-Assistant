@@ -481,6 +481,42 @@ class OperatorDatabase:
             d["checkpoint"] = {}
         return d
 
+    def list_interrupted_tasks_v3(
+        self,
+        *,
+        user_id: str | None = None,
+        tenant_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Detect tasks left in non-terminal states across an application restart."""
+        sql = "SELECT * FROM pending_task_checkpoints WHERE execution_state IN ('executing', 'waiting_clarification', 'resumed')"
+        params: list[Any] = []
+        if user_id is not None:
+            sql += " AND user_id = ?"
+            params.append(user_id)
+        if tenant_id is not None:
+            sql += " AND tenant_id = ?"
+            params.append(tenant_id)
+        sql += " ORDER BY updated_at DESC"
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(sql, tuple(params)).fetchall()
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            d = dict(row)
+            try:
+                d["checkpoint"] = json.loads(d.pop("checkpoint_json", "{}") or "{}")
+            except Exception:
+                d["checkpoint"] = {}
+            out.append(d)
+        return out
+
+    def update_approval_status_v3(self, approval_id: str, new_status: str) -> None:
+        """Persist lifecycle progression (approved -> executing -> completed/failed)."""
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE pending_approvals_v3 SET status = ?, resolved_at = ? WHERE approval_id = ?",
+                (new_status, time.time(), approval_id),
+            )
+
     def upsert_task(self, task: dict[str, Any]) -> None:
         with self._lock, self._connect() as conn:
             conn.execute(
