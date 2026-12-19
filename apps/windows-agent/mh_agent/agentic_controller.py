@@ -260,6 +260,54 @@ class CentralAgenticController:
                 clarification_question=deliv.clarification_question,
             )
 
+        # 2B. Conversational Q&A, Greetings, Self-Info (Agents), Planning & Strategy — answer directly like ChatGPT/Gemini!
+        low_u = user_text.strip().lower()
+        is_greeting = low_u.strip("!.?, ") in {"hi", "hii", "hiii", "hello", "hey", "namaste", "good morning", "good afternoon", "good evening", "kaise ho", "kya haal hai"}
+        asks_agents = (
+            ("agent" in low_u or "agents" in low_u)
+            and any(k in low_u for k in ("kon", "kaun", "which", "list", "kitne", "how many", "what are", "batao", "show", "connected", "available", "hamre", "hamare", "apne"))
+        )
+        if is_greeting or asks_agents:
+            if is_greeting:
+                if tr.style == "hindi":
+                    conv_reply = "नमस्ते! मैं MH Assistant हूँ। आप मुझसे कोई भी सवाल पूछ सकते हैं, प्लानिंग/स्ट्रैटेजी बनवा सकते हैं, या कोई कंप्यूटर/रिसर्च टास्क दे सकते हैं।"
+                elif tr.style == "hinglish":
+                    conv_reply = "Hi! Main MH Assistant hoon. Koi bhi sawal puchho, planning ya strategy banwani ho, ya koi computer/research task karwana ho — bas batao!"
+                else:
+                    conv_reply = "Hi! I'm MH Assistant. Ask me any question, plan a strategy, or give me a computer/research task — I'm ready to help."
+            else:
+                from .agents.collaboration import DEFAULT_COLLABORATION_MATRIX
+                lines = [f"Hamare paas **{len(DEFAULT_COLLABORATION_MATRIX)} Specialist Agents** hain:" if tr.style == "hinglish" else f"We have **{len(DEFAULT_COLLABORATION_MATRIX)} Specialist Agents**:"]
+                for i, (aid, spec) in enumerate(DEFAULT_COLLABORATION_MATRIX.items(), 1):
+                    caps = ", ".join(spec.get("capabilities", [])[:3])
+                    lines.append(f"{i}. **{aid}** — {caps}")
+                lines.append("Jab kisi task mein zaroorat hoti hai, Agentic AI Manager inhe automatically coordinate karta hai.")
+                conv_reply = "\n".join(lines)
+            self._persist_decision(
+                task_id=tid,
+                command=user_text,
+                intent_type="conversational_reply",
+                model_provider="local_deterministic",
+                model_id="agentic_conversational",
+                model_tier="lightweight",
+                assigned_agents=["AgenticAIManager"],
+                verification_status="completed",
+            )
+            return AgenticResult(
+                task_id=tid,
+                status="completed",
+                verified=True,
+                human_reply=conv_reply,
+                summary=conv_reply,
+                intent_type="conversational_reply",
+                style=tr.style,
+                normalized_english=q_exec,
+                specialists_used=["AgenticAIManager"],
+                model_provider="local_deterministic",
+                model_id="agentic_conversational",
+                model_tier="lightweight",
+            )
+
         # 3. Unfamiliar / Research / Knowledge-Gap Task -> KB first, then public web
         dossier = self.coordinator.research_engine.investigate(q_exec, allow_web=allow_web_research)
         sources = [str(r.get("source") or "") for r in dossier.researched_facts if r.get("source")]
@@ -270,10 +318,14 @@ class CentralAgenticController:
                 context={**(context or {}), "allow_web_research": allow_web_research},
                 subtasks=[],
             )
-            reply = format_human_reply(
-                style=tr.style,
-                status="verified" if deliv.verified else deliv.status,
-                summary=deliv.summary,
+            reply = (
+                deliv.summary.strip()
+                if deliv.summary and deliv.summary.strip() and "verified" not in deliv.summary.strip().lower()[:15]
+                else format_human_reply(
+                    style=tr.style,
+                    status="verified" if deliv.verified else deliv.status,
+                    summary=deliv.summary,
+                )
             )
             self._persist_decision(
                 task_id=deliv.task_id,
