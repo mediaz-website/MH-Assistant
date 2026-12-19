@@ -869,3 +869,9 @@ def create_control_plane_app(
         return {"logs": db.fetchall("SELECT * FROM audit_logs ORDER BY log_id DESC LIMIT 200")}
 
     return app, db
+
+
+def create_app() -> FastAPI:
+    """ASGI factory wrapper for uvicorn (`app:create_app --factory`)."""
+    app, _db = create_control_plane_app()
+    return app

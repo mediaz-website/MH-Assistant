@@ -20,7 +20,7 @@ if (-not $env:MH_CONTROL_PLANE_SECRET) {
 }
 
 Write-Host "Starting Control Plane API on http://127.0.0.1:8800 (DB: $env:MH_CONTROL_PLANE_DB)..." -ForegroundColor Cyan
-Start-Process -FilePath $Py -ArgumentList "-m uvicorn app:create_control_plane_app --factory --host 127.0.0.1 --port 8800" -WorkingDirectory (Join-Path $RepoRoot "services\control-plane")
+Start-Process -FilePath $Py -ArgumentList "-m uvicorn app:create_app --factory --host 127.0.0.1 --port 8800" -WorkingDirectory (Join-Path $RepoRoot "services\control-plane")
 
 $AdminDir = Join-Path $RepoRoot "apps\super-admin"
 $EnvLocal = Join-Path $AdminDir ".env.local"
