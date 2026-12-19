@@ -494,6 +494,15 @@ def create_control_plane_app(
         ver = db.fetchone("SELECT * FROM agent_versions WHERE agent_id = ? AND version = ?", (agent_id, version))
         if not ver:
             raise HTTPException(status_code=404, detail="Agent version not found.")
+        latest_run = db.fetchone(
+            "SELECT run_id, status, score, regressions_json FROM training_runs WHERE agent_id = ? AND version = ? ORDER BY created_at DESC LIMIT 1",
+            (agent_id, version),
+        )
+        if latest_run and str(latest_run["status"]) == "failed":
+            raise HTTPException(
+                status_code=409,
+                detail=f"Cannot publish version {version}: latest evaluation run {latest_run['run_id']} failed (score={latest_run['score']}, regressions={latest_run['regressions_json']}).",
+            )
         if ver["eval_score"] is not None and float(ver["eval_score"]) < float(min_publish_score):
             raise HTTPException(
                 status_code=409,

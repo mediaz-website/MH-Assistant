@@ -1072,8 +1072,9 @@ def evaluate_browser_research_config(
         _check("research_completeness", len(res["leads"]) == 2 and all(l["company_name"] != "Rival Corp" for l in res["leads"]), f"kept={len(res['leads'])}, excluded Rival Corp")
 
     # 10. Error Recovery & Instruction Quality
+    plan_steps = wf.create_research_plan(brief)
     has_required_skills = len([s for s in wf.enabled_skills if s]) >= 8
-    _check("error_recovery_and_skills", has_required_skills and len(plan_steps := wf.create_research_plan(brief)) == 9, f"enabled_skills={len(wf.enabled_skills)}, plan_steps={len(plan_steps)}")
+    _check("error_recovery_and_skills", has_required_skills and len(plan_steps) == 9, f"enabled_skills={len(wf.enabled_skills)}, plan_steps={len(plan_steps)}")
 
     passed_count = sum(1 for c in cases if c["passed"])
     score = round((passed_count / len(cases)) * 100.0, 2)
