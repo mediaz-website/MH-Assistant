@@ -694,16 +694,33 @@ def create_control_plane_app(
         ver = db.fetchone("SELECT version_id, system_instructions FROM agent_versions WHERE agent_id = ? AND version = ?", (agent_id, version))
         sys_instr = str((ver or {}).get("system_instructions") or "")
 
-        win_agent_root = str(_HERE.parent.parent / "apps" / "windows-agent")
-        if win_agent_root not in sys.path:
-            sys.path.insert(0, win_agent_root)
-        from mh_agent.lead_gen_engine import evaluate_browser_research_config
+        repo_root = _HERE.parent.parent
+        for extra_path in (repo_root / "apps" / "windows-agent", repo_root / "packages" / "action-protocol"):
+            p_str = str(extra_path)
+            if extra_path.exists() and p_str not in sys.path:
+                sys.path.insert(0, p_str)
 
-        result = evaluate_browser_research_config(
-            system_instructions=sys_instr,
-            config=cfg,
-            enabled_skills=enabled_skills,
-        )
+        try:
+            from mh_agent.lead_gen_engine import evaluate_browser_research_config
+
+            result = evaluate_browser_research_config(
+                system_instructions=sys_instr,
+                config=cfg,
+                enabled_skills=enabled_skills,
+            )
+        except Exception as exc:
+            db.log_audit(
+                actor_type="admin",
+                actor_id=str(claims["sub"]),
+                action="evaluate_lead_gen_error",
+                resource_type="agent",
+                resource_id=agent_id,
+                metadata={"error": f"{type(exc).__name__}: {exc}"},
+            )
+            raise HTTPException(
+                status_code=500,
+                detail=f"Lead-gen evaluation failed: {type(exc).__name__}: {exc}",
+            ) from exc
         prev_run = db.fetchone("SELECT score FROM training_runs WHERE agent_id = ? ORDER BY created_at DESC LIMIT 1", (agent_id,))
         prev_score = float(prev_run["score"]) if prev_run else None
         score_norm = round(result["score"] / 100.0, 4)
