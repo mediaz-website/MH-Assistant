@@ -63,8 +63,18 @@ class _MhSplashScreenState extends State<MhSplashScreen>
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const MhRobot3D(size: 168, state: 'speaking'),
-                      const SizedBox(height: 18),
+                      const MhRobot3D(size: 168, state: 'idle'),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Ready to assist',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          color: MhTheme.mutedGrey,
+                          letterSpacing: 0.4,
+                        ),
+                      ),
+                      const SizedBox(height: 14),
                       const Text(
                         'MH ASSISTANT',
                         style: TextStyle(
@@ -74,18 +84,9 @@ class _MhSplashScreenState extends State<MhSplashScreen>
                           color: Colors.white,
                         ),
                       ),
-                      const SizedBox(height: 4),
-                      const Text(
-                        'by Mediazz Hub',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: MhTheme.mutedGrey,
-                          letterSpacing: 0.8,
-                        ),
-                      ),
                       const SizedBox(height: 10),
                       const Text(
-                        'Your computer. Intelligently operated.',
+                        'Loading...',
                         style: TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.w600,

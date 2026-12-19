@@ -297,15 +297,20 @@ class FullScreen3DRobotSplash(QDialog):
         self.canvas = Robot3DWidget(compact=False, dance=False, splash_blink=True, parent=self)
         root.addWidget(self.canvas, 1)
 
+        ready_lbl = QLabel("Ready to assist")
+        ready_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        ready_lbl.setStyleSheet("color: #94A3B8; font-size: 12px; font-weight: 500; background: transparent;")
+        root.addWidget(ready_lbl)
+
         title = QLabel("MH ASSISTANT")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         title.setFont(QFont("Segoe UI", 32, QFont.Weight.Bold))
         title.setStyleSheet("color: #FFFFFF; letter-spacing: 6px; background: transparent;")
         root.addWidget(title)
 
-        sub = QLabel("Intelligent Hybrid AI Computer Operator • Fast & Lightweight")
+        sub = QLabel("Loading...")
         sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        sub.setStyleSheet("color: #93C5FD; font-size: 14px; background: transparent;")
+        sub.setStyleSheet("color: #93C5FD; font-size: 14px; font-weight: 600; background: transparent;")
         root.addWidget(sub)
 
         bar_row = QHBoxLayout()

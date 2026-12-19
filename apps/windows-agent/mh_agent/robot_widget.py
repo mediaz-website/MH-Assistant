@@ -161,7 +161,7 @@ class Robot3DWidget(QWidget):
 
     def _status_text(self) -> str:
         if self._is_dancing():
-            return "Dancing & Ready!"
+            return "Ready to assist"
         return {
             "idle": "Ready to assist",
             "listening": "Listening...",
