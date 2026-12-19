@@ -164,6 +164,10 @@ def build_live_host_app(
     def verify_or_enroll(peer_id: str, token: str) -> bool:
         if pairing.is_blocked(peer_id):
             return False
+        if not token or token.startswith("paired-"):
+            # Never accept fabricated 'paired-<CODE>' strings as permanent device credentials.
+            service.audit.log("enroll_rejected_weak_token", peer_id=peer_id)
+            return False
         if pairing.verify_token(peer_id, token):
             return True
         now = time.time()
@@ -172,32 +176,6 @@ def build_live_host_app(
         if len(recent) >= 5 or len(global_recent) >= 15:
             service.audit.log("enroll_rate_limited", peer_id=peer_id)
             return False
-        # Support first-time enrollment from Android PairingScreen ('paired-<CODE>')
-        expected_one_time = f"paired-{active_payload.pairing_code}"
-        if token == expected_one_time:
-            submitted = pairing.submit_pairing_request(
-                PairingRequest(
-                    device_id=peer_id,
-                    device_name=peer_id,
-                    pairing_code=active_payload.pairing_code,
-                )
-            )
-            if not submitted:
-                return False
-            # Store the exact token the phone holds with a bounded 90-day rotation TTL
-            from datetime import datetime, timedelta, timezone
-            from mh_protocol import DeviceCredential
-
-            pairing._devices[peer_id] = DeviceCredential(
-                device_id=peer_id,
-                device_name=peer_id,
-                token_hash=hash_token(token),
-                expires_at=datetime.now(timezone.utc) + timedelta(days=90),
-                revoked=False,
-            )
-            pairing.record_history(peer_id, peer_id, status="paired")
-            pairing._save_devices()
-            return True
         recent.append(now)
         global_recent.append(now)
         _enroll_failures[peer_id] = recent
@@ -1209,6 +1187,77 @@ def build_live_host_app(
                 pass
         service.audit.log("file_uploaded_http", filename=dest_path.name, bytes=len(raw), by=caller_id)
         return {"ok": True, "filename": dest_path.name, "path": str(dest_path), "bytes": len(raw)}
+
+    @app.post("/api/pairing/request")
+    async def submit_pairing_request_http(body: dict[str, Any]) -> dict[str, object]:
+        device_id = str(body.get("device_id") or "").strip()
+        device_name = str(body.get("device_name") or device_id).strip()
+        pairing_code = str(body.get("pairing_code") or "").strip().upper()
+        if not device_id or not pairing_code:
+            raise HTTPException(status_code=400, detail="device_id and pairing_code are required.")
+        if pairing.is_blocked(device_id):
+            raise HTTPException(status_code=403, detail="Device is blocked.")
+        ok = pairing.submit_pairing_request(
+            PairingRequest(
+                device_id=device_id,
+                device_name=device_name,
+                pairing_code=pairing_code,
+            )
+        )
+        if not ok:
+            raise HTTPException(status_code=401, detail="Invalid, expired, or already-used pairing code.")
+        service.audit.log("pairing_request_queued", peer_id=device_id)
+        return {
+            "ok": True,
+            "status": "awaiting_approval",
+            "host_id": pairing.host_id,
+            "host_name": pairing.host_name,
+            "relay_url": pairing.relay_url,
+            "device_id": device_id,
+        }
+
+    @app.post("/api/pairing/confirm")
+    async def confirm_pairing_http(body: dict[str, Any]) -> dict[str, object]:
+        device_id = str(body.get("device_id") or "").strip()
+        approved = bool(body.get("approved", False))
+        if not device_id:
+            raise HTTPException(status_code=400, detail="device_id is required.")
+        if pairing.is_blocked(device_id):
+            raise HTTPException(status_code=403, detail="Device is blocked.")
+        raw_token = pairing.confirm_pairing(device_id, approved=approved)
+        if not approved:
+            service.audit.log("pairing_rejected", peer_id=device_id)
+            return {"ok": False, "status": "rejected", "device_id": device_id}
+        if raw_token is None:
+            raise HTTPException(status_code=404, detail="No pending pairing request for this device_id.")
+        service.audit.log("pairing_confirmed", peer_id=device_id)
+        return {
+            "ok": True,
+            "status": "paired",
+            "host_id": pairing.host_id,
+            "host_name": pairing.host_name,
+            "relay_url": pairing.relay_url,
+            "device_id": device_id,
+            "token": raw_token,
+        }
+
+    @app.post("/api/pairing/verify")
+    async def verify_pairing_http(body: dict[str, Any]) -> dict[str, object]:
+        device_id = str(body.get("device_id") or "").strip()
+        token = str(body.get("token") or "").strip()
+        if not device_id or not token or token.startswith("paired-"):
+            raise HTTPException(status_code=401, detail="Invalid or weak credential rejected.")
+        if pairing.is_blocked(device_id):
+            raise HTTPException(status_code=403, detail="Device is blocked.")
+        if not pairing.verify_token(device_id, token):
+            raise HTTPException(status_code=401, detail="Authentication failed: invalid, revoked, or expired token.")
+        return {
+            "ok": True,
+            "status": "authenticated",
+            "host_id": pairing.host_id,
+            "host_name": pairing.host_name,
+            "device_id": device_id,
+        }
 
     @app.get("/api/pairing/history")
     async def get_pairing_history(

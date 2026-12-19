@@ -27,6 +27,8 @@ class _PairingScreenState extends State<PairingScreen> {
   final _tokenController = TextEditingController();
   final _quickCodeController = TextEditingController();
   bool _pairingByCode = false;
+  bool _isProcessingQr = false;
+  String _pairingStatus = '';
 
   @override
   void dispose() {
@@ -82,14 +84,20 @@ class _PairingScreenState extends State<PairingScreen> {
       final info = await completer.future.timeout(const Duration(seconds: 8));
       await sub.cancel();
       final hostId = (info['host_id'] as String?) ?? '';
+      final issuedToken = ((info['token'] as String?) ?? '').trim();
       if (hostId.isEmpty) throw Exception('Invalid host info');
+      if (issuedToken.isEmpty || issuedToken.startsWith('paired-')) {
+        throw Exception(
+          'Host did not issue a valid authenticated device token. Approve pairing on Windows PC first.',
+        );
+      }
       final device = PairedDevice(
         hostId: hostId,
         hostName: (info['host_name'] as String?) ?? hostId,
         relayUrl: (info['relay_url'] as String?) ?? relay,
         deviceId:
             'android-${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}',
-        token: (info['token'] as String?) ?? 'paired-$code',
+        token: issuedToken,
         pairedAt: DateTime.now().toUtc(),
       );
       if (!mounted) return;
@@ -108,40 +116,57 @@ class _PairingScreenState extends State<PairingScreen> {
   }
 
   void _parseQrJson(String raw, {bool autoSave = false}) {
-    final parsed = PairingPayload.tryParseQrJson(raw.trim());
-    if (parsed == null) {
-      if (autoSave && mounted) {
+    if (_isProcessingQr) {
+      return; // Prevent duplicate simultaneous QR scan callbacks
+    }
+    _isProcessingQr = true;
+    try {
+      final parsed = PairingPayload.tryParseQrJson(raw.trim());
+      if (parsed == null) {
+        if (mounted) {
+          setState(() => _pairingStatus = 'Invalid QR code payload.');
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Invalid QR code — scan QR from MH Assistant PC')),
+          );
+        }
+        return;
+      }
+      // Strictly validate required fields & expiry before accepting QR payload
+      if (parsed.hostId.trim().isEmpty ||
+          parsed.pairingCode.trim().isEmpty ||
+          parsed.relayUrl.trim().isEmpty) {
+        if (mounted) {
+          setState(() => _pairingStatus = 'QR payload missing required fields.');
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Incomplete QR code — please regenerate QR on Windows PC')),
+          );
+        }
+        return;
+      }
+      if (DateTime.now().toUtc().isAfter(parsed.expiresAt.toUtc())) {
+        if (mounted) {
+          setState(() => _pairingStatus = 'QR code expired. Refresh QR on desktop.');
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('QR code expired — generate a new QR on MH Assistant PC')),
+          );
+        }
+        return;
+      }
+      setState(() {
+        _hostIdController.text = parsed.hostId;
+        _hostNameController.text = parsed.hostName;
+        _relayUrlController.text = parsed.relayUrl;
+        _codeController.text = parsed.pairingCode;
+        _pairingStatus = 'QR validated for ${parsed.hostName}. Submit pairing request to authenticate.';
+      });
+      if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Invalid QR code — scan QR from MH Assistant PC')),
+          SnackBar(content: Text(_pairingStatus)),
         );
       }
-      return;
+    } finally {
+      _isProcessingQr = false;
     }
-    setState(() {
-      _hostIdController.text = parsed.hostId;
-      _hostNameController.text = parsed.hostName;
-      _relayUrlController.text = parsed.relayUrl;
-      _codeController.text = parsed.pairingCode;
-    });
-    if (autoSave) {
-      final code = parsed.pairingCode.trim().toUpperCase();
-      final device = PairedDevice(
-        hostId: parsed.hostId.trim(),
-        hostName: parsed.hostName.trim().isNotEmpty ? parsed.hostName.trim() : 'Windows PC',
-        relayUrl: parsed.relayUrl.trim(),
-        deviceId: 'android-${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}',
-        token: 'paired-$code',
-        pairedAt: DateTime.now().toUtc(),
-      );
-      widget.onPaired(device);
-      if (mounted) {
-        Navigator.of(context).pop();
-      }
-      return;
-    }
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('Loaded pairing payload for ${parsed.hostName}')),
-    );
   }
 
   Future<void> _openQrScanner() async {
@@ -159,9 +184,17 @@ class _PairingScreenState extends State<PairingScreen> {
     final hostId = _hostIdController.text.trim();
     final deviceId =
         'android-${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}';
-    final token = _tokenController.text.trim().isNotEmpty
-        ? _tokenController.text.trim()
-        : 'paired-${_codeController.text.trim().toUpperCase()}';
+    final token = _tokenController.text.trim();
+    if (token.isEmpty || token.startsWith('paired-')) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'A valid issued device token is required. Pair via Windows PC approval first.',
+          ),
+        ),
+      );
+      return;
+    }
 
     final device = PairedDevice(
       hostId: hostId,
@@ -301,7 +334,7 @@ class _PairingScreenState extends State<PairingScreen> {
                     controller: _tokenController,
                     obscureText: true,
                     decoration: const InputDecoration(
-                      labelText: 'Issued Device Token (optional for local test)',
+                      labelText: 'Issued Device Token (required)',
                     ),
                   ),
                 ],

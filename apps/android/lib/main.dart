@@ -182,19 +182,30 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
   Future<void> _handlePairUri(Uri uri) async {
     final payload = PairingPayload.tryParsePairLink(uri.toString());
     if (payload == null) return;
-    final dev = PairedDevice(
-      hostId: payload.hostId,
-      hostName: payload.hostName,
-      relayUrl: payload.relayUrl,
-      deviceId:
-          'android-${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}',
-      token: 'paired-${payload.pairingCode.toUpperCase()}',
-      pairedAt: DateTime.now().toUtc(),
-    );
-    await _addPairedDevice(dev);
-    await _relay.connect(dev);
-    _refreshPowerProfile(dev);
-    if (mounted) setState(() => _tabIndex = 1);
+    if (payload.hostId.trim().isEmpty ||
+        payload.pairingCode.trim().isEmpty ||
+        payload.relayUrl.trim().isEmpty) {
+      return;
+    }
+    if (DateTime.now().toUtc().isAfter(payload.expiresAt.toUtc())) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Pairing link expired — generate a new QR on MH Assistant PC.'),
+          ),
+        );
+      }
+      return;
+    }
+    // Navigate to PairingScreen with validated payload instead of fabricating a permanent paired-<code> token.
+    if (mounted) {
+      setState(() => _tabIndex = 1);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Pairing code received for ${payload.hostName}. Complete approval on desktop.'),
+        ),
+      );
+    }
   }
 
   Future<void> _refreshPowerProfile(PairedDevice dev) async {
