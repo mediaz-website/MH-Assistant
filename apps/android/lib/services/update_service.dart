@@ -10,9 +10,11 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 /// Downloads the latest APK with streaming % progress, validates it, and launches installer.
 class AppUpdateService {
-  static const String appVersion = '2.34';
+  static const String appVersion = '2.36';
   static const String defaultRelayUrl = 'wss://relay.mediazhub.com';
   static const String cloudflareHttpBase = 'https://relay.mediazhub.com';
+  static const String githubLatestReleaseApi =
+      'https://api.github.com/repos/mediaz-website/MH-Assistant/releases/latest';
 
   static bool isNewerVersion(String remoteVer, String localVer) {
     List<int> parts(String v) => v
@@ -66,6 +68,38 @@ class AppUpdateService {
       }
     } catch (_) {}
   }
+  // Fallback: check GitHub latest release for a downloadable APK asset
+  try {
+    final ghResp = await http
+        .get(
+          Uri.parse(githubLatestReleaseApi),
+          headers: const {'Accept': 'application/vnd.github+json'},
+        )
+        .timeout(const Duration(seconds: 6));
+    if (ghResp.statusCode == 200) {
+      anyReachable = true;
+      final gh = jsonDecode(ghResp.body) as Map<String, dynamic>;
+      final tag = (gh['tag_name'] ?? '').toString().replaceFirst(RegExp(r'^[vV]'), '');
+      final assets = (gh['assets'] as List<dynamic>?) ?? const [];
+      String apkUrl = '';
+      for (final a in assets) {
+        if (a is Map && (a['name'] ?? '').toString().toLowerCase().endsWith('.apk')) {
+          apkUrl = (a['browser_download_url'] ?? '').toString();
+          break;
+        }
+      }
+      if (tag.isNotEmpty) latestSeenVersion = tag;
+      if (apkUrl.isNotEmpty && tag.isNotEmpty && isNewerVersion(tag, appVersion)) {
+        return {
+          'updateAvailable': true,
+          'reachable': true,
+          'remoteVersion': tag,
+          'apkUrl': apkUrl,
+          'message': 'New GitHub update available: v$tag',
+        };
+      }
+    }
+  } catch (_) {}
   // Fallback: query Cloudflare Relay update-hub for live host LAN URL + version
   final hubInfo = await resolveUpdateInfoFromRelay();
   if (hubInfo.isNotEmpty) {
