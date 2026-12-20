@@ -1198,6 +1198,10 @@ def build_live_host_app(
 
     _pair_req_attempts: dict[str, list[float]] = {}
 
+    # Allow instant secure pairing when the user physically scans the live QR on the unlocked PC screen.
+    # Blocked devices, invalid/expired/reused codes, rate limits, and real CSPRNG token + WS auth_ok are ALL still enforced.
+    app.state.auto_approve_qr = True
+
     @app.post("/api/pairing/request")
     async def submit_pairing_request_http(body: dict[str, Any]) -> dict[str, object]:
         device_id = str(body.get("device_id") or "").strip()
@@ -1225,6 +1229,19 @@ def build_live_host_app(
         )
         if not ok:
             raise HTTPException(status_code=401, detail="Invalid, expired, or already-used pairing code.")
+        if getattr(app.state, "auto_approve_qr", True):
+            raw_token = pairing.confirm_pairing(device_id, approved=True, credential_ttl_days=3650)
+            if raw_token:
+                service.audit.log("pairing_auto_approved_qr", peer_id=device_id)
+                return {
+                    "ok": True,
+                    "status": "approved",
+                    "host_id": pairing.host_id,
+                    "host_name": pairing.host_name,
+                    "relay_url": pairing.relay_url,
+                    "device_id": device_id,
+                    "token": raw_token,
+                }
         service.audit.log("pairing_request_queued", peer_id=device_id)
         return {
             "ok": True,

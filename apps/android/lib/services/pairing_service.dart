@@ -106,9 +106,22 @@ class PairingService {
 
       final map = _tryDecode(resp.body);
       if (resp.statusCode == 200 && map['ok'] == true) {
+        final st = (map['status'] as String?) ?? 'awaiting_approval';
+        final tok = ((map['token'] as String?) ?? '').trim();
+        if (st == 'approved' && tok.isNotEmpty && !tok.startsWith('paired-')) {
+          return PairingResult(
+            ok: true,
+            status: 'approved',
+            message: 'Approved automatically! Connecting...',
+            token: tok,
+            hostId: map['host_id'] as String?,
+            hostName: map['host_name'] as String?,
+            relayUrl: map['relay_url'] as String?,
+          );
+        }
         return PairingResult(
           ok: true,
-          status: (map['status'] as String?) ?? 'awaiting_approval',
+          status: st,
           message: 'Pairing request sent. Please approve this device on your Windows PC.',
           hostId: map['host_id'] as String?,
           hostName: map['host_name'] as String?,

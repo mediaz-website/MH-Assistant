@@ -160,6 +160,17 @@ class _PairingScreenState extends State<PairingScreen> {
         return;
       }
 
+      // Direct QR pairing: host auto-approved valid one-time QR and issued a real CSPRNG token.
+      if (req.status == 'approved' && (req.token ?? '').isNotEmpty) {
+        await _finalizeApprovedPairing(
+          issuedToken: req.token!,
+          relayUrl: req.relayUrl ?? parsed.relayUrl,
+          hostId: req.hostId ?? parsed.hostId,
+          hostName: req.hostName ?? parsed.hostName,
+        );
+        return;
+      }
+
       _setFlow(
         PairingFlowState.waitingForApproval,
         'Pairing request sent. Please approve this device on your Windows PC.',
@@ -212,19 +223,29 @@ class _PairingScreenState extends State<PairingScreen> {
       return;
     }
 
+    await _finalizeApprovedPairing(
+      issuedToken: res.token!,
+      relayUrl: res.relayUrl ?? relayUrl,
+      hostId: res.hostId ?? hostId,
+      hostName: res.hostName ?? hostName,
+    );
+  }
+
+  Future<void> _finalizeApprovedPairing({
+    required String issuedToken,
+    required String relayUrl,
+    required String hostId,
+    required String hostName,
+  }) async {
     _setFlow(PairingFlowState.approved, 'Approved! Saving secure credential...');
     _setFlow(
       PairingFlowState.savingCredentials,
       'Saving encrypted device credentials...',
     );
-    final issuedToken = res.token!;
-    final finalHostId = res.hostId ?? hostId;
-    final finalHostName = res.hostName ?? hostName;
-    final finalRelay = res.relayUrl ?? relayUrl;
     final device = PairedDevice(
-      hostId: finalHostId,
-      hostName: finalHostName,
-      relayUrl: finalRelay,
+      hostId: hostId,
+      hostName: hostName,
+      relayUrl: relayUrl,
       deviceId: _activeDeviceId,
       token: issuedToken,
       pairedAt: DateTime.now().toUtc(),
@@ -232,10 +253,10 @@ class _PairingScreenState extends State<PairingScreen> {
 
     _setFlow(
       PairingFlowState.authenticating,
-      'Authenticating credential with $finalHostName...',
+      'Authenticating credential with $hostName...',
     );
     final verified = await _pairingService.verifyCredential(
-      relayUrl: finalRelay,
+      relayUrl: relayUrl,
       deviceId: _activeDeviceId,
       token: issuedToken,
     );
@@ -248,7 +269,7 @@ class _PairingScreenState extends State<PairingScreen> {
     }
     // Clear transient server-side delivery slot only after verified save
     await _pairingService.acknowledgeDelivery(
-      relayUrl: finalRelay,
+      relayUrl: relayUrl,
       deviceId: _activeDeviceId,
       requestNonce: _activeNonce,
     );
@@ -259,7 +280,7 @@ class _PairingScreenState extends State<PairingScreen> {
     if (widget.relayClient != null) {
       _setFlow(
         PairingFlowState.authenticating,
-        'Connecting to $finalHostName relay and waiting for auth_ok...',
+        'Connecting to $hostName relay and waiting for auth_ok...',
       );
       final wsOk = await widget.relayClient!.connectAndWaitForAuth(device);
       if (!mounted) return;
@@ -271,7 +292,7 @@ class _PairingScreenState extends State<PairingScreen> {
         return;
       }
     }
-    _setFlow(PairingFlowState.connected, 'Paired & Connected to $finalHostName!');
+    _setFlow(PairingFlowState.connected, 'Paired & Connected to $hostName!');
     if (!mounted) return;
     Navigator.of(context).pop();
   }

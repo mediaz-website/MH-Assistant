@@ -15,7 +15,7 @@ sys.path.insert(0, str(REPO_ROOT / "packages" / "action-protocol"))
 sys.path.insert(0, str(REPO_ROOT / "services" / "signaling-relay"))
 
 from mh_agent.live_host import build_live_host_app
-from mh_agent.pairing import PairingManager
+from mh_agent.pairing import InMemorySecretBackend, PairingManager
 
 
 def test_real_qr_pairing_endpoints_security_and_lifecycle(tmp_path: Path) -> None:
@@ -23,6 +23,7 @@ def test_real_qr_pairing_endpoints_security_and_lifecycle(tmp_path: Path) -> Non
         host_id="host-test-1",
         public_relay_url="ws://127.0.0.1:8765",
     )
+    app.state.auto_approve_qr = False
     client = TestClient(app)
 
     # 1. Generate valid QR payload
@@ -90,7 +91,9 @@ def test_nonce_bound_pending_approval_idempotent_delivery_ack_and_refresh() -> N
     app, pairing, _service, _resolved_host_id = build_live_host_app(
         host_id="host-test-2",
         public_relay_url="ws://127.0.0.1:8765",
+        secret_backend=InMemorySecretBackend(),
     )
+    app.state.auto_approve_qr = False
     client = TestClient(app)
 
     # 1. Refresh generates short-lived (<= 300s) QR payload
@@ -179,6 +182,7 @@ def test_real_relay_websocket_auth_ok_spoof_weak_token_and_revocation() -> None:
         host_id="host-ws-1",
         public_relay_url="ws://127.0.0.1:8765",
     )
+    app.state.auto_approve_qr = False
     client = TestClient(app)
 
     # 1. Pair device through the complete secure handshake
@@ -243,3 +247,64 @@ def test_real_relay_websocket_auth_ok_spoof_weak_token_and_revocation() -> None:
         }))
         resp = json.loads(ws.receive_text())
         assert resp["msg_type"] == "auth_error"
+
+
+def test_direct_qr_auto_approve_and_ws_auth_ok() -> None:
+    """Default host policy: scanning valid QR immediately issues real CSPRNG token and authenticates WS."""
+    app, pairing, _service, _resolved_host_id = build_live_host_app(
+        host_id="host-direct-1",
+        public_relay_url="ws://127.0.0.1:8765",
+    )
+    assert app.state.auto_approve_qr is True
+    client = TestClient(app)
+
+    ref = client.post("/api/pairing/code/refresh").json()
+    nonce = "direct-qr-nonce-001"
+    r_req = client.post(
+        "/api/pairing/request",
+        json={
+            "device_id": "android-direct-1",
+            "device_name": "OnePlus 12",
+            "pairing_code": ref["pairing_code"],
+            "request_nonce": nonce,
+        },
+    )
+    assert r_req.status_code == 200
+    body = r_req.json()
+    assert body["status"] == "approved"
+    token = body["token"]
+    assert token and not token.startswith("paired-") and len(token) >= 32
+
+    # Real Relay WebSocket auth_ok succeeds immediately
+    with client.websocket_connect("/ws/android-direct-1") as ws:
+        ws.send_text(json.dumps({
+            "msg_type": "auth",
+            "sender_id": "android-direct-1",
+            "target_id": "relay",
+            "payload": {"token": token},
+        }))
+        resp = json.loads(ws.receive_text())
+        assert resp["msg_type"] == "auth_ok"
+        assert resp["payload"]["peer_id"] == "android-direct-1"
+
+    # Reused one-time code is still rejected
+    assert client.post(
+        "/api/pairing/request",
+        json={
+            "device_id": "android-direct-2",
+            "device_name": "Attacker",
+            "pairing_code": ref["pairing_code"],
+            "request_nonce": "other",
+        },
+    ).status_code == 401
+
+    # Blocked device is still rejected
+    pairing.block_device("android-blocked-direct")
+    ref2 = client.post("/api/pairing/code/refresh").json()
+    assert client.post(
+        "/api/pairing/request",
+        json={
+            "device_id": "android-blocked-direct",
+            "pairing_code": ref2["pairing_code"],
+        },
+    ).status_code == 403
