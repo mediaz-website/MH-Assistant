@@ -970,12 +970,17 @@ class MHDesktopWindow(QMainWindow):
         install_mobile_btn.setObjectName("SecondaryBtn")
         install_mobile_btn.setToolTip("Install or download the latest MH Assistant Android APK")
         install_mobile_btn.clicked.connect(self._install_mobile_app)
+        ai_manager_btn = QPushButton("🧠  AI Manager")
+        ai_manager_btn.setObjectName("SecondaryBtn")
+        ai_manager_btn.setToolTip("Open powerful Agentic AI Manager (All Agents Knowledge + Gemini / ChatGPT / Groq)")
+        ai_manager_btn.clicked.connect(self._open_manager_cabin)
         start_chat_btn = QPushButton("💬  Start Chat")
         start_chat_btn.setObjectName("PrimaryBtn")
         start_chat_btn.setToolTip("Open AI Operator Chat")
         start_chat_btn.clicked.connect(lambda: self._switch_page(1))
         hero_btns.addWidget(voice_cmd_btn)
         hero_btns.addWidget(install_mobile_btn)
+        hero_btns.addWidget(ai_manager_btn)
         hero_btns.addWidget(start_chat_btn)
         hero_btns.addStretch(1)
         hero_left.addLayout(hero_btns)
@@ -1137,7 +1142,9 @@ class MHDesktopWindow(QMainWindow):
             tl.addWidget(dot_lbl)
 
             tile.mousePressEvent = (  # type: ignore[method-assign]
-                lambda _ev, _aid=aid: (self._sync_agent_selection(_aid), self._switch_page(1))
+                lambda _ev, _aid=aid, _aname=aname, _aicon=aicon, _adesc=adesc: self._open_agent_cabin(
+                    _aid, _aname, _aicon, _adesc
+                )
             )
 
             ag_grid.addWidget(tile, idx // 3, idx % 3)
@@ -4190,6 +4197,40 @@ class MHDesktopWindow(QMainWindow):
     def _install_mobile_app(self) -> None:
         """Open QR & Link dialog to scan/download/install the latest Android APK."""
         MobileInstallDialog(self).exec()
+
+    def _delegate_cabin_task(self, agent_id: str, prompt: str) -> None:
+        self._sync_agent_selection(agent_id)
+        self._switch_page(1)
+        if hasattr(self, "chat_input"):
+            self.chat_input.setText(prompt)
+            if hasattr(self, "_send_chat"):
+                self._send_chat()
+
+    def _open_agent_cabin(self, agent_id: str, agent_name: str, agent_icon: str = "🤖", agent_desc: str = "") -> None:
+        from .agent_cabin import AgentCabinDialog, AgentCabinStore
+
+        if not hasattr(self, "_cabin_store"):
+            self._cabin_store = AgentCabinStore()
+        dlg = AgentCabinDialog(
+            agent_id=agent_id,
+            agent_name=agent_name,
+            agent_icon=agent_icon,
+            agent_desc=agent_desc,
+            store=self._cabin_store,
+            on_delegate_to_main_chat=self._delegate_cabin_task,
+            parent=self,
+        )
+        dlg.exec()
+
+    def _open_manager_cabin(self) -> None:
+        from .agent_cabin import MANAGER_AGENT_ID
+
+        self._open_agent_cabin(
+            MANAGER_AGENT_ID,
+            "Agentic AI Manager",
+            "🧠",
+            "Master AI Orchestrator with full knowledge from all agents + direct Gemini / OpenAI ChatGPT / Groq connection.",
+        )
 
     def cycle_theme(self) -> str:
         try:
