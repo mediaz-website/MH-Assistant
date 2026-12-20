@@ -1456,7 +1456,7 @@ class MainAgentCoordinator:
                         tid,
                         "failed",
                         sub.action,
-                        100,
+                        min(99, max(0, pct)),
                         res.error or "Subtask failed",
                         subagents=used_specialists or assigned_agents,
                         plan_steps=_snapshot_steps(),

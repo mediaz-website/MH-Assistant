@@ -457,6 +457,7 @@ def build_live_host_app(
                             status="verified" if deliv.verified else deliv.status,
                             files_created=created_files,
                             error="" if deliv.verified else deliv.summary,
+                            verified=bool(deliv.verified),
                         )
                         if tr.style == "hindi":
                             reply_lang = "hi-IN"

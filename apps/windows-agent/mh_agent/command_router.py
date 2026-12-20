@@ -675,7 +675,7 @@ class CommandRouter:
                     break
         if not opened:
             opened = webbrowser.open(raw_url)
-        return {"url": raw_url, "opened": bool(opened), "verified": True}
+        return {"url": raw_url, "opened": bool(opened), "verified": bool(opened)}
 
     def _handle_browser_automate(self, params: dict[str, Any]) -> dict[str, Any]:
         op = str(params.get("operation") or params.get("op") or "").strip().lower()

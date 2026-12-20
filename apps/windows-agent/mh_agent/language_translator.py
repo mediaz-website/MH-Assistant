@@ -213,6 +213,7 @@ def format_human_reply(
     files_created: list[str] | None = None,
     error: str = "",
     clarification_question: str = "",
+    verified: bool | None = None,
 ) -> str:
     """Produce a warm, non-technical human-style response matching the user's language and tone."""
     st = (status or "").strip().lower()
@@ -226,18 +227,41 @@ def format_human_reply(
             return f"Ek chhoti si baat confirm karni thi: {clarification_question}"
         return clarification_question
 
+    if verified is False and st in {"verified", "completed", "complete"}:
+        reason = (error or summary or "Output verification did not pass.").strip()
+        if len(reason) > 220:
+            reason = reason[:220].rstrip() + "..."
+        if style == "hindi":
+            return f"काम पूरा verify नहीं हो पाया — कृपया जाँच करें: {reason}"
+        if style == "hinglish":
+            return f"Kaam poora verify nahi ho paya — kripya check karein: {reason}"
+        return f"I could not verify that this task completed cleanly: {reason}"
+
     if st in {"verified", "completed", "complete"}:
         # Preserve real substantive answers (never overwrite Q&A / strategy replies with a generic sentence)
         clean_sum = (summary or "").strip()
         if not files and clean_sum and clean_sum.lower() not in {"done", "completed", "verified", "ok"} and len(clean_sum) > 16:
             return clean_sum
+        is_truly_verified = (st == "verified" and verified is not False) or (verified is True)
         if style == "hindi":
-            base = "हो गया! मैंने आपका काम पूरा कर दिया है और सभी फ़ाइलें जाँच ली हैं।"
+            base = (
+                "हो गया! मैंने आपका काम पूरा कर दिया है और सभी फ़ाइलें जाँच ली हैं।"
+                if is_truly_verified
+                else "काम पूरा करने की कोशिश हो गई है, लेकिन अंतिम जाँच अभी बाकी है — कृपया परिणाम देख लें।"
+            )
             return f"{base}\nतैयार फ़ाइलें: {short_names}" if short_names else base
         if style == "hinglish":
-            base = "Ho gaya! Maine aapka kaam complete karke verify bhi kar diya hai."
+            base = (
+                "Ho gaya! Maine aapka kaam complete karke verify bhi kar diya hai."
+                if is_truly_verified
+                else "Kaam run ho gaya hai, lekin abhi final verify nahi hua — please result check kar lein."
+            )
             return f"{base}\nReady files: {short_names}" if short_names else base
-        base = "All done! I've completed your request and verified the outputs."
+        base = (
+            "All done! I've completed your request and verified the outputs."
+            if is_truly_verified
+            else "The task finished running, but final output verification is still pending — please check the result."
+        )
         return f"{base}\nCreated files: {short_names}" if short_names else base
 
     # Partial / Failed — explain honestly in plain human language without raw stack/jargon

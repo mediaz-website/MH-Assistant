@@ -316,6 +316,7 @@ class CentralAgenticController:
                 summary=ctx.error or (ctx.plan.spoken_reply if ctx.plan else "Done"),
                 files_created=created_local,
                 error=ctx.error,
+                verified=bool(ok),
             )
             used_sp = [sel_agent] if (sel_agent and sel_agent.lower() != "auto") else ["ComputerOperatorAgent"]
             self._persist_decision(
@@ -366,6 +367,7 @@ class CentralAgenticController:
                 files_created=created_files,
                 error="" if deliv.verified else deliv.summary,
                 clarification_question=deliv.clarification_question,
+                verified=bool(deliv.verified),
             )
             self._persist_decision(
                 task_id=deliv.task_id,
@@ -498,6 +500,7 @@ class CentralAgenticController:
                     style=tr.style,
                     status="verified" if deliv.verified else deliv.status,
                     summary=deliv.summary,
+                    verified=bool(deliv.verified),
                 )
             )
             self._persist_decision(
@@ -538,6 +541,7 @@ class CentralAgenticController:
             status="verified" if ok else ctx.state.value,
             summary=ctx.error or "Done",
             error=ctx.error,
+            verified=bool(ok),
         )
         self._persist_decision(
             task_id=ctx.task_id,
