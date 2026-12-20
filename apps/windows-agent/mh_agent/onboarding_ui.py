@@ -290,42 +290,45 @@ class FullScreen3DRobotSplash(QDialog):
 
         root = QVBoxLayout(self)
         root.setContentsMargins(40, 32, 40, 40)
-        root.setSpacing(12)
+        root.setSpacing(6)
+        root.addStretch(1)
 
         from .robot_widget import Robot3DWidget
 
-        self.canvas = Robot3DWidget(compact=False, dance=False, splash_blink=True, parent=self)
-        root.addWidget(self.canvas, 1)
+        self.canvas = Robot3DWidget(compact=True, dance=False, splash_blink=True, parent=self)
+        self.canvas.setFixedSize(200, 200)
+        root.addWidget(self.canvas, 0, Qt.AlignmentFlag.AlignCenter)
 
         ready_lbl = QLabel("Ready to assist")
         ready_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        ready_lbl.setStyleSheet("color: #94A3B8; font-size: 9px; font-weight: 500; background: transparent;")
+        ready_lbl.setStyleSheet("color: #94A3B8; font-size: 8px; font-weight: 500; background: transparent;")
         root.addWidget(ready_lbl)
 
         title = QLabel("MH ASSISTANT")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        title.setFont(QFont("Segoe UI", 11, QFont.Weight.DemiBold))
-        title.setStyleSheet("color: #E2E8F0; letter-spacing: 3px; background: transparent;")
+        title.setFont(QFont("Segoe UI", 10, QFont.Weight.DemiBold))
+        title.setStyleSheet("color: #E2E8F0; letter-spacing: 2px; background: transparent;")
         root.addWidget(title)
 
         sub = QLabel("Loading...")
         sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        sub.setStyleSheet("color: #64748B; font-size: 9px; font-weight: 500; background: transparent;")
+        sub.setStyleSheet("color: #64748B; font-size: 8px; font-weight: 500; background: transparent;")
         root.addWidget(sub)
 
         bar_row = QHBoxLayout()
         bar_row.addStretch(1)
         self.progress_bar = QProgressBar()
-        self.progress_bar.setFixedWidth(360)
+        self.progress_bar.setFixedWidth(200)
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setTextVisible(False)
         self.progress_bar.setStyleSheet(
-            "QProgressBar { background:#16161D; border:1px solid #2563EB; border-radius:6px; height:8px; }"
-            "QProgressBar::chunk { background:#38BDF8; border-radius:5px; }"
+            "QProgressBar { background:#16161D; border:1px solid #2563EB; border-radius:4px; height:5px; }"
+            "QProgressBar::chunk { background:#38BDF8; border-radius:3px; }"
         )
         bar_row.addWidget(self.progress_bar)
         bar_row.addStretch(1)
         root.addLayout(bar_row)
+        root.addStretch(1)
 
         self._prog_timer = QTimer(self)
         self._prog_timer.timeout.connect(self._advance)

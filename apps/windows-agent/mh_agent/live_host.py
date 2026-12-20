@@ -1414,17 +1414,25 @@ def build_live_host_app(
         return req.model_dump(mode="json")
 
     def _find_apk_path() -> Path | None:
-        candidates = [
+        release_candidates = [
             Path(r"C:\Antigravity projects\mh-computer-assistant\apps\android\build\app\outputs\flutter-apk\app-release.apk"),
+            Path(r"C:\Antigravity projects\mh-computer-assistant\dist\MH-Computer-Assistant-Android.apk"),
             Path(r"C:\Antigravity projects\mh-computer-assistant\release\MH-Computer-Assistant-v1.0.0\Android\MH-Computer-Assistant-Android.apk"),
+        ]
+        if getattr(sys, "frozen", False):
+            release_candidates.insert(0, Path(sys.executable).parent / "MH-Computer-Assistant-Android.apk")
+        existing_release = [p for p in release_candidates if p.exists() and p.is_file()]
+        if existing_release:
+            return max(existing_release, key=lambda p: p.stat().st_mtime)
+        debug_candidates = [
             Path(r"C:\Antigravity projects\mh-computer-assistant\apps\android\build\app\outputs\flutter-apk\app-debug.apk"),
         ]
         if getattr(sys, "frozen", False):
-            candidates.insert(0, Path(sys.executable).parent / "MH-Computer-Assistant-debug.apk")
-        existing = [p for p in candidates if p.exists() and p.is_file()]
-        if not existing:
+            debug_candidates.insert(0, Path(sys.executable).parent / "MH-Computer-Assistant-debug.apk")
+        existing_debug = [p for p in debug_candidates if p.exists() and p.is_file()]
+        if not existing_debug:
             return None
-        return max(existing, key=lambda p: p.stat().st_mtime)
+        return max(existing_debug, key=lambda p: p.stat().st_mtime)
 
     @app.get("/api/app-version")
     async def app_version() -> dict[str, object]:
@@ -1435,18 +1443,24 @@ def build_live_host_app(
             "version": APP_VERSION,
             "available": apk is not None,
             "size_bytes": apk.stat().st_size if apk else 0,
-            "apk_path": "/api/app-update.apk",
+            "apk_path": f"/api/app-update.apk?v={APP_VERSION}",
         }
 
     @app.get("/api/app-update.apk")
     async def app_update_apk() -> FileResponse:
+        from .config import APP_VERSION
+
         apk = _find_apk_path()
         if apk is None:
             raise HTTPException(status_code=404, detail="APK update file not found on host.")
         return FileResponse(
             path=str(apk),
             media_type="application/vnd.android.package-archive",
-            filename="MH-Computer-Assistant-Android.apk",
+            filename=f"MH-Assistant-v{APP_VERSION}.apk",
+            headers={
+                "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+                "Pragma": "no-cache",
+            },
         )
 
     def _find_desktop_exe_path() -> Path | None:

@@ -4268,15 +4268,15 @@ class MobileInstallDialog(QDialog):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Install MH Assistant Mobile App")
+        self.setWindowTitle(f"Install MH Assistant Mobile App (v{APP_VERSION})")
         self.resize(440, 500)
-        self._apk_url = f"http://{get_lan_ip()}:8765/api/app-update.apk"
+        self._apk_url = f"http://{get_lan_ip()}:8765/api/app-update.apk?v={APP_VERSION}"
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(20, 18, 20, 18)
         lay.setSpacing(12)
 
-        hdr = QLabel("📱 Install Latest Mobile App")
+        hdr = QLabel(f"📱 Install Latest Mobile App (v{APP_VERSION})")
         hdr.setAlignment(Qt.AlignmentFlag.AlignCenter)
         hdr.setStyleSheet("font-size: 16px; font-weight: 800;")
         lay.addWidget(hdr)

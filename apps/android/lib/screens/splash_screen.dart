@@ -63,44 +63,44 @@ class _MhSplashScreenState extends State<MhSplashScreen>
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const MhRobot3D(size: 196, state: 'idle'),
-                      const SizedBox(height: 6),
+                      const MhRobot3D(size: 112, state: 'idle'),
+                      const SizedBox(height: 4),
                       const Text(
                         'Ready to assist',
                         style: TextStyle(
-                          fontSize: 9,
+                          fontSize: 8.5,
                           fontWeight: FontWeight.w500,
                           color: MhTheme.mutedGrey,
-                          letterSpacing: 0.4,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      const Text(
-                        'MH ASSISTANT',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: 2.0,
-                          color: Colors.white70,
+                          letterSpacing: 0.3,
                         ),
                       ),
                       const SizedBox(height: 4),
                       const Text(
+                        'MH ASSISTANT',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 1.6,
+                          color: Colors.white70,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      const Text(
                         'Loading...',
                         style: TextStyle(
-                          fontSize: 9,
+                          fontSize: 8.5,
                           fontWeight: FontWeight.w500,
                           color: MhTheme.mutedGrey,
                         ),
                       ),
-                      const SizedBox(height: 24),
+                      const SizedBox(height: 14),
                       SizedBox(
-                        width: 170,
+                        width: 110,
                         child: ClipRRect(
-                          borderRadius: BorderRadius.circular(4),
+                          borderRadius: BorderRadius.circular(3),
                           child: LinearProgressIndicator(
                             value: _ctrl.value,
-                            minHeight: 4,
+                            minHeight: 3,
                             backgroundColor: MhTheme.elevatedCharcoal,
                             valueColor: const AlwaysStoppedAnimation<Color>(MhTheme.electricBlue),
                           ),
