@@ -308,7 +308,7 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
             width: 340,
             height: 280,
             child: hist.isEmpty
-                ? const Center(child: Text('Koi pairing history nahi mili.'))
+                ? const Center(child: Text('No pairing history found.'))
                 : ListView.builder(
                     itemCount: hist.length,
                     itemBuilder: (_, i) {

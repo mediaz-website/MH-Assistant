@@ -1301,20 +1301,24 @@ def build_live_host_app(
         _require_local_host_or_auth(request, x_mh_device_id, authorization)
         device_id = str(body.get("device_id") or "").strip()
         approved = bool(body.get("approved", False))
+        mode = str(body.get("mode") or "keep_connected").strip().lower()
+        ttl_days = 1 if mode == "allow_once" else 3650
         if not device_id:
             raise HTTPException(status_code=400, detail="device_id is required.")
         if pairing.is_blocked(device_id):
             raise HTTPException(status_code=403, detail="Device is blocked.")
-        raw_token = pairing.confirm_pairing(device_id, approved=approved)
+        raw_token = pairing.confirm_pairing(device_id, approved=approved, credential_ttl_days=ttl_days)
         if not approved:
             service.audit.log("pairing_rejected", peer_id=device_id)
             return {"ok": False, "status": "rejected", "device_id": device_id}
         if raw_token is None:
             raise HTTPException(status_code=404, detail="No pending pairing request for this device_id.")
-        service.audit.log("pairing_confirmed", peer_id=device_id)
+        service.audit.log("pairing_confirmed", peer_id=device_id, mode=mode)
         return {
             "ok": True,
             "status": "paired",
+            "mode": mode,
+            "ttl_days": ttl_days,
             "host_id": pairing.host_id,
             "host_name": pairing.host_name,
             "relay_url": pairing.relay_url,

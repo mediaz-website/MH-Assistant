@@ -4322,7 +4322,7 @@ class MobileInstallDialog(QDialog):
         hdr.setStyleSheet("font-size: 16px; font-weight: 800;")
         lay.addWidget(hdr)
 
-        sub = QLabel("Phone ke camera se QR scan karein — app download & install ho jayega:")
+        sub = QLabel("Scan the QR code with your phone camera to download and install the latest app:")
         sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
         sub.setWordWrap(True)
         sub.setObjectName("MutedLabel")
@@ -4405,7 +4405,7 @@ class MobileInstallDialog(QDialog):
     def _copy_link(self) -> None:
         QApplication.clipboard().setText(self._apk_url)
         self.copy_btn.setText("✓ Copied")
-        self._status_lbl.setText("APK link clipboard me copy ho gaya!")
+        self._status_lbl.setText("APK link copied to clipboard!")
 
     def _download_on_laptop(self) -> None:
         import shutil

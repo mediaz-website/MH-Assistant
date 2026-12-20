@@ -577,15 +577,19 @@ class PairingHistoryDialog(QDialog):
         layout.addWidget(self.pending_list)
 
         pend_row = QHBoxLayout()
-        approve_btn = QPushButton("Approve Selected Device")
-        approve_btn.setStyleSheet("background: #059669; color: #FFFFFF; border-radius: 8px; padding: 7px 14px; font-weight: 700;")
-        approve_btn.clicked.connect(self._approve_pending)
-        reject_btn = QPushButton("Reject Selected")
+        allow_once_btn = QPushButton("Allow Once (24h)")
+        allow_once_btn.setStyleSheet("background: #2563EB; color: #FFFFFF; border-radius: 8px; padding: 7px 14px; font-weight: 700;")
+        allow_once_btn.clicked.connect(lambda: self._approve_pending(mode="allow_once"))
+        keep_conn_btn = QPushButton("Keep Connected")
+        keep_conn_btn.setStyleSheet("background: #059669; color: #FFFFFF; border-radius: 8px; padding: 7px 14px; font-weight: 700;")
+        keep_conn_btn.clicked.connect(lambda: self._approve_pending(mode="keep_connected"))
+        reject_btn = QPushButton("Reject")
         reject_btn.setStyleSheet("background: #DC2626; color: #FFFFFF; border-radius: 8px; padding: 7px 14px; font-weight: 700;")
         reject_btn.clicked.connect(self._reject_pending)
         self.approval_status_lbl = QLabel("")
         self.approval_status_lbl.setStyleSheet("color: #94A3B8; font-size: 12px;")
-        pend_row.addWidget(approve_btn)
+        pend_row.addWidget(allow_once_btn)
+        pend_row.addWidget(keep_conn_btn)
         pend_row.addWidget(reject_btn)
         pend_row.addWidget(self.approval_status_lbl, 1)
         layout.addLayout(pend_row)
@@ -602,10 +606,10 @@ class PairingHistoryDialog(QDialog):
         layout.addWidget(self.list_widget, 1)
 
         row = QHBoxLayout()
-        reconnect_btn = QPushButton("Reconnect")
+        reconnect_btn = QPushButton("Always Connected")
         reconnect_btn.setStyleSheet("background: #059669; color: #FFFFFF; border-radius: 8px; padding: 7px 14px; font-weight: 700;")
         reconnect_btn.clicked.connect(self._reconnect)
-        unpair_btn = QPushButton("Unpair")
+        unpair_btn = QPushButton("Remove Access")
         unpair_btn.clicked.connect(self._unpair)
         delete_btn = QPushButton("Delete")
         delete_btn.setStyleSheet("background: #DC2626; color: #FFFFFF; border-radius: 8px; padding: 7px 14px; font-weight: 700;")
@@ -656,14 +660,16 @@ class PairingHistoryDialog(QDialog):
             return None
         return self._pending_ids[row]
 
-    def _approve_pending(self) -> None:
+    def _approve_pending(self, mode: str = "keep_connected") -> None:
         did = self._selected_pending_id()
         if not did or self.pairing is None:
             self.approval_status_lbl.setText("Select a pending device first.")
             return
-        tok = self.pairing.confirm_pairing(did, approved=True)
+        ttl_days = 1 if mode == "allow_once" else 3650
+        tok = self.pairing.confirm_pairing(did, approved=True, credential_ttl_days=ttl_days)
         if tok:
-            self.approval_status_lbl.setText("Approved! Device credential issued securely.")
+            msg = "Allowed once (24h session)." if mode == "allow_once" else "Approved! Device set to Keep Connected."
+            self.approval_status_lbl.setText(msg)
             self.approval_status_lbl.setStyleSheet("color: #34D399; font-size: 12px; font-weight: 600;")
         else:
             self.approval_status_lbl.setText("Request expired, already processed, or blocked.")
