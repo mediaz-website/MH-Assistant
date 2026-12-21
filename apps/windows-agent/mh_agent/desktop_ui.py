@@ -4376,7 +4376,7 @@ class MobileInstallDialog(QDialog):
         link_row.addWidget(self.copy_btn)
         lay.addLayout(link_row)
 
-        self._status_lbl = QLabel("Link par click karke APK laptop par bhi download kar sakte hain.")
+        self._status_lbl = QLabel("Scan the QR with your phone camera, or click the link to download on this laptop.")
         self._status_lbl.setWordWrap(True)
         self._status_lbl.setObjectName("MutedLabel")
         self._status_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -4396,11 +4396,17 @@ class MobileInstallDialog(QDialog):
     @staticmethod
     def _find_local_apk() -> Path | None:
         candidates = [
-            Path(r"C:\Antigravity projects\mh-computer-assistant\apps\android\build\outputs\flutter-apk\app-release.apk"),
+            Path(r"C:\Antigravity projects\mh-computer-assistant\apps\android\build\app\outputs\flutter-apk\app-release.apk"),
+            Path(r"C:\Antigravity projects\mh-computer-assistant\dist\MH-Computer-Assistant-Android.apk"),
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "MH-Assistant" / "MH-Computer-Assistant-Android.apk",
             Path(r"C:\Antigravity projects\mh-computer-assistant\release\MH-Computer-Assistant-v1.0.0\Android\MH-Computer-Assistant-Android.apk"),
-            Path(r"C:\Antigravity projects\mh-computer-assistant\apps\android\build\outputs\flutter-apk\app-debug.apk"),
         ]
-        return next((p for p in candidates if p.exists()), None)
+        if getattr(sys, "frozen", False):
+            candidates.insert(0, Path(sys.executable).parent / "MH-Computer-Assistant-Android.apk")
+        existing = [p for p in candidates if p.exists() and p.is_file()]
+        if not existing:
+            return None
+        return max(existing, key=lambda p: p.stat().st_mtime)
 
     def _copy_link(self) -> None:
         QApplication.clipboard().setText(self._apk_url)
@@ -4421,7 +4427,7 @@ class MobileInstallDialog(QDialog):
             else:
                 urllib.request.urlretrieve(self._apk_url, str(dest))
             self._status_lbl.setText(f"✓ Downloaded to: {dest}")
-            QMessageBox.information(self, "APK Downloaded", f"Latest APK laptop par download ho gaya:\n{dest}")
+            QMessageBox.information(self, "APK Downloaded", f"Latest APK (v{APP_VERSION}) downloaded to:\n{dest}")
         except Exception as exc:
             self._status_lbl.setText(f"Download failed: {exc}")
 
