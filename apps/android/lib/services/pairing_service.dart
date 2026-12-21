@@ -78,6 +78,8 @@ class PairingService {
     return null;
   }
 
+  static const String cloudflarePairingBase = 'https://relay.mediazhub.com';
+
   Future<PairingResult> submitPairingRequest({
     required String relayUrl,
     required String deviceId,
@@ -85,85 +87,99 @@ class PairingService {
     required String pairingCode,
     required String requestNonce,
   }) async {
-    final base = relayUrlToHttpBase(relayUrl);
-    final uri = Uri.parse('$base/api/pairing/request');
-    try {
-      final resp = await _client
-          .post(
-            uri,
-            headers: const {'Content-Type': 'application/json'},
-            body: jsonEncode({
-              'device_id': deviceId,
-              'device_name': deviceName,
-              'pairing_code': pairingCode.trim().toUpperCase(),
-              'request_nonce': requestNonce,
-            }),
-          )
-          .timeout(const Duration(seconds: 10));
+    final candidates = <String>[relayUrlToHttpBase(relayUrl)];
+    if (!candidates.contains(cloudflarePairingBase)) {
+      candidates.add(cloudflarePairingBase);
+    }
 
-      final map = _tryDecode(resp.body);
-      if (resp.statusCode == 200 && map['ok'] == true) {
-        final st = (map['status'] as String?) ?? 'awaiting_approval';
-        final tok = ((map['token'] as String?) ?? '').trim();
-        if (st == 'approved' && tok.isNotEmpty && !tok.startsWith('paired-')) {
+    PairingResult? lastFailure;
+    for (final base in candidates) {
+      final uri = Uri.parse('$base/api/pairing/request');
+      try {
+        final resp = await _client
+            .post(
+              uri,
+              headers: const {'Content-Type': 'application/json'},
+              body: jsonEncode({
+                'device_id': deviceId,
+                'device_name': deviceName,
+                'pairing_code': pairingCode.trim().toUpperCase(),
+                'request_nonce': requestNonce,
+              }),
+            )
+            .timeout(const Duration(seconds: 4));
+
+        final map = _tryDecode(resp.body);
+        if (resp.statusCode == 200 && map['ok'] == true) {
+          final st = (map['status'] as String?) ?? 'awaiting_approval';
+          final tok = ((map['token'] as String?) ?? '').trim();
+          if (st == 'approved' && tok.isNotEmpty && !tok.startsWith('paired-')) {
+            return PairingResult(
+              ok: true,
+              status: 'approved',
+              message: 'Paired! Connecting...',
+              token: tok,
+              hostId: map['host_id'] as String?,
+              hostName: map['host_name'] as String?,
+              relayUrl: map['relay_url'] as String?,
+            );
+          }
           return PairingResult(
             ok: true,
-            status: 'approved',
-            message: 'Approved automatically! Connecting...',
-            token: tok,
+            status: st,
+            message: 'Pairing request sent. Please approve this device on your Windows PC.',
             hostId: map['host_id'] as String?,
             hostName: map['host_name'] as String?,
             relayUrl: map['relay_url'] as String?,
           );
         }
-        return PairingResult(
-          ok: true,
-          status: st,
-          message: 'Pairing request sent. Please approve this device on your Windows PC.',
-          hostId: map['host_id'] as String?,
-          hostName: map['host_name'] as String?,
-          relayUrl: map['relay_url'] as String?,
-        );
-      }
-      if (resp.statusCode == 403) {
-        return const PairingResult(
+        if (resp.statusCode == 403) {
+          return const PairingResult(
+            ok: false,
+            status: 'blocked',
+            message: 'This device is blocked on the Windows PC.',
+          );
+        }
+        if (resp.statusCode == 429) {
+          return const PairingResult(
+            ok: false,
+            status: 'rate_limited',
+            message: 'Too many pairing attempts. Please wait a minute and try again.',
+          );
+        }
+        if (resp.statusCode == 401) {
+          lastFailure = const PairingResult(
+            ok: false,
+            status: 'invalid_code',
+            message: 'Invalid, expired, or offline pairing code.',
+          );
+          continue;
+        }
+        lastFailure = PairingResult(
           ok: false,
-          status: 'blocked',
-          message: 'This device is blocked on the Windows PC.',
+          status: 'error',
+          message: (map['detail'] as String?) ?? 'Pairing request failed (HTTP ${resp.statusCode}).',
         );
-      }
-      if (resp.statusCode == 429) {
-        return const PairingResult(
+      } on TimeoutException {
+        lastFailure = const PairingResult(
           ok: false,
-          status: 'rate_limited',
-          message: 'Too many pairing attempts. Please wait a minute and try again.',
+          status: 'timeout',
+          message: 'Host unavailable — timed out connecting to Windows PC.',
         );
-      }
-      if (resp.statusCode == 401) {
-        return const PairingResult(
+      } catch (_) {
+        lastFailure = const PairingResult(
           ok: false,
-          status: 'invalid_code',
-          message: 'Invalid, expired, or already-used pairing code.',
+          status: 'network_error',
+          message: 'Network unavailable — could not reach the Windows PC.',
         );
       }
-      return PairingResult(
-        ok: false,
-        status: 'error',
-        message: (map['detail'] as String?) ?? 'Pairing request failed (HTTP ${resp.statusCode}).',
-      );
-    } on TimeoutException {
-      return const PairingResult(
-        ok: false,
-        status: 'timeout',
-        message: 'Host unavailable — timed out connecting to Windows PC.',
-      );
-    } catch (_) {
-      return const PairingResult(
-        ok: false,
-        status: 'network_error',
-        message: 'Network unavailable — could not reach the Windows PC.',
-      );
     }
+    return lastFailure ??
+        const PairingResult(
+          ok: false,
+          status: 'network_error',
+          message: 'Could not reach Windows PC or Cloudflare Relay.',
+        );
   }
 
   Future<PairingResult> checkPairingStatus({

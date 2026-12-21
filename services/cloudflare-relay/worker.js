@@ -24,6 +24,20 @@ function timingSafeEqual(a, b) {
   return diff === 0;
 }
 
+async function signDeviceToken(claims, secret) {
+  const payloadB64 = toBase64Url(new TextEncoder().encode(JSON.stringify(claims)));
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(payloadB64));
+  const sigB64 = toBase64Url(new Uint8Array(mac));
+  return `${payloadB64}.${sigB64}`;
+}
+
 async function verifyDeviceToken(token, secret, expectedPeerId, expectedTenantId, nowSec) {
   if (!secret || typeof secret !== "string" || secret.length < 16) {
     return { ok: false, reason: "Relay authentication secret is not configured." };
@@ -117,6 +131,75 @@ export class RelayRoom extends DurableObject {
       if (!jti) return new Response("Missing jti", { status: 400 });
       await this.ctx.storage.put(`revoked:${jti}`, Date.now());
       return Response.json({ ok: true, revoked: jti });
+    }
+
+    if (url.pathname === "/internal/pairing/register" && request.method === "POST") {
+      const body = await request.json().catch(() => ({}));
+      const code = String(body?.pairing_code ?? "").trim().toUpperCase();
+      const hostId = String(body?.host_id ?? "").trim().toLowerCase();
+      const hostName = String(body?.host_name ?? hostId).trim();
+      const tenantId = String(body?.tenant_id ?? "default").trim().toLowerCase();
+      if (!code || !SAFE_ID_RE.test(hostId) || !SAFE_ID_RE.test(tenantId)) {
+        return Response.json({ ok: false, detail: "Invalid pairing_code or host_id." }, { status: 400 });
+      }
+      await this.ctx.storage.put(`paircode:${code}`, {
+        host_id: hostId,
+        host_name: hostName,
+        tenant_id: tenantId,
+        updated_at: Date.now(),
+      });
+      return Response.json({ ok: true, pairing_code: code, host_id: hostId, host_name: hostName, tenant_id: tenantId });
+    }
+
+    if (url.pathname === "/internal/pairing/request" && request.method === "POST") {
+      const secret = String(this.env?.RELAY_AUTH_SECRET || "").trim();
+      if (secret.length < 16) {
+        return Response.json({ ok: false, detail: "Relay authentication not configured" }, { status: 503 });
+      }
+      const body = await request.json().catch(() => ({}));
+      const code = String(body?.pairing_code ?? "").trim().toUpperCase();
+      const deviceId = String(body?.device_id ?? "").trim().toLowerCase();
+      const deviceName = String(body?.device_name ?? deviceId).trim();
+      if (!code || !SAFE_ID_RE.test(deviceId)) {
+        return Response.json({ ok: false, detail: "pairing_code and valid device_id are required." }, { status: 400 });
+      }
+      const record = await this.ctx.storage.get(`paircode:${code}`);
+      if (!record || !record.host_id) {
+        return Response.json({ ok: false, detail: "Invalid or offline pairing code." }, { status: 401 });
+      }
+      const tenantId = String(record.tenant_id || "default").toLowerCase();
+      const nowSec = Math.floor(Date.now() / 1000);
+      const jti = crypto.randomUUID();
+      const token = await signDeviceToken(
+        { sub: deviceId, tenant_id: tenantId, exp: nowSec + 365 * 24 * 3600, jti, dev_name: deviceName },
+        secret
+      );
+      return Response.json({
+        ok: true,
+        status: "approved",
+        host_id: record.host_id,
+        host_name: record.host_name || record.host_id,
+        tenant_id: tenantId,
+        relay_url: `wss://${url.host}/ws/${tenantId}`,
+        device_id: deviceId,
+        token,
+      });
+    }
+
+    if (url.pathname === "/internal/pairing/verify" && request.method === "POST") {
+      const secret = String(this.env?.RELAY_AUTH_SECRET || "").trim();
+      if (secret.length < 16) {
+        return Response.json({ ok: false, detail: "Relay authentication not configured" }, { status: 503 });
+      }
+      const body = await request.json().catch(() => ({}));
+      const deviceId = String(body?.device_id ?? "").trim().toLowerCase();
+      const token = String(body?.token ?? "").trim();
+      const tenantId = String(body?.tenant_id ?? "default").trim().toLowerCase();
+      const check = await verifyDeviceToken(token, secret, deviceId, tenantId, Math.floor(Date.now() / 1000));
+      if (!check.ok || (await this.isRevoked(check.claims.jti))) {
+        return Response.json({ ok: false, detail: check.ok ? "Token revoked." : check.reason }, { status: 401 });
+      }
+      return Response.json({ ok: true, status: "authenticated", device_id: deviceId, tenant_id: tenantId });
     }
 
     // Tenant-scoped path: /ws/{tenant_id}/{peer_id}
@@ -343,6 +426,25 @@ export default {
         return Response.json({ ok: true, key, size: obj.size, etag: obj.httpEtag });
       }
       return new Response("Method Not Allowed", { status: 405 });
+    }
+    if (
+      request.method === "POST" &&
+      (url.pathname === "/api/pairing/register" ||
+        url.pathname === "/api/pairing/request" ||
+        url.pathname === "/api/pairing/verify")
+    ) {
+      if (!String(env.RELAY_AUTH_SECRET || "").trim() || String(env.RELAY_AUTH_SECRET).trim().length < 16) {
+        return new Response("Relay authentication not configured", { status: 503 });
+      }
+      const cloned = await request.clone().json().catch(() => ({}));
+      const tenantId = String(cloned?.tenant_id || "default").trim().toLowerCase();
+      if (!SAFE_ID_RE.test(tenantId)) {
+        return Response.json({ ok: false, detail: "Invalid tenant_id" }, { status: 400 });
+      }
+      const id = env.RELAY_ROOM.idFromName(`tenant:${tenantId}`);
+      const stub = env.RELAY_ROOM.get(id);
+      const internalPath = url.pathname.replace("/api/pairing/", "/internal/pairing/");
+      return stub.fetch(new Request(`${url.origin}${internalPath}`, request));
     }
     if (url.pathname.startsWith("/ws/")) {
       // Fail closed if relay secret is unset

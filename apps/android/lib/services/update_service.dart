@@ -10,7 +10,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 /// Downloads the latest APK with streaming % progress, validates it, and launches installer.
 class AppUpdateService {
-  static const String appVersion = '2.40';
+  static const String appVersion = '2.41';
   static const String defaultRelayUrl = 'wss://relay.mediazhub.com';
   static const String cloudflareHttpBase = 'https://relay.mediazhub.com';
   static const String githubLatestReleaseApi =
