@@ -10,7 +10,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 /// Downloads the latest APK with streaming % progress, validates it, and launches installer.
 class AppUpdateService {
-  static const String appVersion = '2.39';
+  static const String appVersion = '2.40';
   static const String defaultRelayUrl = 'wss://relay.mediazhub.com';
   static const String cloudflareHttpBase = 'https://relay.mediazhub.com';
   static const String githubLatestReleaseApi =
@@ -35,15 +35,20 @@ class AppUpdateService {
     return false;
   }
 
-  /// Check Cloudflare first, then LAN host, without throwing when already up to date.
+  /// Check LAN host first (when provided), then Cloudflare R2, then GitHub Releases.
+  /// NEVER claim "Already up to date" unless a server actually returned a valid published APK version.
   static Future<Map<String, dynamic>> checkForUpdate({String? hostUrl}) async {
-    final candidates = <String>[cloudflareHttpBase];
+    final candidates = <String>[];
     if (hostUrl != null && hostUrl.trim().isNotEmpty) {
       final base = relayToHttpBase(hostUrl);
-      if (!candidates.contains(base)) candidates.add(base);
+      candidates.add(base);
     }
-    String latestSeenVersion = appVersion;
+    if (!candidates.contains(cloudflareHttpBase)) {
+      candidates.add(cloudflareHttpBase);
+    }
+    String latestSeenVersion = '';
     bool anyReachable = false;
+    bool sawValidPublishedApk = false;
     for (final base in candidates) {
       try {
         final resp = await http
@@ -53,88 +58,102 @@ class AppUpdateService {
           anyReachable = true;
           final data = jsonDecode(resp.body) as Map<String, dynamic>;
           final avail = data['available'] == true;
-          final remoteVer = (data['version'] ?? '').toString();
-          if (remoteVer.isNotEmpty) latestSeenVersion = remoteVer;
-          if (avail && remoteVer.isNotEmpty && isNewerVersion(remoteVer, appVersion)) {
-            final apkUrl = (data['apk_url'] ?? '$base/api/app-update.apk').toString();
+          final remoteVer = (data['version'] ?? '').toString().trim();
+          if (avail && remoteVer.isNotEmpty) {
+            sawValidPublishedApk = true;
+            if (latestSeenVersion.isEmpty || isNewerVersion(remoteVer, latestSeenVersion)) {
+              latestSeenVersion = remoteVer;
+            }
+            if (isNewerVersion(remoteVer, appVersion)) {
+              final rawPath = (data['apk_url'] ?? data['apk_path'] ?? '/api/app-update.apk').toString();
+              final apkUrl = rawPath.startsWith('http') ? rawPath : '$base$rawPath';
+              return {
+                'updateAvailable': true,
+                'reachable': true,
+                'remoteVersion': remoteVer,
+                'apkUrl': apkUrl,
+                'message': 'New update available: v$remoteVer',
+              };
+            }
+          }
+        }
+      } catch (_) {}
+    }
+    // Fallback: check GitHub latest release for a downloadable APK asset
+    try {
+      final ghResp = await http
+          .get(
+            Uri.parse(githubLatestReleaseApi),
+            headers: const {'Accept': 'application/vnd.github+json'},
+          )
+          .timeout(const Duration(seconds: 6));
+      if (ghResp.statusCode == 200) {
+        anyReachable = true;
+        final gh = jsonDecode(ghResp.body) as Map<String, dynamic>;
+        final tag = (gh['tag_name'] ?? '').toString().replaceFirst(RegExp(r'^[vV]'), '').trim();
+        final assets = (gh['assets'] as List<dynamic>?) ?? const [];
+        String apkUrl = '';
+        for (final a in assets) {
+          if (a is Map && (a['name'] ?? '').toString().toLowerCase().endsWith('.apk')) {
+            apkUrl = (a['browser_download_url'] ?? '').toString();
+            break;
+          }
+        }
+        if (apkUrl.isNotEmpty && tag.isNotEmpty) {
+          sawValidPublishedApk = true;
+          if (latestSeenVersion.isEmpty || isNewerVersion(tag, latestSeenVersion)) {
+            latestSeenVersion = tag;
+          }
+          if (isNewerVersion(tag, appVersion)) {
+            return {
+              'updateAvailable': true,
+              'reachable': true,
+              'remoteVersion': tag,
+              'apkUrl': apkUrl,
+              'message': 'New GitHub update available: v$tag',
+            };
+          }
+        }
+      }
+    } catch (_) {}
+    // Fallback: query Cloudflare Relay update-hub for live host LAN URL + version
+    final hubInfo = await resolveUpdateInfoFromRelay();
+    if (hubInfo.isNotEmpty) {
+      anyReachable = true;
+      final remoteVer = (hubInfo['version'] ?? '').toString().trim();
+      final apkAvail = hubInfo['apk_available'] == true;
+      final apkUrl = (hubInfo['apk_url'] ?? '').toString();
+      final lanUrl = (hubInfo['lan_url'] ?? '').toString();
+      final resolvedUrl = apkUrl.isNotEmpty
+          ? apkUrl
+          : (lanUrl.isNotEmpty ? '${relayToHttpBase(lanUrl)}/api/app-update.apk' : '');
+      if (apkAvail && resolvedUrl.isNotEmpty && remoteVer.isNotEmpty) {
+        sawValidPublishedApk = true;
+        if (latestSeenVersion.isEmpty || isNewerVersion(remoteVer, latestSeenVersion)) {
+          latestSeenVersion = remoteVer;
+        }
+        if (isNewerVersion(remoteVer, appVersion)) {
           return {
             'updateAvailable': true,
             'reachable': true,
             'remoteVersion': remoteVer,
-            'apkUrl': apkUrl,
+            'apkUrl': resolvedUrl,
             'message': 'New update available: v$remoteVer',
           };
         }
       }
-    } catch (_) {}
-  }
-  // Fallback: check GitHub latest release for a downloadable APK asset
-  try {
-    final ghResp = await http
-        .get(
-          Uri.parse(githubLatestReleaseApi),
-          headers: const {'Accept': 'application/vnd.github+json'},
-        )
-        .timeout(const Duration(seconds: 6));
-    if (ghResp.statusCode == 200) {
-      anyReachable = true;
-      final gh = jsonDecode(ghResp.body) as Map<String, dynamic>;
-      final tag = (gh['tag_name'] ?? '').toString().replaceFirst(RegExp(r'^[vV]'), '');
-      final assets = (gh['assets'] as List<dynamic>?) ?? const [];
-      String apkUrl = '';
-      for (final a in assets) {
-        if (a is Map && (a['name'] ?? '').toString().toLowerCase().endsWith('.apk')) {
-          apkUrl = (a['browser_download_url'] ?? '').toString();
-          break;
-        }
-      }
-      if (tag.isNotEmpty) latestSeenVersion = tag;
-      if (apkUrl.isNotEmpty && tag.isNotEmpty && isNewerVersion(tag, appVersion)) {
-        return {
-          'updateAvailable': true,
-          'reachable': true,
-          'remoteVersion': tag,
-          'apkUrl': apkUrl,
-          'message': 'New GitHub update available: v$tag',
-        };
-      }
     }
-  } catch (_) {}
-  // Fallback: query Cloudflare Relay update-hub for live host LAN URL + version
-  final hubInfo = await resolveUpdateInfoFromRelay();
-  if (hubInfo.isNotEmpty) {
-    anyReachable = true;
-    final remoteVer = (hubInfo['version'] ?? '').toString();
-    final apkAvail = hubInfo['apk_available'] == true;
-    final apkUrl = (hubInfo['apk_url'] ?? '').toString();
-    final lanUrl = (hubInfo['lan_url'] ?? '').toString();
-    final resolvedUrl = apkUrl.isNotEmpty
-        ? apkUrl
-        : (lanUrl.isNotEmpty ? '${relayToHttpBase(lanUrl)}/api/app-update.apk' : '');
-    if (remoteVer.isNotEmpty) latestSeenVersion = remoteVer;
-    if (apkAvail &&
-        resolvedUrl.isNotEmpty &&
-        (remoteVer.isEmpty || isNewerVersion(remoteVer, appVersion))) {
-      return {
-        'updateAvailable': true,
-        'reachable': true,
-        'remoteVersion': remoteVer.isNotEmpty ? remoteVer : appVersion,
-        'apkUrl': resolvedUrl,
-        'message': remoteVer.isNotEmpty
-            ? 'New update available: v$remoteVer'
-            : 'New update available on PC host',
-      };
-    }
-  }
-  return {
-    'updateAvailable': false,
-    'reachable': anyReachable,
-    'remoteVersion': latestSeenVersion,
-    'apkUrl': '',
-    'message': anyReachable
-        ? 'Already Updated (v$appVersion)'
-        : 'Update server unreachable. Connect to PC or same Wi-Fi and try again.',
-  };
+    return {
+      'updateAvailable': false,
+      'reachable': anyReachable && sawValidPublishedApk,
+      'remoteVersion': sawValidPublishedApk ? latestSeenVersion : appVersion,
+      'apkUrl': '',
+      'message': sawValidPublishedApk
+          ? 'Already up to date (v$appVersion)'
+          : (anyReachable
+              ? 'No published APK found on update server (installed: v$appVersion). Connect to your Windows PC on the same Wi-Fi or install from Desktop.'
+              : 'Update server unreachable (installed: v$appVersion). Connect to PC or same Wi-Fi and try again.'),
+    };
   }
 
   static String relayToHttpBase(String relayUrl) {
