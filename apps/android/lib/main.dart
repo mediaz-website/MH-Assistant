@@ -187,16 +187,6 @@ class _MhComputerAssistantAppState extends State<MhComputerAssistantApp>
         payload.relayUrl.trim().isEmpty) {
       return;
     }
-    if (DateTime.now().toUtc().isAfter(payload.expiresAt.toUtc())) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Pairing link expired — generate a new QR on MH Assistant PC.'),
-          ),
-        );
-      }
-      return;
-    }
     // Launch unified PairingScreen with validated payload instead of fabricating a permanent paired-<code> token.
     if (mounted) {
       Navigator.of(context).push(

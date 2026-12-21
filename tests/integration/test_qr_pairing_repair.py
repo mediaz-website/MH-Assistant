@@ -24,6 +24,7 @@ def test_real_qr_pairing_endpoints_security_and_lifecycle(tmp_path: Path) -> Non
         public_relay_url="ws://127.0.0.1:8765",
     )
     app.state.auto_approve_qr = False
+    app.state.persistent_qr = False
     client = TestClient(app)
 
     # 1. Generate valid QR payload
@@ -94,9 +95,10 @@ def test_nonce_bound_pending_approval_idempotent_delivery_ack_and_refresh() -> N
         secret_backend=InMemorySecretBackend(),
     )
     app.state.auto_approve_qr = False
+    app.state.persistent_qr = False
     client = TestClient(app)
 
-    # 1. Refresh generates short-lived (<= 300s) QR payload
+    # 1. Refresh generates persistent/fixed (10-year TTL) QR payload
     r_ref = client.post("/api/pairing/code/refresh")
     assert r_ref.status_code == 200
     ref_data = r_ref.json()
@@ -104,7 +106,7 @@ def test_nonce_bound_pending_approval_idempotent_delivery_ack_and_refresh() -> N
     assert len(code) == 6
     exp = datetime.fromisoformat(ref_data["expires_at"])
     ttl = (exp - datetime.now(timezone.utc)).total_seconds()
-    assert 0 < ttl <= 305
+    assert ttl > 3600 * 24 * 365
 
     # 2. Android submits pairing request with CSPRNG request_nonce
     nonce = "nonce-secret-abc-123"
@@ -183,6 +185,7 @@ def test_real_relay_websocket_auth_ok_spoof_weak_token_and_revocation() -> None:
         public_relay_url="ws://127.0.0.1:8765",
     )
     app.state.auto_approve_qr = False
+    app.state.persistent_qr = False
     client = TestClient(app)
 
     # 1. Pair device through the complete secure handshake
@@ -287,16 +290,19 @@ def test_direct_qr_auto_approve_and_ws_auth_ok() -> None:
         assert resp["msg_type"] == "auth_ok"
         assert resp["payload"]["peer_id"] == "android-direct-1"
 
-    # Reused one-time code is still rejected
-    assert client.post(
+    # Persistent fixed QR stays valid across repeated scans (never expires)
+    r_reuse = client.post(
         "/api/pairing/request",
         json={
             "device_id": "android-direct-2",
-            "device_name": "Attacker",
+            "device_name": "Second Phone",
             "pairing_code": ref["pairing_code"],
             "request_nonce": "other",
         },
-    ).status_code == 401
+    )
+    assert r_reuse.status_code == 200
+    assert r_reuse.json()["status"] == "approved"
+    assert r_reuse.json()["token"] != token
 
     # Blocked device is still rejected
     pairing.block_device("android-blocked-direct")

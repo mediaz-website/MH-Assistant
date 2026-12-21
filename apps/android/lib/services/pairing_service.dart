@@ -75,9 +75,6 @@ class PairingService {
         payload.relayUrl.trim().isEmpty) {
       return 'Incomplete QR code — please refresh the QR on your Windows PC.';
     }
-    if (DateTime.now().toUtc().isAfter(payload.expiresAt.toUtc())) {
-      return 'QR code expired — please generate a new QR on your Windows PC.';
-    }
     return null;
   }
 

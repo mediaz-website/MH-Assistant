@@ -192,21 +192,23 @@ class PairingManager:
         *,
         request_nonce: str = "",
         pending_ttl_seconds: int = 300,
+        persistent_qr: bool = True,
     ) -> bool:
-        """Validate one-time code and queue request for explicit host confirmation."""
+        """Validate pairing code and queue request (fixed/persistent QR stays valid unless disabled)."""
         self._prune_expired()
         if self.is_blocked(req.device_id):
             return False
         if self._active_code is None:
             return False
         now = datetime.now(timezone.utc)
-        if now > self._active_code.expires_at:
+        if not persistent_qr and now > self._active_code.expires_at:
             self._active_code = None
             return False
         if not secrets.compare_digest(req.pairing_code.upper(), self._active_code.pairing_code):
             return False
-        # One-time code consumed upon valid submission
-        self._active_code = None
+        # Only consume code when persistent_qr is disabled
+        if not persistent_qr:
+            self._active_code = None
         self._rejected_devices.pop(req.device_id, None)
         self._pending_requests[req.device_id] = req
         self._pending_meta[req.device_id] = {
